@@ -63,6 +63,57 @@ are in the SoC's LPASS. Mainline Linux drives these without the ADSP:
 - Notifications to the HAL: "com.apple.system.IOAudio2.oink." plus
   HAL_IOA2PhysicalDevice::_HandleDeviceNotification(IOAudio2Notification).
 
+## The user-client method table (decoded)
+
+IOAudio2DeviceUserClient builds 9 IOExternalMethod entries (24 bytes each).
+Every entry targets the **device** (uc+0x78) and calls a device vtable slot:
+
+| sel | device slot | kind | in / out | meaning (from AppleARMDMAAudioDevice) |
+|---|---|---|---|---|
+| 0 | 207 | scalar | 0 / 0 | start IO (DMA device overrides) |
+| 1 | 208 | scalar | 0 / 0 | stop IO (overrides) |
+| 2 | 216 | scalar | 2 / 1 | base: unsupported (0xe00002c7) |
+| 3 | 219 | struct out | 0 / 32 | base handles it (reads state at +0x64) |
+| 4 | 220 | struct in | 8 bytes | set sample rate (a double); posts notification type 4 via slot 218 |
+| 5 | 221 | scalar+struct in | 1 / 40 | set stream format: stream ID + ASBD (40 bytes) |
+| 6 | 222 | scalar | 2 / 0 | set control value (ID, value), run on the command gate |
+| 7 | 223 | scalar | 3 / 0 | base: unsupported |
+| 8 | 217 | struct in/out | var | base: unsupported |
+
+Other device slots:
+- 209: the user-client trap (the IO trap, used when the device sets
+  "wants input/output trap").
+- 215: clientMemoryForType. Type 0 is the device's shared 40-byte
+  status block (allocated in start: IOBufferMemoryDescriptor, kernel/user
+  shared, at +0x58). The DMA device writes sample time (64-bit) and host
+  time (64-bit) there at every buffer wrap: the zero timestamp. Types
+  0x1xxxxxxx / 0x2xxxxxxx (low bits = stream ID) go to slots 224 / 225,
+  which return the stream's ring buffer.
+- 218: post a notification to the HAL (bumps a seed at +0x64).
+- 226: deferred config-change actions (4, 5).
+
+A minimal device therefore overrides **207, 208, 220, 221, 224** (+226) and
+fills in the properties below. That is what AppleARMDMAAudioDevice does;
+its own subclasses (AppleEmbeddedAudioDevice) add codec controls.
+
+## Device properties the HAL reads (CoreAudio's key strings)
+
+Device: "device name", "device manufacturer", "device UID", "transport
+type", "clock domain", "input streams", "output streams", "data exchange
+blocks", "io buffer frame size", "input/output safety offset",
+"input/output latency", "is running", "headset info", "input/output
+channel layout", "wants input/output trap", "controls".
+Stream: "stream ID", "starting channel", "current format", "available
+formats", "terminal type", "buffer mapping options", "block ID".
+Control: "control ID", "base class", "class", "scope", "element",
+"read only", "variant", "value", "minimum/maximum value", "range map",
+"start int value", "start db value", "integer steps", "db per step",
+"selectors", "multi-selector", "property selectors", "is private".
+
+**On N94 the device UID is "Codec".** AppleEmbeddedAudio vtable slot 286
+returns that string and AppleEmbeddedAudioDevice stores it as "device UID";
+the name is the service name (slot 285 = getName).
+
 ## The HAL plug-ins (/Library/Audio/Plug-Ins/HAL)
 
 AirTunesHAL, BTAudioHALPlugIn, LEAudioHALPlugin, NullHALPlugin and
@@ -75,8 +126,17 @@ headphones). It is the plug-in that hung mediaserverd with **no** hardware
 device, so it was moved aside (sd_update.sh). Consequence: our device
 must look enough like the N94 codec device (its UID, its streams and its
 codec-control properties) for VirtualAudio to adopt it, or audio stays
-off the VirtualAudio path. Next: the Device UID and properties it
-expects (its strings, and AppleEmbeddedAudio's property names).
+off the VirtualAudio path. VirtualAudio's DeviceFactory_Aspen picks a class by UID: Codec, Baseband,
+Baseband Voice, HighlandPark, USB Audio Output, Voice, Bluetooth Voice,
+Reference, Speaker, AppleSongbirdDSP, S/PDIF; anything else goes through
+PV_CreateDeviceFromTransportType. Device_Codec_Aspen is demanding: it reads
+codec controls and throws on a missing hardware volume range, mic sub-port
+data or the transducer database. So the order is:
+1. First run **without** VirtualAudio (as now): the HAL then sees our
+   device directly. This tests the kernel protocol alone.
+2. Then try VirtualAudio with UID "Codec" and add the controls it asks for
+   (volume with a dB range first), or an unknown UID and the
+   transport-type path, whichever needs less.
 
 ## Plan
 
