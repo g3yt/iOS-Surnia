@@ -1090,3 +1090,82 @@ Touch reports arrived throughout, including a run of contacts at x = 540 (the se
 - **Run 77, backboardd's own touch log.** tools/bblog.py (run by sd_update.sh) sets BackBoardLogging = ["touch"] in mobile's com.apple.backboardd preferences and points backboardd's stderr (CFLOG_FORCE_STDERR) at /private/var/surnia-backboardd.txt. Every touch was delivered, but at "digitizer point: inf inf". backboardd scales the 0..1 position by `[[CADisplay displays][0] bounds]` (backboardd+0x73be, +0xd146), and the bounds were infinite: /chosen/display-scale was 0, as in the template (run 42's restored already printed "display-scale = 0").
 - **Fix (shim):** /chosen/display-scale = 2 (the 640x960 frame is an iPhone 4S Retina screen) and /arm-io/clcd/dot-pitch = 326, both of which iBoot would fill in. Images rebuilt (out/surnia-sd.img, -smp, -smp2). Not yet run.
 - **Run 78: touch works.** With display-scale 2, backboardd's log shows touches at real points (24-294 x, 52-441 y of 320x480) delivered to app contexts. Sliding and tapping work on Setup: the slide moved it on to its (white) next screen, and taps register. Power works too.
+
+### Backlight, Setup, and local activation (2026-12-17)
+
+Run 78 reached Setup with working touch, but a short Power press left the
+screen black with the backlight still lit, and iOS held first on Setup and
+then on the activation ("Connect to iTunes") screen.
+
+- **Backlight (kext bl.c, qup.c; commits 29006aa, d1c13bb).** surnia's
+  backlight is a ROHM BD65B60 at I2C 0x64 on BLSP1 QUP1 (stock DT
+  bd65b60@64). The I2C code moved out of ts.c into qup.c, parameterised by
+  controller (QUP2 for touch, QUP1 for the backlight). Run 79 confirmed the
+  chip: it read ILED back as 127 and switched the light on with the display
+  (RequestPowerChange).
+  - A short Power press does not call RequestPowerChange: SpringBoard blanks
+    the screen by setting backboardd's DisplayBrightnessFactor to 0, and
+    IOKit's IOHIDDisplay forwards that as setProperties({brightness}) to the
+    service with backlight-control (AppleARMBacklight on the N94). There was
+    none. AppleCLCD (msmfb) now publishes backlight-control and
+    IODisplayParameters.brightness{min 0, max 255, value}, and its
+    setProperties override drives ILED (0 = off). Display power and iOS's
+    brightness share one state in bl.c. Not yet booted.
+  - TODO(display power): the panel still scans out while the backlight is
+    off; see the DSI plan below. TODO(backlight): FadePeriod is ignored.
+- **Setup skip (tools/nobuddy.py; commit c588b0c).** SpringBoard launches
+  Setup.app when Preferences' PSSetupAssistantNeedsToRun() is true, which
+  returns false at once when mobile's com.apple.purplebuddy ForceNoBuddy is
+  true. nobuddy.py (run by sd_update) writes it for the current host, taking
+  the host id from the ByHost files already on the card; Setup.app is left in
+  place. Setting a preference, not deleting the app: a missing Setup.app
+  would still be launched and could hang.
+- **Local activation (tools/activate.py; commit 746f15d).** Past Setup,
+  lockdownd (10B329) settles on Unactivated without a server record, and the
+  activation screen holds. dealwith_activation (lockdownd+0xf1bc) already
+  carries an all-local path that sets ActivationState=Activated and writes it
+  to the data ark and the lockdown cache (the "Short circuiting activation
+  state to Activated." branch at +0xf480, taken by factory/internal units).
+  activate.py flips the one branch guarding it (+0xf22c, beq.w -> b.w, one
+  byte 0x81->0xB9) so every boot takes it. No network. surnia is a Moto E,
+  not an iPhone, and iOS 6 predates Activation Lock, so there is no account
+  or anti-theft binding -- just the stock carrier/genuineness gate. The port
+  boots amfi_get_out_of_my_way=1 cs_enforcement_disable=1 and runs unsigned
+  binaries, so the stale signature is not checked. Original kept in
+  private/var/surnia-orig/lockdownd. This makes the device look activated
+  locally; it does not activate it with Apple (no iMessage/push/App Store).
+
+**To test (surnia-sd.img, rebuilt):** boot past Setup and the activation
+screen to the Lock Screen; a short Power press should blank the panel's
+backlight fully and another should restore it; the brightness slider should
+move the level. sd_update's last lines report the Setup and Activation
+results; its saved kernel log has an "msmbl: backlight N" line per change.
+
+### TODO(display power): DSI panel sleep/wake -- the plan
+
+Not started: the kext has no DSI host path, only the MDP (pipe/mixer). To
+power the panel itself down with the backlight, send the panel its DCS
+sleep/display commands through the MDSS DSI host.
+
+- **DSI host base:** mdss@1a00000; the DSI controller is dsi@1a98000
+  (msm8916, mdss_dsi). Map one 0x1000 window (new iomap entry). Its AHB/core
+  clocks are the MDSS clocks already voted (GCC_MDSS_*_CBCR in soc.h); LK
+  leaves them on for the continuous splash, so no extra clock work is needed
+  while the panel is already running.
+- **Command send:** this panel runs in video mode (so->cmd_mode == 0,
+  INTF1 timing engine on). A DCS short write (Sleep In 0x10, Display Off
+  0x28, Sleep Out 0x11, Display On 0x29; all zero-parameter) goes through
+  the DSI command path: write the packet to DSI_CMD_MODE_DMA (the embedded
+  command FIFO / DMA buffer), set the packet length, then trigger
+  DSI_CMD_MODE_DMA_SW_TRIGGER and poll DSI_INT_CTRL for CMD_DMA_DONE.
+  Confirm the exact register offsets against LK's mdss_dsi command path
+  before writing (read for the register meaning only, write original code).
+- **Sequence:** off = 0x28 then 0x10 (then optionally gate the DSI/MDP
+  byte-clock); on = 0x11 (wait >=120 ms per the MIPI spec) then 0x29. Order
+  the backlight after display-on and before display-off so no unlit or
+  half-driven frame shows.
+- **Risk:** getting the host registers or the trigger wrong on a live
+  video-mode panel can leave the screen stuck until a power cycle (recovery
+  is holding Power ~9 s). Needs hardware iteration; implement behind the
+  same power-change hook as bl.c and keep the backlight-only behaviour as the
+  fallback until it is confirmed.
