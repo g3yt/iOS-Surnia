@@ -167,3 +167,29 @@ data or the transducer database. So the order is:
 Risk: step 1 is undocumented RE. If IOAudio2Device turns out to need
 AppleEmbeddedAudio-specific properties for the HAL to adopt it, step 2
 would subclass AppleARMDMAAudioDevice instead and supply its DMA hooks.
+
+## Status (2026-12-17)
+
+- **Step 0 done:** the second kext, org.surnia.driver.MSMAudio (kext/msmaudio),
+  links at 0x80ae9000 in AppleD1881PMU's slot (0x18000 bytes; uses 0x3000).
+  `make kext` injects msmfb first (out/kernelcache.msmfb), then this one
+  (`kextinject.py --kext audio`). msmfb's bytes are unchanged.
+- **Step 1 done:** the protocol above.
+- **Step 2 built, not yet run:** MSMAudio, a silent IOAudio2Device. It has one
+  output stream (44.1 kHz, 16-bit stereo, 'lpcm', flags 12), an 8192-frame
+  ring, UID "Codec" and transport 'bltn'. A kernel thread writes the zero
+  timestamp at each wrap. The format and stream dictionaries come from
+  IOAudio2Family's own builders (0x80735ec9, 0x80735c55), so the encoding is
+  the family's. The rate is 32.32 fixed point.
+
+### What to look for (first run, VirtualAudio still moved aside)
+Kernel log (surniamon's /private/var/surnia-kmsg.txt):
+- `MSMAudio: registered (silent; 44100 Hz, 2 ch, ring 8192 frames = N ticks)`:
+  the class loaded and published.
+- `MSMAudio: map stream 1`, `set format`, `set rate`, `start IO`: the HAL
+  (mediaserverd) opened the device and began IO. The order and the values
+  are what this step is for: the raw rate words settle double vs 32.32.
+- Nothing after `registered`: the HAL did not take the device. Check the
+  device keys and the terminal type (0x0301 is a guess).
+On the phone: keyboard clicks, the lock sound and ringtone previews in
+Settings > Sounds should not hang anything (silence is expected).

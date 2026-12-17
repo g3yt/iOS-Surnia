@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put the MSM8916 kext (display, SD/eMMC, software AES) into the iOS 6.1.3 N94 kernelcache.
 
-    kextinject.py KERNELCACHE KEXT.macho KEXT.json -o OUT [--replace BUNDLE_ID]
+    kextinject.py KERNELCACHE KEXT.macho KEXT.json -o OUT [--kext msmfb|audio] [--replace BUNDLE_ID]
 
 The kernelcache's __PRELINK_TEXT is full (its last kext ends at the
 segment's end), so the kext takes the place of a prelinked kext that cannot
@@ -19,6 +19,11 @@ software IOAESAccelerator, once the IOBSD resource exists
 (IOAESAccelerator::start waits for it anyway: matching it earlier would
 hold up the IOResources matching thread), and MSMTouch, the touchscreen.
 
+--kext audio puts the second kext, org.surnia.driver.MSMAudio (kext/msmaudio,
+the MSMAudio IOAudio2Device), in place of com.apple.driver.AppleD1881PMU (the
+N94 PMU driver: its device tree node is disabled by the shim, and no kext
+lists it as a library), with one personality, MSMAudio, on IOResources.
+
 The kext's classes descend from IOMobileFramebuffer, IOBlockStorageDevice
 and IOAESAccelerator, whose addresses inside kexts without symbol tables
 hold for one kernel build only, so the kernel's LC_UUID is checked first.
@@ -30,22 +35,41 @@ import struct
 import sys
 
 KERNEL_UUID = "929b112256813185988e29e95b0ff170"  # iPhone4,1 10B329 kernelcache
-BUNDLE_ID = "org.surnia.driver.MSM8916"  # = MSMFB_BUNDLE_ID, kext/msmfb/msmfb.h
-EXECUTABLE = "MSM8916"
-
-LIBRARIES = [
+KPI = [
     ("com.apple.kpi.bsd", "8.0"),
     ("com.apple.kpi.iokit", "8.0"),
     ("com.apple.kpi.libkern", "8.0"),
     ("com.apple.kpi.mach", "8.0"),
     ("com.apple.kpi.unsupported", "8.0"),
-    ("com.apple.iokit.IOMobileGraphicsFamily", "1.0"),
-    ("com.apple.iokit.IOSurface", "52.0"),
-    ("com.apple.iokit.IOStorageFamily", "1.8"),
-    ("com.apple.iokit.IOCryptoAcceleratorFamily", "1.0"),
 ]
 
 SD_SLOTS = [("MSMSDHC-eMMC", 1), ("MSMSDHC-SD", 2)]
+
+# Each personality: (IOClass, IOMatchCategory, extra XML, IOResourceMatch).
+KEXTS = {
+    "msmfb": dict(
+        bundle="org.surnia.driver.MSM8916",  # = MSMFB_BUNDLE_ID, kext/msmfb/msmfb.h
+        executable="MSM8916",
+        replace="com.apple.driver.AppleH4PCLCD",
+        libraries=KPI + [
+            ("com.apple.iokit.IOMobileGraphicsFamily", "1.0"),
+            ("com.apple.iokit.IOSurface", "52.0"),
+            ("com.apple.iokit.IOStorageFamily", "1.8"),
+            ("com.apple.iokit.IOCryptoAcceleratorFamily", "1.0"),
+        ],
+        personalities=[("AppleCLCD", "AppleCLCD", "", "IOKit")] +
+        [("MSMSDHC", name, '<key>msm-slot</key><integer size="32">0x%x</integer>' % slot, "IOKit")
+         for name, slot in SD_SLOTS] +
+        [("MSMSoftAES", "MSMSoftAES", "", "IOBSD"), ("MSMTouch", "MSMTouch", "", "IOKit")],
+    ),
+    "audio": dict(
+        bundle="org.surnia.driver.MSMAudio",  # = MSMAUDIO_BUNDLE_ID, kext/msmaudio/msmaudio.h
+        executable="MSMAudio",
+        replace="com.apple.driver.AppleD1881PMU",
+        libraries=KPI + [("com.apple.iokit.IOAudio2Family", "1.0")],
+        personalities=[("MSMAudio", "MSMAudio", "", "IOKit")],
+    ),
+}
 
 
 class MachO:
@@ -126,32 +150,31 @@ def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def new_entry(info):
+def new_entry(info, k):
     def s(k, v):
         return "<key>%s</key><string>%s</string>" % (k, esc(v))
 
     def n(k, v):
         return '<key>%s</key><integer size="64">0x%x</integer>' % (k, v)
 
-    def personality(cls, category, extra="", resource="IOKit"):
-        return ("<key>%s</key><dict>" % category + s("CFBundleIdentifier", BUNDLE_ID) +
+    def personality(cls, category, extra, resource):
+        return ("<key>%s</key><dict>" % category + s("CFBundleIdentifier", k["bundle"]) +
                 s("IOClass", cls) + s("IOProviderClass", "IOResources") +
                 s("IOResourceMatch", resource) + s("IOMatchCategory", category) + extra + "</dict>")
 
-    libs = "".join(s(k, v) for k, v in LIBRARIES)
-    personalities = personality("AppleCLCD", "AppleCLCD") + "".join(
-        personality("MSMSDHC", name, '<key>msm-slot</key><integer size="32">0x%x</integer>' % slot)
-        for name, slot in SD_SLOTS) + personality("MSMSoftAES", "MSMSoftAES", resource="IOBSD") + personality("MSMTouch", "MSMTouch")
+    libs = "".join(s(name, v) for name, v in k["libraries"])
+    personalities = "".join(personality(*p) for p in k["personalities"])
+    exe = k["executable"]
     return ("<dict>" +
-            s("CFBundleName", EXECUTABLE) + s("CFBundleIdentifier", BUNDLE_ID) +
-            s("CFBundleExecutable", EXECUTABLE) + s("CFBundleVersion", "1.0.0") +
+            s("CFBundleName", exe) + s("CFBundleIdentifier", k["bundle"]) +
+            s("CFBundleExecutable", exe) + s("CFBundleVersion", "1.0.0") +
             s("CFBundleShortVersionString", "1.0.0") + s("CFBundlePackageType", "KEXT") +
             s("CFBundleInfoDictionaryVersion", "6.0") + s("CFBundleSignature", "????") +
             s("OSBundleCompatibleVersion", "1.0.0") +
             "<key>OSBundleLibraries</key><dict>" + libs + "</dict>" +
             "<key>IOKitPersonalities</key><dict>" + personalities + "</dict>" +
-            s("_PrelinkBundlePath", "/System/Library/Extensions/%s.kext" % EXECUTABLE) +
-            s("_PrelinkExecutableRelativePath", EXECUTABLE) +
+            s("_PrelinkBundlePath", "/System/Library/Extensions/%s.kext" % exe) +
+            s("_PrelinkExecutableRelativePath", exe) +
             n("_PrelinkExecutableLoadAddr", info["load_addr"]) +
             n("_PrelinkExecutableSourceAddr", info["load_addr"]) +
             n("_PrelinkExecutableSize", info["size"]) +
@@ -159,7 +182,7 @@ def new_entry(info):
             "</dict>")
 
 
-def inject(kc, image, info, replace):
+def inject(kc, image, info, k, replace):
     m = MachO(kc)
     if m.uuid != KERNEL_UUID:
         raise SystemExit("kernel UUID %s is not 10B329 N94's (%s): the kext's addresses would be wrong"
@@ -190,10 +213,13 @@ def inject(kc, image, info, replace):
     fo = m.file_offset(load, room)
     m.d[fo:fo + room] = image + bytes(room - len(image))
 
-    xml = xml[:start] + new_entry(info) + xml[end:]
-    others = re.findall(r"<key>IOClass</key><string>AppleCLCD</string>", xml)
-    if len(others) != 1:
-        raise SystemExit("%d personalities name AppleCLCD after the edit, expected 1" % len(others))
+    if ("<key>CFBundleIdentifier</key><string>%s</string>" % k["bundle"]) in xml:
+        raise SystemExit("%s is in the kernelcache already" % k["bundle"])
+    xml = xml[:start] + new_entry(info, k) + xml[end:]
+    for cls in [p[0] for p in k["personalities"]]:
+        others = re.findall(r"<key>IOClass</key><string>%s</string>" % cls, xml)
+        if len(others) != sum(p[0] == cls for p in k["personalities"]):
+            raise SystemExit("%d personalities name %s after the edit" % (len(others), cls))
     body = xml.encode("utf-8") + (b"\0" if nul else b"")
     if len(body) > info_seg["vmsize"] - (addr - info_seg["va"]):
         raise SystemExit("new __PRELINK_INFO does not fit its segment")
@@ -223,13 +249,16 @@ def main(argv):
     ap.add_argument("kext")
     ap.add_argument("info")
     ap.add_argument("-o", "--out", required=True)
-    ap.add_argument("--replace", default="com.apple.driver.AppleH4PCLCD")
+    ap.add_argument("--kext", dest="which", choices=sorted(KEXTS), default="msmfb")
+    ap.add_argument("--replace")
     a = ap.parse_args(argv[1:])
+    k = KEXTS[a.which]
+    replace = a.replace or k["replace"]
     info = json.load(open(a.info))
-    out, load, room = inject(open(a.kernelcache, "rb").read(), open(a.kext, "rb").read(), info, a.replace)
+    out, load, room = inject(open(a.kernelcache, "rb").read(), open(a.kext, "rb").read(), info, k, replace)
     open(a.out, "wb").write(out)
     print("kextinject: %s at %#x (%#x of %#x bytes, in place of %s) -> %s"
-          % (BUNDLE_ID, load, info["size"], room, a.replace, a.out))
+          % (k["bundle"], load, info["size"], room, replace, a.out))
 
 
 if __name__ == "__main__":

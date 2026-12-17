@@ -176,8 +176,39 @@ $(OUT)/msmfb.elf: $(KEXT_OBJS) $(OUT)/kext/imports.ld $(KEXT_DIR)/kext.ld
 	    $(OUT)/kext/imports.ld -o $@
 $(OUT)/msmfb.kext: $(OUT)/msmfb.elf tools/mkkext.py
 	$(PYTHON) -I tools/mkkext.py $< $@ $(OUT)/msmfb.json
-$(N94)/kernelcache.display: $(N94)/kernelcache.patched $(OUT)/msmfb.kext tools/kextinject.py
+$(OUT)/kernelcache.msmfb: $(N94)/kernelcache.patched $(OUT)/msmfb.kext tools/kextinject.py
 	$(PYTHON) -I tools/kextinject.py $(N94)/kernelcache.patched $(OUT)/msmfb.kext $(OUT)/msmfb.json -o $@
+$(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/kextinject.py
+	$(PYTHON) -I tools/kextinject.py --kext audio $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext \
+	    $(OUT)/msmaudio.json -o $@
+
+# ---- the audio kext (kext/msmaudio): a second kext, in AppleD1881PMU's slot ----
+# (0x18000 bytes; the first slot is full). Built like the one above, with
+# kext/msmfb's kern.h and link script; it imports from the kernel only.
+AUDIO_BASE := 0x80ae9000
+AUDIO_DIR  := kext/msmaudio
+AUDIO_C    := kmod.c audio.c
+AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
+# IOAudio2Family 1.0 (no symbol table): IOAudio2Device's gMetaClass, vtable
+# symbol and constructor, and the family's format/stream dictionary builders
+# (docs/AUDIO-PLAN.md; tools/kclasses.py).
+AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x80738100 \
+               IOAudio2Device_ctor=0x80734ab9 IOAudio2_formatDict=0x80735ec9 IOAudio2_streamDict=0x80735c55
+$(OUT)/audio:
+	mkdir -p $@
+$(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
+	$(CC) $(KEXT_CFLAGS) -Os -I$(AUDIO_DIR) -c $< -o $@
+$(OUT)/audio/imports.ld: $(AUDIO_OBJS) $(N94)/kernelcache.patched tools/kimports.py
+	$(NM) -u $(AUDIO_OBJS) > $(OUT)/audio/undefined.txt
+	$(NM) --defined-only $(AUDIO_OBJS) > $(OUT)/audio/defined.txt
+	$(PYTHON) -I tools/kimports.py $(N94)/kernelcache.patched $(OUT)/audio/undefined.txt \
+	    $(OUT)/audio/defined.txt $@ $(AUDIO_EXTRA)
+$(OUT)/msmaudio.elf: $(AUDIO_OBJS) $(OUT)/audio/imports.ld $(KEXT_DIR)/kext.ld
+	$(CC) $(KEXT_CFLAGS) -static -Wl,--defsym=KEXT_BASE=$(AUDIO_BASE) -T $(KEXT_DIR)/kext.ld \
+	    -Wl,--no-warn-rwx-segments -Wl,--no-enum-size-warning -Wl,-Map=$(OUT)/msmaudio.map $(AUDIO_OBJS) \
+	    $(KEXT_LIBGCC) $(OUT)/audio/imports.ld -o $@
+$(OUT)/msmaudio.kext: $(OUT)/msmaudio.elf tools/mkkext.py
+	$(PYTHON) -I tools/mkkext.py $< $@ $(OUT)/msmaudio.json
 
 # ---- host tests ----
 HOST_SRC := $(addprefix $(SRC)/,lib.c fdt.c memmap.c fb.c font8x8.c console.c plog.c payload.c mdp_pick.c \

@@ -276,6 +276,29 @@ extern char IOAESAccelerator_gMetaClass[];
 extern vfn IOAESAccelerator_vtable[];
 void *IOAESAccelerator_ctor(void *self, const void *meta);
 
+/* OSArray, IOBufferMemoryDescriptor (kernel symbols) */
+void *OSArray_withCapacity(unsigned capacity) KSYM("_ZN7OSArray12withCapacityEj");
+int OSArray_setObject(void *self, const void *obj) KSYM("_ZN7OSArray9setObjectEPK15OSMetaClassBase");
+void *IOBufferMemoryDescriptor_withOptions(IOOptionBits options, uint32_t capacity, uint32_t alignment)
+    KSYM("_ZN24IOBufferMemoryDescriptor11withOptionsEmjj");
+void *IOBufferMemoryDescriptor_getBytesNoCopy(void *self) KSYM("_ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv");
+#define kIOMemoryKernelUserShared 0x00010000u
+
+/* IOAudio2Family's IOAudio2Device (no symbol table): gMetaClass, vtable
+ * symbol and constructor IOAudio2Device(const OSMetaClass *) (Thumb), plus
+ * the family's dictionary builders (non-virtual helpers; Thumb):
+ *   format(rate 32.32, format ID, flags, bytes/packet, frames/packet,
+ *          bytes/frame, channels/frame, bits/channel)
+ *   stream(stream ID, starting channel, terminal type, current format,
+ *          available formats)
+ * Found with tools/kclasses.py (docs/AUDIO-PLAN.md); used by kext/msmaudio. */
+extern char IOAudio2Device_gMetaClass[];
+extern vfn IOAudio2Device_vtable[];
+void *IOAudio2Device_ctor(void *self, const void *meta);
+void *IOAudio2_formatDict(uint64_t rate, uint32_t fmt, uint32_t flags, uint32_t bpp, uint32_t fpp, uint32_t bpf,
+                          uint32_t cpf, uint32_t bpc);
+void *IOAudio2_streamDict(uint32_t id, uint32_t first_channel, uint32_t terminal, void *current, void *available);
+
 /* First slot of a kernel vtable symbol (skip offset-to-top and RTTI). */
 #define VT_SLOTS(sym) ((sym) + 2)
 
