@@ -593,6 +593,56 @@ static int hw_init(struct clcd *c)
     return 0;
 }
 
+/*
+ * The backlight, as iOS's HID display code looks for it (IOKit IOHIDDisplay,
+ * what AppleARMBacklight offers on the N94): a registered service with
+ * backlight-control, whose IODisplayParameters brightness gives min, max
+ * and value; setProperties({brightness}) then sets the level (bl.c). Without
+ * one, the lock button's "brightness 0" reaches nothing and the screen stays
+ * lit. FadePeriod and the calibration tables (new-backlight-architecture)
+ * are optional and left out: IOHIDDisplay falls back to its legacy linear
+ * slider.
+ */
+static void publish_backlight(struct clcd *c)
+{
+    struct fbdev *d = &c->d;
+    lck_mtx_lock(d->lock);
+    uint32_t now = bl_level();
+    lck_mtx_unlock(d->lock);
+    void *params = OSDictionary_withCapacity(1), *bright = OSDictionary_withCapacity(3);
+    void *mn = OSNumber_withNumber(0, 32), *mx = OSNumber_withNumber(BL_MAX, 32);
+    d->bl_value = OSNumber_withNumber(now, 32);
+    if (params && bright && mn && mx && d->bl_value && OSDictionary_setObject(bright, "min", mn) &&
+        OSDictionary_setObject(bright, "max", mx) && OSDictionary_setObject(bright, "value", d->bl_value) &&
+        OSDictionary_setObject(params, "brightness", bright) &&
+        IORegistryEntry_setPropertyObj(c, "IODisplayParameters", params))
+        IORegistryEntry_setPropertyBool(c, "backlight-control", 1);
+    else
+        IOLog("msmfb: cannot publish the backlight's IODisplayParameters\n");
+    void *objs[] = { params, bright, mn, mx };
+    for (unsigned i = 0; i < 4; i++)
+        if (objs[i])
+            os_release(objs[i]);
+}
+
+static IOReturn (*service_setProperties)(void *, void *);
+
+static IOReturn clcd_setProperties(struct clcd *c, void *props)
+{
+    struct fbdev *d = &c->d;
+    void *dict = OSMetaClassBase_safeMetaCast(props, OSDictionary_gMetaClass);
+    void *num = dict ? OSMetaClassBase_safeMetaCast(OSDictionary_getObject(dict, "brightness"), OSNumber_gMetaClass) : 0;
+    if (!num)
+        return service_setProperties(c, props);
+    uint32_t v = OSNumber_unsigned32BitValue(num);
+    lck_mtx_lock(d->lock);
+    int rc = bl_brightness(v);
+    if (d->bl_value)
+        OSNumber_setValue(d->bl_value, bl_level());
+    lck_mtx_unlock(d->lock);
+    return rc ? kIOReturnError : kIOReturnSuccess;
+}
+
 static int clcd_start(struct clcd *c, void *provider)
 {
     struct fbdev *d = &c->d;
@@ -618,6 +668,7 @@ static int clcd_start(struct clcd *c, void *provider)
     IORegistryEntry_setPropertyNum(c, "panel-width", d->so.width, 32);
     IORegistryEntry_setPropertyNum(c, "mdp-pipe", (uint32_t)d->so.pipe, 32);
     IORegistryEntry_setPropertyBool(c, "hardware-vsync-count", d->hw_frames);
+    publish_backlight(c);
     IOService_registerService(c, 0);
     return 1;
 fail:
@@ -646,6 +697,8 @@ static void clcd_free(struct clcd *c)
     struct fbdev *d = &c->d;
     if (d->timer)
         os_release(d->timer);
+    if (d->bl_value)
+        os_release(d->bl_value);
     if (d->wl)
         os_release(d->wl);
     /* The flip buffers stay mapped while the panel may still show one. */
@@ -755,6 +808,8 @@ void fb_meta_init(void)
     clcd_vt[VT_START] = (vfn)clcd_start;
     clcd_vt[VT_STOP] = (vfn)clcd_stop;
     clcd_vt[VT_NEWUSERCLIENT4] = (vfn)clcd_newUserClient;
+    service_setProperties = (IOReturn (*)(void *, void *))svc[VT_SETPROPERTIES];
+    clcd_vt[VT_SETPROPERTIES] = (vfn)clcd_setProperties;
 
     vfn *mvt = VT_SLOTS(OSMetaClass_vtable);
     for (int i = 0; i < VT_META_SLOTS; i++)

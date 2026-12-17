@@ -52,6 +52,7 @@ typedef void *ipc_port_t;
 enum {
     VT_D1 = 0, VT_D0 = 1, VT_RETAIN = 4, VT_RELEASE = 5, VT_GETMETACLASS = 7, VT_FREE = 13,
     VT_GETPROPERTY_CSTR = 34,
+    VT_SETPROPERTIES = 43,           /* IORegistryEntry::setProperties(OSObject *) */
     VT_START = 88, VT_STOP = 89, VT_TERMINATE = 96,
     VT_CALLPLATFORMFUNCTION = 120,   /* (const OSSymbol *, bool, void *, void *, void *, void *) */
     VT_NEWUSERCLIENT4 = 144,
@@ -154,6 +155,13 @@ const void *OSSymbol_withCStringNoCopy(const char *s) KSYM("_ZN8OSSymbol17withCS
 void cxa_pure_virtual(void) KSYM("__cxa_pure_virtual");
 /* OSNumber */
 uint32_t OSNumber_unsigned32BitValue(const void *self) KSYM("_ZNK8OSNumber18unsigned32BitValueEv");
+void *OSNumber_withNumber(uint64_t v, unsigned bits) KSYM("_ZN8OSNumber10withNumberEyj");
+void OSNumber_setValue(void *self, uint64_t v) KSYM("_ZN8OSNumber8setValueEy");
+/* OSDictionary */
+void *OSDictionary_withCapacity(unsigned capacity) KSYM("_ZN12OSDictionary12withCapacityEj");
+int OSDictionary_setObject(void *self, const char *key, const void *obj)
+    KSYM("_ZN12OSDictionary9setObjectEPKcPK15OSMetaClassBase");
+void *OSDictionary_getObject(const void *self, const char *key) KSYM("_ZNK12OSDictionary9getObjectEPKc");
 /* IORegistryEntry */
 void *IORegistryEntry_fromPath(const char *path, const void *plane, char *residual, int *reslen,
                                void *from) KSYM("_ZN15IORegistryEntry8fromPathEPKcPK15IORegistryPlanePcPiPS_");
@@ -238,6 +246,7 @@ extern char IOService_gMetaClass[] KSYM("_ZN9IOService10gMetaClassE");
 extern char IOUserClient_gMetaClass[] KSYM("_ZN12IOUserClient10gMetaClassE");
 extern char OSData_gMetaClass[] KSYM("_ZN6OSData10gMetaClassE");
 extern char OSNumber_gMetaClass[] KSYM("_ZN8OSNumber10gMetaClassE");
+extern char OSDictionary_gMetaClass[] KSYM("_ZN12OSDictionary10gMetaClassE");
 /* IOMobileGraphicsFamily's IOMobileFramebuffer::gMetaClass (in the family
  * kext's __common; the kext has no symbol table): see imports.txt. */
 extern char IOMobileFramebuffer_gMetaClass[];

@@ -45,6 +45,7 @@ struct fbdev {
 
     uint32_t flags, debug_flags, power_state, display_device;
     uint32_t power_known;   /* a RequestPowerChange has set the backlight */
+    void *bl_value;         /* OSNumber: IODisplayParameters brightness value */
     struct fb_uc *clients[MSMFB_MAX_CLIENTS];
 };
 
@@ -84,8 +85,13 @@ IOReturn fb_show_surface(struct clcd *c, uint32_t surface_id);
 void fb_print_regs(struct clcd *c);
 void fb_power_change(struct clcd *c, uint32_t state);
 
-/* bl.c: the backlight off (0) or back on at the bootloader's brightness. */
+/* bl.c: the backlight. bl_power follows the display (off, or back on at the
+ * last brightness); bl_brightness sets the level iOS asks for, 0..BL_MAX
+ * (0 = off); bl_level is the level now. Callers hold the fbdev lock. */
+#define BL_MAX 255u
 void bl_power(int on);
+int bl_brightness(uint32_t v);
+uint32_t bl_level(void);
 void fb_meta_init(void);
 void fb_meta_fini(void);
 
