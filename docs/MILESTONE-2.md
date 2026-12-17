@@ -1281,3 +1281,13 @@ VIG pipe on this panel, so 0x40000 is VIG0's own state.
 
 Run 82 (kernel crc 06c27481): mdp_vig_switch clears OP_MODE bits 17-19
 (CSC off, source and destination both RGB). The same three images.
+
+**Run 82 (2026-12-17): OP_MODE now reads 0, and the panel still shows no
+iOS.** The crop image works. The cause, found in mainline's mdp5_ctl.c: a
+change to a CTL's LAYER (blend) registers only applies when the flush
+includes **CTL_FLUSH_CTL (bit 17)**. mdp5_ctl_blend sets
+pending_ctl_trigger, and mdp5_ctl_commit adds the bit. Without it LAYER0
+kept LK's RGB0 at the base stage, still pointing at the console buffer.
+The LAYER0 readback showed the pending value, and RGB0 kept scanning
+without underruns. Run 83 (kernel crc f8f2dc95) adds bit 17 to the
+switch's flush.

@@ -162,7 +162,7 @@ void mdp_vig_switch(struct mdp_scanout *so, const struct mdp_vig_plan *p, uint32
     }
     __asm__ volatile("dsb sy" ::: "memory");
     writel(p->layer0, MDP_CTL0 + MDP_CTL_LAYER0);
-    writel(MDP_FLUSH_VIG0 | flush_bit[so->pipe] | MDP_FLUSH_LM0, MDP_CTL0 + MDP_CTL_FLUSH);
+    writel(MDP_FLUSH_VIG0 | flush_bit[so->pipe] | MDP_FLUSH_LM0 | MDP_FLUSH_CTL, MDP_CTL0 + MDP_CTL_FLUSH);
 
     so->pipe = MDP_VIG0;
     so->addr = addr;

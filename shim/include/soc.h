@@ -188,6 +188,9 @@
 
 /* CTL_FLUSH: layer mixer 0. CTL LAYER stage fields: VIG0 bits 0-2, RGB0 9-11. */
 #define MDP_FLUSH_LM0           (1u << 6)
+/* The CTL's own registers (LAYER): without it a new LAYER value never
+ * applies (mainline mdp5_ctl_commit adds it after mdp5_ctl_blend). */
+#define MDP_FLUSH_CTL           (1u << 17)
 
 /* Shared memory pool (SMP): 8 blocks of 8 KiB on msm8x16. Block i belongs
  * to the client in byte i % 3 of ALLOC_W/R register i / 3. Clients:
