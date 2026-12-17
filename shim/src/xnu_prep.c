@@ -471,10 +471,26 @@ int xnu_fix_dt(struct adt *a, const struct xnu_plan *p, const struct macho_image
         bad += fix(vram < 0 ? vram : adt_set_u32x2(a, vram, "reg", dp->fb_phys, dp->fb_size), "/vram reg", note);
     }
 
+    /* The panel's dot pitch, also left 0 for iBoot to fill in
+     * (IOMobileFramebufferGetDotPitch). iOS lays out surnia's frame as the
+     * iPhone 4S's screen, so it gets that screen's 326 dots per inch; the
+     * node itself stays disabled (iphone_by_compat), the kext drives the
+     * panel. */
+    int clcd = adt_find(a, "/arm-io/clcd");
+    bad += fix(clcd < 0 ? clcd : adt_set_u32(a, clcd, "dot-pitch", 326), "clcd dot-pitch", note);
+
     int chosen = adt_find(a, "/chosen");
     bad += fix(chosen < 0 ? chosen : 0, "/chosen", note);
     if (chosen >= 0) {
         bad += fix(adt_set_u32(a, chosen, "debug-enabled", 1), "debug-enabled", note);
+        /* iBoot fills in the display's scale; the template holds 0. With 0,
+         * QuartzCore's main display has infinite bounds (640x960 pixels over
+         * scale 0), and backboardd maps every touch to inf, inf: it scales
+         * the digitizer's 0..1 position by [[CADisplay displays][0] bounds]
+         * (backboardd+0x73be, +0xd146), so no touch landed anywhere (run
+         * 77). iOS draws surnia's frame as an iPhone 4S's 640x960 Retina
+         * screen: 2 pixels a point. */
+        bad += fix(adt_set_u32(a, chosen, "display-scale", 2), "display-scale", note);
         int nv = adt_prop(a, chosen, "nvram-proxy-data");
         bad += fix(nv < 0 ? nv : xnu_nvram_image(adt_prop_value(a, nv), adt_prop_len(a, nv)),
                    "nvram-proxy-data", note);

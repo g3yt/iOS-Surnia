@@ -1083,3 +1083,9 @@ Touch reports arrived throughout, including a run of contacts at x = 540 (the se
 - Whether TZ leaves CPUECTLR.SMPEN set on a core it cold-boots (coherency).
 - Whether TZ puts SGI 1 in Group 1 on core 1.
 - Whether cpu0's AppleARMCPU, now unblocked, does anything unwelcome once it registers.
+
+### Touch input reaches iOS: runs 73-77 (2026-12-17)
+
+- **Run 75, the events' route.** In IOKit 10B329 a client's dispatched event goes to the event filters, then backboardd's handler (backboardd+0x6094, always returns 0), then to clients with an event callback. surnia_hidd's listener client got its own control key back in 14 ms. Nothing from the main client arrived: it was made while backboardd's event system was still starting (its open waited 32 s). Events now go through a client made once the system is up, scheduled on a run loop. **Run 76: the Power button works.**
+- **Run 77, backboardd's own touch log.** tools/bblog.py (run by sd_update.sh) sets BackBoardLogging = ["touch"] in mobile's com.apple.backboardd preferences and points backboardd's stderr (CFLOG_FORCE_STDERR) at /private/var/surnia-backboardd.txt. Every touch was delivered, but at "digitizer point: inf inf". backboardd scales the 0..1 position by `[[CADisplay displays][0] bounds]` (backboardd+0x73be, +0xd146), and the bounds were infinite: /chosen/display-scale was 0, as in the template (run 42's restored already printed "display-scale = 0").
+- **Fix (shim):** /chosen/display-scale = 2 (the 640x960 frame is an iPhone 4S Retina screen) and /arm-io/clcd/dot-pitch = 326, both of which iBoot would fill in. Images rebuilt (out/surnia-sd.img, -smp, -smp2). Not yet run.

@@ -702,11 +702,12 @@ static void tb_prop(struct tb *t, const char *name, const void *v, uint32_t len,
 static uint32_t make_adt(struct tb *t)
 {
     memset(t, 0, sizeof(*t));
-    tb_node(t, 2, 7);
+    tb_node(t, 2, 8);
     tb_prop(t, "name", "device-tree", 12, 0);
     tb_prop(t, "secure-root-prefix", "md", 3, 0);         /* as on N94 */
-    tb_node(t, 5, 1);                                     /* /chosen */
+    tb_node(t, 6, 1);                                     /* /chosen */
     tb_prop(t, "name", "chosen", 7, 0);
+    tb_prop(t, "display-scale", NULL, 4, 0);              /* 0 until iBoot fills it */
     tb_prop(t, "unique-chip-id", NULL, 8, 0);
     tb_prop(t, "debug-enabled", NULL, 4, 0);
     tb_prop(t, "nvram-proxy-data", NULL, 0x400, 0);
@@ -742,6 +743,11 @@ static uint32_t make_adt(struct tb *t)
     tb_prop(t, "kern.hibernation_min_processes", "\4\0\0", 4, 0);
     tb_prop(t, "name", "defaults", 9, 0);
     tb_prop(t, "content-protect", NULL, 0, 0);
+    tb_node(t, 1, 1);                                     /* /arm-io */
+    tb_prop(t, "name", "arm-io", 7, 0);
+    tb_node(t, 2, 0);                                     /* /arm-io/clcd */
+    tb_prop(t, "name", "clcd", 5, 0);
+    tb_prop(t, "dot-pitch", NULL, 4, 0);
     return t->n;
 }
 
@@ -1153,6 +1159,10 @@ static void test_xnu_bootargs_and_dt(void)
     CHECK_EQ(ld_le32(adt_prop_value(&a, adt_prop(&a, pram, "reg")) + 4), 0x100000u);
     int ch = adt_find(&a, "/chosen");
     CHECK_EQ(ld_le32(adt_prop_value(&a, adt_prop(&a, ch, "debug-enabled"))), 1u);
+    CHECK_EQ(ld_le32(adt_prop_value(&a, adt_prop(&a, ch, "display-scale"))), 2u);
+    int clcd = adt_find(&a, "/arm-io/clcd");
+    CHECK(clcd > 0);
+    CHECK_EQ(ld_le32(adt_prop_value(&a, adt_prop(&a, clcd, "dot-pitch"))), 326u);
     const uint8_t *rs = adt_prop_value(&a, adt_prop(&a, ch, "random-seed"));
     CHECK(rs[0] | rs[1] | rs[2] | rs[3] | rs[4] | rs[5]);
     const uint8_t *nv = adt_prop_value(&a, adt_prop(&a, ch, "nvram-proxy-data"));
