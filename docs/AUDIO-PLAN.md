@@ -193,3 +193,23 @@ Kernel log (surniamon's /private/var/surnia-kmsg.txt):
   device keys and the terminal type (0x0301 is a guess).
 On the phone: keyboard clicks, the lock sound and ringtone previews in
 Settings > Sounds should not hang anything (silence is expected).
+
+### Run A1 (MSMAudio, VirtualAudio aside)
+- The image booted normally. The kernel log had wrapped: no MSMAudio lines
+  survived (the "registered" line is early; nothing had played yet).
+- **mediaserverd crashed about 25 times**, every time in the same place,
+  and never in the runs without the device: thread SystemSoundServer,
+  UISoundNewRenderer -> AudioToolbox +0xebafe (0x30c1aafe), a NULL
+  object. While setting up an 'lpcm' render format, AudioToolbox looks up a
+  special object (ID -3, "current/default", by 0x30b54ee8) in a singleton
+  table, gets NULL and calls through its vtable. So the HAL **did** take
+  the device (the system sound server built a renderer for it). The object
+  it lacks belongs to the routing layer that VirtualAudio provides on
+  every real iPhone.
+- Next run (A2): VirtualAudio back (`VIRTUALAUDIO=on sudo tools/sd_update.sh`),
+  syslog now written to a file on the card (copied to
+  out/card-logs/syslog.txt), so VirtualAudio's and CoreAudio's own error
+  messages are visible. MSMAudio repeats its state at 30, 90 and 180 s
+  (calls, IO starts, ring wraps), past the log wrap.
+- Mobile crash reports (mediaserverd's) are now copied to
+  out/card-logs/mobile and moved aside on the card.

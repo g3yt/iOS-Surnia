@@ -11,7 +11,12 @@
 #   /System/Library/LaunchDaemons/org.surnia.hidd.plist
 #
 # and moves /Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin aside to
-# HAL.surnia-off (as tools/build_rootfs.sh does; see there for why),
+# HAL.surnia-off (as tools/build_rootfs.sh does; see there for why), or,
+# with VIRTUALAUDIO=on in the environment, back into HAL (docs/AUDIO-PLAN.md:
+# with the MSMAudio device present, iOS's system sounds need it),
+# and points syslogd at a file too, /private/var/log/syslog (emptied each
+# time, after its copy to out/card-logs/syslog.txt): CoreAudio's and
+# VirtualAudio's error messages are otherwise seen nowhere,
 # and turns on backboardd's touch log, written to
 # /private/var/surnia-backboardd.txt (tools/bblog.py)
 # and sets ForceNoBuddy so SpringBoard skips the first-run Setup app
@@ -45,7 +50,7 @@ fi
 [ -f "$VOL/usr/libexec/surniamon" ] || { echo "$VOL: no /usr/libexec/surniamon: not a surnia root card?" >&2; exit 1; }
 if [ "$(id -u)" != 0 ]; then
     echo "root-owned files needed on the card: asking for sudo"
-    exec sudo "$0" "$VOL"
+    exec sudo VIRTUALAUDIO="${VIRTUALAUDIO:-off}" "$0" "$VOL"
 fi
 diskutil enableOwnership "$VOL" >/dev/null
 mdutil -i off "$VOL" >/dev/null 2>&1 || true
@@ -62,11 +67,19 @@ cmp -s "$MON" "$VOL/usr/libexec/surniamon" && cmp -s "$KB" "$VOL/usr/libexec/sur
     cmp -s "$HID" "$VOL/usr/libexec/surnia_hidd" ||
     { echo "copy did not verify" >&2; exit 1; }
 HAL="$VOL/Library/Audio/Plug-Ins/HAL"
-if [ -d "$HAL/VirtualAudio.plugin" ]; then
-    mkdir -p "$VOL/Library/Audio/Plug-Ins/HAL.surnia-off"
-    mv "$HAL/VirtualAudio.plugin" "$VOL/Library/Audio/Plug-Ins/HAL.surnia-off/"
+OFF="$VOL/Library/Audio/Plug-Ins/HAL.surnia-off"
+if [ "${VIRTUALAUDIO:-off}" = on ]; then
+    [ -d "$OFF/VirtualAudio.plugin" ] && [ ! -e "$HAL/VirtualAudio.plugin" ] && mv "$OFF/VirtualAudio.plugin" "$HAL/"
+    [ -d "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin not in $HAL" >&2; exit 1; }
+    VA="VirtualAudio.plugin in HAL (on)"
+else
+    if [ -d "$HAL/VirtualAudio.plugin" ]; then
+        mkdir -p "$OFF"
+        mv "$HAL/VirtualAudio.plugin" "$OFF/"
+    fi
+    [ ! -e "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin still in $HAL" >&2; exit 1; }
+    VA="VirtualAudio.plugin moved to HAL.surnia-off"
 fi
-[ ! -e "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin still in $HAL" >&2; exit 1; }
 /usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/nobuddy.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/activate.py" "$VOL"
@@ -87,6 +100,25 @@ fi
 for f in "$VOL"/private/var/surnia-*.txt; do
     [ -f "$f" ] && tr -d '\000' < "$f" > "$LOGS/$(basename "$f")"
 done
+# syslogd's file (below): this run's copy, then empty for the next.
+SYSLOG="$VOL/private/var/log/syslog"
+[ -f "$SYSLOG" ] && tr -d '\000' < "$SYSLOG" > "$LOGS/syslog.txt"
+printf '*.*\t/dev/console\n*.*\t/private/var/log/syslog\n' > "$VOL/private/etc/syslog.conf"
+chown 0:0 "$VOL/private/etc/syslog.conf"
+chmod 644 "$VOL/private/etc/syslog.conf"
+: > "$SYSLOG"
+chown 0:0 "$SYSLOG"
+chmod 644 "$SYSLOG"
+# Crash reports of mobile-user processes (mediaserverd, SpringBoard, ...):
+# copied, then moved aside on the card, so each run's are new (and
+# CrashReporter's per-process limit is not reached).
+MCR="$VOL/private/var/mobile/Library/Logs/CrashReporter"
+if [ -d "$MCR" ]; then
+    mkdir -p "$LOGS/mobile" "$MCR.surnia-seen"
+    find "$MCR" -maxdepth 1 -type f -name '*.plist' -exec cp {} "$LOGS/mobile/" \; \
+        -exec mv {} "$MCR.surnia-seen/" \;
+    find "$MCR" -maxdepth 1 -type l -name 'LatestCrash-*' -exec rm {} \;
+fi
 # backboardd appends to its log every boot: start the next run's empty.
 BBLOG="$VOL/private/var/surnia-backboardd.txt"
 [ -f "$BBLOG" ] && : > "$BBLOG"
@@ -95,4 +127,4 @@ chmod -R u+rw "$LOGS"
 rm -rf "$VOL/.fseventsd" "$VOL/.Spotlight-V100" "$VOL/.Trashes" 2>/dev/null || true
 sync
 diskutil eject "$VOL" >/dev/null
-echo "card updated (surniamon, surnia_keybag, surnia_hidd and their launchd plists, all root:wheel; VirtualAudio.plugin moved to HAL.surnia-off) and ejected; crash reports and surnia logs copied to out/card-logs"
+echo "card updated (surniamon, surnia_keybag, surnia_hidd and their launchd plists, all root:wheel; $VA; syslog to /private/var/log/syslog) and ejected; crash reports, syslog and surnia logs copied to out/card-logs"

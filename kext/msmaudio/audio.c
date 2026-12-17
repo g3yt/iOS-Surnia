@@ -55,6 +55,9 @@ struct msmaudio {
     uint64_t t0;                /* host time of sample 0 */
     uint64_t period;            /* one ring, in host time units */
     uint32_t nlogged;
+    uint32_t ncalls;            /* every note()d call, logged or not */
+    uint32_t nstarts;           /* start IO calls */
+    volatile uint32_t wraps;    /* ring wraps the clock has timed, all runs */
 };
 
 /* The status block's first 16 bytes, as AppleARMDMAAudioDevice writes them. */
@@ -66,6 +69,7 @@ struct zero_ts {
 #define LOG_CALLS 24u
 static void note(struct msmaudio *d, const char *what, uint32_t a, uint32_t b)
 {
+    d->ncalls++;
     if (d->nlogged >= LOG_CALLS)
         return;
     d->nlogged++;
@@ -92,6 +96,7 @@ static void clock_thread(void *arg, int wait_result)
         uint64_t now = mach_absolute_time();
         while (now >= d->t0 + (n + 1) * d->period) {
             n++;
+            d->wraps++;
             ts->sample_time = n * RING_FRAMES;
             ts->host_time = d->t0 + n * d->period;
         }
@@ -105,6 +110,7 @@ static void clock_thread(void *arg, int wait_result)
 
 static IOReturn ma_start_io(struct msmaudio *d)
 {
+    d->nstarts++;
     IOReturn rc = ((IOReturn(*)(void *))VT_SLOTS(IOAudio2Device_vtable)[VT_A2_START_IO])(d);
     note(d, "start IO", rc, 0);
     struct zero_ts *ts = status_block(d);
@@ -212,6 +218,26 @@ static int publish(struct msmaudio *d)
 
 /* ---- IOService ---- */
 
+/*
+ * The kernel log wraps before surniamon saves it (the first run lost the
+ * "registered" line), so the device's state is repeated late: how many
+ * calls the HAL made, how often it started IO, how many rings were timed.
+ */
+static void status_thread(void *arg, int wait_result)
+{
+    struct msmaudio *d = arg;
+    static const unsigned at[] = { 30, 90, 180 };
+    unsigned t = 0;
+    for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
+        IOSleep((at[i] - t) * 1000);
+        t = at[i];
+        IOLog("MSMAudio: %us: %u calls, %u IO starts, %u ring wraps, running %u\n", t, d->ncalls, d->nstarts,
+              d->wraps, d->base[0x54 - sizeof(vfn *)] & 1);
+    }
+    os_release(d);
+    thread_terminate(current_thread());
+}
+
 static int ma_start(struct msmaudio *d, void *provider)
 {
     d->ring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
@@ -226,6 +252,12 @@ static int ma_start(struct msmaudio *d, void *provider)
     int ok = ((int (*)(void *, void *))VT_SLOTS(IOAudio2Device_vtable)[VT_START])(d, provider);
     IOLog("MSMAudio: %s (silent; %u Hz, %u ch, ring %u frames = %u ticks)\n",
           ok ? "registered" : "IOAudio2Device::start failed", RATE, CHANNELS, RING_FRAMES, (uint32_t)d->period);
+    void *th;
+    os_retain(d);
+    if (kernel_thread_start(status_thread, d, &th) == 0)
+        thread_deallocate(th);
+    else
+        os_release(d);
     return ok;
 }
 
