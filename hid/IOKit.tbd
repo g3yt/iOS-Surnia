@@ -11,7 +11,9 @@ exports:
     symbols:     [ _IOConnectCallStructMethod, _IOHIDEventAppendEvent,
                    _IOHIDEventCreateDigitizerEvent, _IOHIDEventCreateDigitizerFingerEvent,
                    _IOHIDEventCreateKeyboardEvent, _IOHIDEventSetFloatValue,
+                   _IOHIDEventGetIntegerValue, _IOHIDEventGetTimeStamp, _IOHIDEventGetType,
                    _IOHIDEventSystemClientCreate, _IOHIDEventSystemClientDispatchEvent,
+                   _IOHIDEventSystemClientRegisterEventCallback, _IOHIDEventSystemClientScheduleWithRunLoop,
                    _IOObjectRelease, _IORegistryEntryCreateCFProperty,
                    _IOServiceGetMatchingService, _IOServiceMatching, _IOServiceOpen,
                    _kIOMasterPortDefault ]

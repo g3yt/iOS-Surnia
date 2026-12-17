@@ -25,6 +25,17 @@
  * Polls the user client every 8 ms (TODO(tsuc): a blocking read). Logs to
  * the console and to LOG_PATH on the root file system (the SD card).
  *
+ * The listener (a second thread, a second event system client) shows what
+ * becomes of those events. In IOKit 10B329 (_IOHIDEventSystemDispatchEvent,
+ * 0x31d5cb74 in the shared cache) an event goes to the event filters, then to
+ * the system's own callback (backboardd's handler: for an event without a
+ * sender service it is always called), and only when that returns 0 to the
+ * clients with an event callback, through their event queues. So events the
+ * listener sees are ones backboardd's handler declined; events it does not
+ * see were taken by backboardd. The callback is called as
+ * (target, refcon, client event queue, event), and the client releases the
+ * event after it returns (0x31d5dc1e).
+ *
  * Built like surnia_keybag: the Mac's clang and ld against text stubs (the
  * .tbd files beside this one), for iOS 6 armv7.
  */
@@ -47,10 +58,14 @@ typedef void *IOHIDEventSystemClientRef;
 typedef float IOHIDFloat; /* 32-bit: float */
 typedef unsigned char Boolean;
 typedef uint64_t AbsoluteTime;
+typedef void *CFRunLoopRef;
+typedef void (*IOHIDEventSystemClientEventCallback)(void *target, void *refcon, void *queue, IOHIDEventRef e);
+typedef void *pthread_t;
 
 extern mach_port_t kIOMasterPortDefault;
 extern mach_port_t mach_task_self_;
 extern CFAllocatorRef kCFAllocatorDefault;
+extern CFStringRef kCFRunLoopDefaultMode;
 
 CFMutableDictionaryRef IOServiceMatching(const char *name);
 mach_port_t IOServiceGetMatchingService(mach_port_t master, CFMutableDictionaryRef matching);
@@ -69,6 +84,15 @@ void CFRelease(CFTypeRef o);
 
 IOHIDEventSystemClientRef IOHIDEventSystemClientCreate(CFAllocatorRef a);
 void IOHIDEventSystemClientDispatchEvent(IOHIDEventSystemClientRef c, IOHIDEventRef e);
+void IOHIDEventSystemClientScheduleWithRunLoop(IOHIDEventSystemClientRef c, CFRunLoopRef rl, CFStringRef mode);
+void IOHIDEventSystemClientRegisterEventCallback(IOHIDEventSystemClientRef c, IOHIDEventSystemClientEventCallback cb,
+                                                 void *target, void *refcon);
+uint32_t IOHIDEventGetType(IOHIDEventRef e);
+long IOHIDEventGetIntegerValue(IOHIDEventRef e, uint32_t field);
+AbsoluteTime IOHIDEventGetTimeStamp(IOHIDEventRef e);
+CFRunLoopRef CFRunLoopGetCurrent(void);
+void CFRunLoopRun(void);
+int pthread_create(pthread_t *t, const void *attr, void *(*fn)(void *), void *arg);
 IOHIDEventRef IOHIDEventCreateDigitizerEvent(CFAllocatorRef a, AbsoluteTime t, uint32_t transducer, uint32_t index,
                                              uint32_t identity, uint32_t event_mask, uint32_t button_mask,
                                              IOHIDFloat x, IOHIDFloat y, IOHIDFloat z, IOHIDFloat tip_pressure,
@@ -101,7 +125,15 @@ int snprintf(char *buf, size_t n, const char *fmt, ...);
 #define O_CREAT 0x200
 #define LOG_PATH "/private/var/surnia-hidd.txt"
 
-/* IOHIDEventTypes.h (iOS 6) */
+/* IOHIDEventTypes.h (iOS 6): event types; a field is type << 16 | index */
+#define EVENT_KEYBOARD 3u
+#define EVENT_DIGITIZER 11u
+#define FIELD_KEYBOARD_USAGE_PAGE 0x00030000u
+#define FIELD_KEYBOARD_USAGE 0x00030001u
+#define FIELD_KEYBOARD_DOWN 0x00030002u
+#define FIELD_DIGITIZER_TYPE 0x000b0004u
+#define FIELD_DIGITIZER_EVENT_MASK 0x000b0007u
+#define FIELD_DIGITIZER_TOUCH 0x000b0009u
 #define TRANSDUCER_HAND 3u
 #define FIELD_DIGITIZER_MAJOR_RADIUS 0x000b0014u
 #define PAGE_CONSUMER 0x0cu
@@ -273,7 +305,7 @@ static void send_buttons(IOHIDEventSystemClientRef sys, uint8_t before, uint8_t 
  * screen was on). A time-constraint (real-time) thread, as iOS gives its
  * own HID and audio threads, preempts it: every 8 ms this one wants at
  * most 1 ms, so it costs drawing little. */
-static void go_realtime(void)
+static void go_realtime(const char *who)
 {
     if (!tb.denom)
         (void)uptime_ms(); /* reads the timebase */
@@ -285,8 +317,74 @@ static void go_realtime(void)
         1,                 /* preemptible */
     };
     kern_return_t kr = thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, policy, 4);
-    SAY("surnia_hidd: real-time scheduling %s (%d), %u time units per ms\n", kr ? "refused" : "on", kr,
+    SAY("surnia_hidd: %s: real-time scheduling %s (%d), %u time units per ms\n", who, kr ? "refused" : "on", kr,
         (unsigned)ms);
+}
+
+/* ---- listener ---- */
+
+static IOHIDEventSystemClientRef open_events(void);
+
+static volatile unsigned seen_total, seen_digitizer, seen_keyboard, seen_other;
+static unsigned seen_logged;
+
+static void listen_event(void *target, void *refcon, void *queue, IOHIDEventRef e)
+{
+    (void)target;
+    (void)refcon;
+    (void)queue;
+    uint32_t type = IOHIDEventGetType(e);
+    seen_total++;
+    if (type == EVENT_DIGITIZER)
+        seen_digitizer++;
+    else if (type == EVENT_KEYBOARD)
+        seen_keyboard++;
+    else
+        seen_other++;
+    if (seen_logged >= 40)
+        return;
+    seen_logged++;
+    AbsoluteTime now = mach_absolute_time(), t = IOHIDEventGetTimeStamp(e);
+    unsigned late = now > t ? (unsigned)((now - t) * tb.numer / tb.denom / 1000000u) : 0;
+    if (type == EVENT_DIGITIZER)
+        SAY("surnia_hidd: listener got a digitizer event (transducer %ld, mask %lx, touch %ld), %u ms after it was "
+            "made: backboardd passed it on\n",
+            IOHIDEventGetIntegerValue(e, FIELD_DIGITIZER_TYPE), IOHIDEventGetIntegerValue(e, FIELD_DIGITIZER_EVENT_MASK),
+            IOHIDEventGetIntegerValue(e, FIELD_DIGITIZER_TOUCH), late);
+    else if (type == EVENT_KEYBOARD)
+        SAY("surnia_hidd: listener got key %lx/%lx %s, %u ms after it was made: backboardd passed it on\n",
+            IOHIDEventGetIntegerValue(e, FIELD_KEYBOARD_USAGE_PAGE), IOHIDEventGetIntegerValue(e, FIELD_KEYBOARD_USAGE),
+            IOHIDEventGetIntegerValue(e, FIELD_KEYBOARD_DOWN) ? "down" : "up", late);
+    else
+        SAY("surnia_hidd: listener got an event of type %u, %u ms after it was made\n", (unsigned)type, late);
+}
+
+static void *listener(void *arg)
+{
+    (void)arg;
+    go_realtime("listener");
+    IOHIDEventSystemClientRef c = open_events();
+    IOHIDEventSystemClientScheduleWithRunLoop(c, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+    IOHIDEventSystemClientRegisterEventCallback(c, listen_event, 0, 0);
+    say("surnia_hidd: listener ready: it sees only the events backboardd's handler does not take\n");
+    CFRunLoopRun();
+    say("surnia_hidd: listener's run loop returned\n");
+    return 0;
+}
+
+/* Every 10 s while events are being sent: how many went out and how many
+ * came back through the listener (at most 60 lines). */
+static void report_counts(void)
+{
+    static unsigned next_ms, last_dispatched, lines;
+    unsigned now = uptime_ms();
+    if (now < next_ms || dispatched == last_dispatched || lines >= 60)
+        return;
+    next_ms = now + 10000u;
+    last_dispatched = dispatched;
+    lines++;
+    SAY("surnia_hidd: sent %u events; listener saw %u (digitizer %u, keyboard %u, other %u)\n", dispatched,
+        seen_total, seen_digitizer, seen_keyboard, seen_other);
 }
 
 /* ---- main ---- */
@@ -324,11 +422,14 @@ int main(void)
 {
     log_fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
     say("surnia_hidd: start\n");
-    go_realtime();
+    go_realtime("main");
     mach_port_t conn = open_touch();
     read_geometry();
     IOHIDEventSystemClientRef sys = open_events();
     say("surnia_hidd: dispatching touches and buttons\n");
+    pthread_t lt;
+    if (pthread_create(&lt, 0, listener, 0))
+        say("surnia_hidd: no listener thread\n");
 
     struct mts_report r, last;
     last.seq = 0;
@@ -359,6 +460,7 @@ int main(void)
             last = r;
             have = 1;
         }
+        report_counts();
         usleep(8000);
     }
 }

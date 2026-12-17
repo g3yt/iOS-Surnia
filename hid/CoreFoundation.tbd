@@ -9,5 +9,6 @@ compatibility-version: 150.0
 exports:
   - archs:       [ armv7 ]
     symbols:     [ ___CFStringMakeConstantString, _CFGetTypeID, _CFNumberGetTypeID,
-                   _CFNumberGetValue, _CFRelease, _kCFAllocatorDefault ]
+                   _CFNumberGetValue, _CFRelease, _CFRunLoopGetCurrent,
+                   _CFRunLoopRun, _kCFAllocatorDefault, _kCFRunLoopDefaultMode ]
 ...
