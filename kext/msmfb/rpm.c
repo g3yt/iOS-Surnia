@@ -1,8 +1,9 @@
 /*
  * The kernel side of rpmcore.c: SMEM and the RPM message RAM through iomap's
- * windows, the RPM's doorbell (APCS IPC bit 0), IOSleep. One user so far
- * (ts.c's bring-up thread, for L16): TODO(rpm) a lock around rpm_ldo_on
- * before a second caller is added.
+ * windows, the RPM's doorbell (APCS IPC bit 0), IOSleep. Users: ts.c's
+ * bring-up thread (L16) and the SD driver (sdhc.c: an L11/L12 power cycle),
+ * on different threads, so requests hold the PMIC lock (iomap.c's SPMI
+ * mutex; nothing here takes it again).
  */
 #include "kern.h"
 #include "iomap.h"
@@ -36,9 +37,12 @@ static struct smd_chan chan;
 static int chan_rc = 1; /* 1: not opened yet */
 static uint32_t msg_id = 1;
 
-/* Turn a PMIC LDO (ldoa<n>) on at uv microvolts with a load of ma, in both the
- * active and the sleep set (the stock DT's qcom,set = 3). 0 on success. */
-int rpm_ldo_on(unsigned ldo, uint32_t uv, uint32_t ma)
+void spmi_lock(void);
+void spmi_unlock(void);
+
+/* A PMIC LDO (ldoa<n>) on or off at uv microvolts with a load of ma, in both
+ * the active and the sleep set (the stock DT's qcom,set = 3). */
+static int ldo_locked(unsigned ldo, uint32_t uv, uint32_t ma, int on)
 {
     const struct rpm_bus *b = &bus;
     if (chan_rc == 1) {
@@ -59,7 +63,7 @@ int rpm_ldo_on(unsigned ldo, uint32_t uv, uint32_t ma)
     }
     if (chan_rc)
         return -1;
-    const uint32_t kv[3][2] = { { RPM_KEY_UV, uv }, { RPM_KEY_MA, ma }, { RPM_KEY_SWEN, 1 } };
+    const uint32_t kv[3][2] = { { RPM_KEY_UV, uv }, { RPM_KEY_MA, ma }, { RPM_KEY_SWEN, on ? 1u : 0u } };
     for (uint32_t set = RPM_SET_ACTIVE; set <= RPM_SET_SLEEP; set++) {
         int rc = rpm_request(b, &chan, msg_id++, set, RPM_TYPE_LDOA, ldo, kv, 3);
         if (rc) {
@@ -67,6 +71,14 @@ int rpm_ldo_on(unsigned ldo, uint32_t uv, uint32_t ma)
             return -1;
         }
     }
-    LOG("ldoa%u: %u uV, %u mA, on (acknowledged)", ldo, uv, ma);
+    LOG("ldoa%u: %u uV, %u mA, %s (acknowledged)", ldo, uv, ma, on ? "on" : "off");
     return 0;
+}
+
+int rpm_ldo(unsigned ldo, uint32_t uv, uint32_t ma, int on)
+{
+    spmi_lock();
+    int rc = ldo_locked(ldo, uv, ma, on);
+    spmi_unlock();
+    return rc;
 }

@@ -22,15 +22,12 @@
  *    HOST_CONTROL DMA select 2, and cache maintenance on the bounce buffer.
  *  - High speed (50 MHz): CMD6 function switch (SD) / HS_TIMING (eMMC),
  *    HOST_CONTROL HISPD, then the 50 MHz RCG entry.
- *  - SD power through the RPM when the PMIC arbiter does not let the apps
- *    processor write L11/L12 (sd_ldo_on logs "not owner"): an SMD
- *    "rpm_requests" message for resource ldoa 11/12 with keys swen=1 and
- *    uv=2950000.
  *  - Card insertion and removal after boot (GPIO 25 interrupt).
  */
 #include "hw.h"
 #include "iomap.h"
 #include "kern.h"
+#include "msmfb.h"
 #include "sdhc.h"
 #include "soc.h"
 
@@ -547,6 +544,22 @@ static int sd_init(struct sdhc *h)
     return 0;
 }
 
+/* A warm reset leaves the card powered and half initialised (runs 55-56:
+ * CMD7/CMD9 or ACMD41 stuck until it was reseated). L11 (card) and L12
+ * (I/O) belong to the RPM, so the power cycle is an RPM request: both off
+ * for 200 ms, then back on (the stock DT's loads, 400 and 50 mA). If the
+ * RPM cannot be reached the card is used as it is (and retried). */
+static void sd_power_cycle(void)
+{
+    if (rpm_ldo(11, 2950000u, 400u, 0) | rpm_ldo(12, 2950000u, 50u, 0))
+        IOLog("msmsd2: no power cycle\n");
+    else
+        IOSleep(200);
+    rpm_ldo(12, 2950000u, 50u, 1);
+    rpm_ldo(11, 2950000u, 400u, 1);
+    IOSleep(20);
+}
+
 int sdhc_init(struct sdhc *h, int slot)
 {
     bzero(h, sizeof(*h));
@@ -561,6 +574,7 @@ int sdhc_init(struct sdhc *h, int slot)
             LOG(h, "no card in the microSD slot");
             return -1;
         }
+        sd_power_cycle();
         if (sd_ldo_on(h, PM8916_L11_BASE, "L11 (card)", 2950000u) ||
             sd_ldo_on(h, PM8916_L12_BASE, "L12 (I/O)", 2950000u))
             return -1;

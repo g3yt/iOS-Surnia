@@ -147,11 +147,10 @@ static void worker(void *arg, int wait_result)
     /*
      * After a warm reset (holding Power) the card keeps its power, and its
      * state from the last boot; it can then stop answering partway through
-     * bring-up (runs 55, 56). A power cycle would clear that, but L11/L12
-     * belong to the RPM (the arbiter refuses this processor's writes: "not
-     * owner"). TODO(sd-power): an RPM SMD request (smd-rpm, resource
-     * "ldoa" 11) to switch the card off and on before bring-up. Until then:
-     * a few full retries, and reseating the card always works.
+     * bring-up (runs 55, 56). sdhc_init power-cycles L11/L12 through the RPM
+     * first (they are the RPM's: the arbiter refuses this processor's
+     * writes), on every attempt; the retries stay for a card that is slow.
+     * This runs before the card is published, never while it is in use.
      */
     int fail = sdhc_init(&b->s.h, b->s.slot);
     for (int i = 1; fail && b->s.slot == SDHC_SLOT_SD && i <= 3; i++) {

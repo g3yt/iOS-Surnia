@@ -126,8 +126,10 @@ vfn *kmod_vt_alloc(unsigned slots);
  * sets *ret if the call was one of ours. */
 void smp_publish(void *service);
 int smp_platform_function(const void *sym, void *p1, void *p2, IOReturn *ret);
-/* rpm.c: switch an RPM-owned PMIC LDO (ldoa<ldo>) on; 0 on success. */
-int rpm_ldo_on(unsigned ldo, uint32_t uv, uint32_t ma);
+/* rpm.c: switch an RPM-owned PMIC LDO (ldoa<ldo>) on or off, in the active
+ * and sleep sets; 0 when the RPM acknowledged. Callers are serialised. */
+int rpm_ldo(unsigned ldo, uint32_t uv, uint32_t ma, int on);
+#define rpm_ldo_on(ldo, uv, ma) rpm_ldo(ldo, uv, ma, 1)
 /* ts.c: the touchscreen (MSMTouch) */
 void ts_meta_init(void);
 void ts_meta_fini(void);
