@@ -1324,3 +1324,20 @@ Open: Android's fan5404x driver programs the charge voltage and current
 and turns off the charger's 32 s watchdog. Nothing does that under iOS
 yet, and the logged CONTROL0/OREG will show whether the phone really
 charges.
+
+**Battery run 1 (2026-12-17, kernel f8ea706c): works.** The status bar shows
+the level and the charging state follows the cable. The first image
+panicked at once: iomap had no windows for QUP4, GCC 0x05000 or TLMM
+14/15 (fixed in ecb6be0). The gauge and the charger both answer reads that
+have a STOP between the register write and the read. Log (CONTROL0 OREG
+MONITOR0):
+- plugged:   80% 4151 mV +213 mA, 50 8e c6: STAT 1 charging; OREG code 35
+  = 4.20 V (set by the bootloader; Android's own target is 4.35 V); VBUS
+  valid.
+- unplugged: 81% 4078 mV -262 mA, 42 8e 8c: STAT 0, FAULT 2 (sleep, VBUS
+  < VBAT).
+- later, still unplugged: **OREG 0a**, code 2 = 3.54 V, the chip's reset
+  default. Nothing resets the T32 watchdog, so the FAN54046 went back to
+  its defaults. Plugged in again after that, it would only charge to
+  3.54 V, i.e. not charge a battery that is at about 4.1 V.
+Charge current while plugged in was about 213 mA net, with the screen on.
