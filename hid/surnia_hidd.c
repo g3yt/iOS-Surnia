@@ -137,6 +137,8 @@ int snprintf(char *buf, size_t n, const char *fmt, ...);
 #define TRANSDUCER_HAND 3u
 #define FIELD_DIGITIZER_MAJOR_RADIUS 0x000b0014u
 #define PAGE_CONSUMER 0x0cu
+#define PAGE_VENDOR_TEST 0xff00u /* the listener's control key */
+#define USAGE_VENDOR_TEST 0x01u
 
 /* ---- log ---- */
 
@@ -367,6 +369,19 @@ static void *listener(void *arg)
     IOHIDEventSystemClientScheduleWithRunLoop(c, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
     IOHIDEventSystemClientRegisterEventCallback(c, listen_event, 0, 0);
     say("surnia_hidd: listener ready: it sees only the events backboardd's handler does not take\n");
+    /* Control: a key on a vendor page (nothing in iOS uses it) sent by the
+     * listener's own client takes the same path, so it should come back
+     * here as "key ff00/1". If it does not, the listener's queue does not
+     * work and its count of touches says nothing. */
+    for (int down = 1; down >= 0; down--) {
+        IOHIDEventRef e = IOHIDEventCreateKeyboardEvent(kCFAllocatorDefault, mach_absolute_time(), PAGE_VENDOR_TEST,
+                                                        USAGE_VENDOR_TEST, (Boolean)down, 0);
+        if (e) {
+            IOHIDEventSystemClientDispatchEvent(c, e);
+            CFRelease(e);
+        }
+    }
+    say("surnia_hidd: listener sent its control key (ff00/1 down, up)\n");
     CFRunLoopRun();
     say("surnia_hidd: listener's run loop returned\n");
     return 0;
