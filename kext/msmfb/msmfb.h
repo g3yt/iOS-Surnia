@@ -125,6 +125,9 @@ vfn *kmod_vt_alloc(unsigned slots);
  * smp_platform_function answers callAppleARMFunction for it: returns 1 and
  * sets *ret if the call was one of ours. */
 void smp_publish(void *service);
+/* The shim's secondary-CPU findings into the log (at start, and again from
+ * bat.c about 60 s in, after the early log has scrolled away). */
+void smp_report(void);
 int smp_platform_function(const void *sym, void *p1, void *p2, IOReturn *ret);
 /* rpm.c: switch an RPM-owned PMIC LDO (ldoa<ldo>) on or off, in the active
  * and sleep sets; 0 when the RPM acknowledged. Callers are serialised. */

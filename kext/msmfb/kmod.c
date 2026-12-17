@@ -29,7 +29,7 @@ _Static_assert(sizeof(struct kmod_info) == 168, "kmod_info");
  * kernel log, which surniamon saves to the card. Cores 2 and 3 stay parked in
  * the shim's pen; core 1 goes to iOS when the shim prepared it (smp_kernel=1).
  */
-static void smp_report(void)
+void smp_report(void)
 {
     if (msm_readl(MB(SMP_MB_MAGIC)) != SMP_MAGIC) {
         IOLog("msmsmp: the shim started no other cores (config cpus=1)\n");
@@ -54,8 +54,11 @@ static const void *sym_call;
 
 void smp_publish(void *service)
 {
-    if (msm_readl(MB(SMP_MB_MAGIC)) != SMP_MAGIC || !msm_readl(MB(SMP_MB_ENTRY)) || !msm_readl(MB(SMP_MB_TTB)))
+    if (msm_readl(MB(SMP_MB_MAGIC)) != SMP_MAGIC || !msm_readl(MB(SMP_MB_ENTRY)) || !msm_readl(MB(SMP_MB_TTB))) {
+        IOLog("msmsmp: no hand-off: %x %x %x\n", msm_readl(MB(SMP_MB_MAGIC)), msm_readl(MB(SMP_MB_ENTRY)),
+              msm_readl(MB(SMP_MB_TTB)));
         return;
+    }
     /* AppleARMCPU waits for a service with IOFunctionParent<phandle> = empty
      * data, the phandle as "%08lX" of the property's first word. */
     void *empty = OSData_withCapacity(0);

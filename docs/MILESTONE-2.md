@@ -1354,3 +1354,18 @@ Next-hardware note: surnia's accelerometer is not a plain I2C part. The
 stock DT has an STM32L0 sensor hub ("stm,stml0xx") on SPI (spi@78b7000)
 running Motorola firmware, with an mpu6050 pin group as well. Motion
 sensing means speaking that hub's protocol, so it is no small step.
+
+**SD power cycle (2026-12-17, e124ca5): works.** After a warm reset the
+log shows RPM acks for ldoa11/12 off, then on, and the card comes up on the
+first try (SM32G, 4-bit, 25 MHz). No reseating needed. It also worked on
+the smp2 boot, which followed another warm reset.
+
+**SMP run (smp2, 0994c20): still "cpus 2, active 1", and no msmsmp lines
+were saved.** The saved kernel log is the tail of a ring buffer that has
+wrapped (its first line starts mid-sentence). MSMSoftAES registered, but
+"CPU platform functions published" is missing, and cpu0's IOPlatformDevice
+stays busy at 10 s and 60 s. So AppleARMCPU never got its function
+parents, and iOS never asked for core 1. smp_publish returns silently
+unless the mailbox has the magic, ENTRY and TTB. Now it logs "no hand-off:
+magic entry ttb", and bat.c repeats smp_report about 60 s in, so the
+findings survive the wrap.

@@ -75,7 +75,9 @@ static void bat_thread(void *provider, int wait_result)
     LOG("charger %d: %02x %02x %02x %02x %02x", saved, keep[1], keep[2], keep[3], keep[4], keep[5]);
     uint32_t last = ~0u;
     unsigned restores = 0;
-    for (int registered = 0;;) {
+    for (int registered = 0, n = 0;; n++) {
+        if (n == 12)
+            smp_report();
         int soc = fg16(0x06), mv = fg16(0x09), cur = fg16(0x0A);
         uint8_t c[3] = { 0, 0, 0 }, mon = 0;
         int chg = rd(SURNIA_CHG_I2C_ADDR, 0x00, c, 3) | rd(SURNIA_CHG_I2C_ADDR, 0x10, &mon, 1);
