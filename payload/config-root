@@ -1,0 +1,36 @@
+# surnia shim configuration, carried in the boot image payload.
+# Reboot to fastboot after this many seconds (0 = stay until a key is held).
+deadline=600
+# Haptic status codes: 1 short = shim running, 3 long = no display, 5 short = CPU fault.
+vibrate=1
+# Lines of the previous boot's log shown on the start screen.
+prev_log_lines=12
+# Milestone 2: boot the iOS kernel when the payload carries one
+# (make bootimg ... KERNEL=... DEVTREE=...). 0 = stay in the shim.
+xnu=1
+# Seconds of countdown before the jump; press any key to cancel.
+xnu_wait=5
+# APSS watchdog after the jump. Leave it 0: on surnia a bite does not reset
+# the phone, it stops the CPU (hardware test, docs/MILESTONE-2.md), which
+# would freeze a kernel that is running fine. If the kernel hangs, hold
+# Power alone ~9 s: the shim programs that as a PMIC warm reset (RAM kept),
+# and the next shim boot shows what the kernel left behind.
+watchdog=0
+# Kernel command line. rd=md0: root from the RAM disk, here the real iOS 6.1.3
+# root filesystem (530 MiB, trimmed; tools/build_rootfs.sh), which travels LZMA
+# in fastboot's download buffer and is decoded at 0x8D0BC000. -v: verbose.
+# amfi_get_out_of_my_way=1 cs_enforcement_disable=1: AMFI (its init reads
+# both when PE_i_can_has_debugger, which /chosen/debug-enabled makes true)
+# lets unsigned code run, for surniamon (mon/, a static Mach-O with no
+# signature); it logs "... disabled by boot-arg" on the console.
+bootargs=rd=md0 -v amfi_get_out_of_my_way=1 cs_enforcement_disable=1
+# Text-mode console (boot_args Video.v_display = 0): the verbose log and what
+# userland writes to /dev/console appear on screen from the start. With 1
+# (graphics) the kernel drew nothing until a panic (runs 36-41).
+video_display=0
+# No peeks since run 48: the identity-map fix works (runs 44-47 reached
+# userspace), and the post-mortem's process list needs the screen. The
+# addresses, if needed again (kernel patches, patches/10B329-n94.kpatch):
+# 0x802d1e60 idfix record ('IDFX', section 0x8c3, entry written, entry
+# replaced); 0x802d1fe0 launchd execve crumbs; 0x802d1e80 reboot syscall
+# record (rbhook); 0x802d1f00 GIC stats.

@@ -1,0 +1,81 @@
+#!/bin/sh
+# sd_update.sh [VOLUME]: put this port's own userland programs onto a microSD
+# root card that macOS has mounted, without rewriting the card:
+#
+#   /usr/libexec/surniamon                     out/surniamon (make mon; it saves the kernel log
+#                                              to /private/var/surnia-kmsg.txt on the card)
+#   /usr/libexec/surnia_keybag                 out/surnia_keybag (make keybag)
+#   /System/Library/LaunchDaemons/org.surnia.keybag.plist
+#   /usr/libexec/surnia_hidd                   out/surnia_hidd (make hidd: touches and buttons
+#                                              to iOS; logs to /private/var/surnia-hidd.txt)
+#   /System/Library/LaunchDaemons/org.surnia.hidd.plist
+#
+# and moves /Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin aside to
+# HAL.surnia-off (as tools/build_rootfs.sh does; see there for why)
+#
+# (what tools/rootfs_add_mon.sh puts into a root image). launchd ignores a
+# job plist not owned by root, and macOS mounts external volumes ignoring
+# ownership, so this runs as root (it asks for sudo itself), turns
+# ownership on for the volume, and installs root:wheel files. VOLUME is the
+# card's root volume (default: the one /Volumes/BrightonMaps*). Files macOS
+# adds to a volume it mounts (.fseventsd, .Spotlight-V100, .Trashes) are
+# removed again, then the card is ejected. Before that, the phone's
+# root-only crash reports (/private/var/logs/CrashReporter) are copied to
+# out/card-logs, readable by the Mac user who ran this.
+set -eu
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+MON="$HERE/out/surniamon" KB="$HERE/out/surnia_keybag" KBPLIST="$HERE/keybag/org.surnia.keybag.plist"
+HID="$HERE/out/surnia_hidd" HIDPLIST="$HERE/hid/org.surnia.hidd.plist"
+for f in "$MON" "$KB" "$KBPLIST" "$HID" "$HIDPLIST"; do
+    [ -f "$f" ] || { echo "missing $f (make mon keybag hidd)" >&2; exit 1; }
+done
+VOL=${1:-}
+if [ -z "$VOL" ]; then
+    for v in /Volumes/BrightonMaps*; do [ -d "$v" ] && VOL=$v; done
+fi
+[ -n "$VOL" ] && [ -d "$VOL" ] || { echo "card volume not mounted (insert the card; or give its /Volumes path)" >&2; exit 1; }
+[ -f "$VOL/usr/libexec/surniamon" ] || { echo "$VOL: no /usr/libexec/surniamon: not a surnia root card?" >&2; exit 1; }
+if [ "$(id -u)" != 0 ]; then
+    echo "root-owned files needed on the card: asking for sudo"
+    exec sudo "$0" "$VOL"
+fi
+diskutil enableOwnership "$VOL" >/dev/null
+mdutil -i off "$VOL" >/dev/null 2>&1 || true
+install -o 0 -g 0 -m 755 "$MON" "$VOL/usr/libexec/surniamon"
+install -o 0 -g 0 -m 755 "$KB" "$VOL/usr/libexec/surnia_keybag"
+install -o 0 -g 0 -m 644 "$KBPLIST" "$VOL/System/Library/LaunchDaemons/org.surnia.keybag.plist"
+install -o 0 -g 0 -m 755 "$HID" "$VOL/usr/libexec/surnia_hidd"
+install -o 0 -g 0 -m 644 "$HIDPLIST" "$VOL/System/Library/LaunchDaemons/org.surnia.hidd.plist"
+for f in usr/libexec/surniamon usr/libexec/surnia_keybag System/Library/LaunchDaemons/org.surnia.keybag.plist \
+         usr/libexec/surnia_hidd System/Library/LaunchDaemons/org.surnia.hidd.plist; do
+    ls -ln "$VOL/$f" | awk -v f="$f" '{ if ($3 != 0) { print f ": not root-owned" > "/dev/stderr"; exit 1 } }'
+done
+cmp -s "$MON" "$VOL/usr/libexec/surniamon" && cmp -s "$KB" "$VOL/usr/libexec/surnia_keybag" &&
+    cmp -s "$HID" "$VOL/usr/libexec/surnia_hidd" ||
+    { echo "copy did not verify" >&2; exit 1; }
+HAL="$VOL/Library/Audio/Plug-Ins/HAL"
+if [ -d "$HAL/VirtualAudio.plugin" ]; then
+    mkdir -p "$VOL/Library/Audio/Plug-Ins/HAL.surnia-off"
+    mv "$HAL/VirtualAudio.plugin" "$VOL/Library/Audio/Plug-Ins/HAL.surnia-off/"
+fi
+[ ! -e "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin still in $HAL" >&2; exit 1; }
+# Crash reports the phone's system writes root-only (/private/var/logs/CrashReporter:
+# backboardd's and launchd's reports on SpringBoard and others): a readable
+# copy for the Mac user who ran this, in out/card-logs (replaced each time).
+LOGS="$HERE/out/card-logs"
+rm -rf "$LOGS"
+mkdir -p "$LOGS"
+if [ -d "$VOL/private/var/logs/CrashReporter" ]; then
+    find "$VOL/private/var/logs/CrashReporter" -maxdepth 1 -type f -name '*.plist' -exec cp {} "$LOGS/" \;
+fi
+# and the port's own logs (surniamon's, the saved kernel log, surnia_hidd's),
+# so the card's last run can be read after it is ejected.
+for f in "$VOL"/private/var/surnia-*.txt; do
+    [ -f "$f" ] && cp "$f" "$LOGS/"
+done
+[ -n "${SUDO_UID:-}" ] && chown -R "$SUDO_UID:${SUDO_GID:-20}" "$LOGS"
+chmod -R u+rw "$LOGS"
+rm -rf "$VOL/.fseventsd" "$VOL/.Spotlight-V100" "$VOL/.Trashes" 2>/dev/null || true
+sync
+diskutil eject "$VOL" >/dev/null
+echo "card updated (surniamon, surnia_keybag, surnia_hidd and their launchd plists, all root:wheel; VirtualAudio.plugin moved to HAL.surnia-off) and ejected; crash reports and surnia logs copied to out/card-logs"

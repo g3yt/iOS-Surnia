@@ -1,0 +1,27 @@
+# surnia shim configuration, carried in the boot image payload.
+# Reboot to fastboot after this many seconds (0 = stay until a key is held).
+deadline=600
+# Haptic status codes: 1 short = shim running, 3 long = no display, 5 short = CPU fault.
+vibrate=1
+# Lines of the previous boot's log shown on the start screen.
+prev_log_lines=12
+# Milestone 2: boot the iOS kernel when the payload carries one
+# (make bootimg ... KERNEL=... DEVTREE=...). 0 = stay in the shim.
+xnu=1
+# Seconds of countdown before the jump; press any key to cancel.
+xnu_wait=5
+# APSS watchdog after the jump. Leave it 0: on surnia a bite does not reset
+# the phone, it stops the CPU (hardware test, docs/MILESTONE-2.md), which
+# would freeze a kernel that is running fine. If the kernel hangs, hold
+# Power alone ~9 s: the shim programs that as a PMIC warm reset (RAM kept),
+# and the next shim boot shows what the kernel left behind.
+watchdog=0
+# Kernel command line. -v: verbose boot on the screen.
+bootargs=-v
+# Hardware run 23: normal kernel, RAM zeroed as usual. The lock panic now
+# names its callers; the peeks show the zone records around the bad one
+# (records are 140 bytes, lock at +8).
+peek=0x81160000
+peek2=0x81160b00
+peek3=0x81160b80
+peek4=0x81160f40

@@ -1,0 +1,878 @@
+# Kernel patches for iOS 6.1.3 (10B329) kernelcache.release.n94
+# (Darwin 13.0.0, xnu-2107.7.55.2.2~1/RELEASE_ARM_S5L8940X), applied by
+# tools/kpatch.py to the decrypted, decompressed Mach-O.
+#
+# Format: <vmaddr> <expected word> <new word> <comment>
+# Words are 32-bit little-endian ARM-mode instructions, as objdump prints them.
+# Every expected word is checked before anything is written.
+#
+# ARM NOP (hint #0) = e320f000.
+
+# --- Entry code (_start, ARM mode, MMU off) -----------------------------------
+# ACTLR read-modify-write for Cortex-A9 (SMP|FW, clear L1/L2 prefetch bits).
+# On Cortex-A53 the AArch32 ACTLR does not hold these controls (coherency is
+# CPUECTLR, set up by the firmware), so skip the write entirely.
+0x8008636c ee11bf30 e320f000  mrc p15,0,r11,c1,c0,1  (ACTLR read)
+0x80086370 e38bb041 e320f000  orr r11,#0x41
+0x80086374 e3cbb006 e320f000  bic r11,#6
+0x80086378 e38bbc02 e320f000  orr r11,#0x200
+0x8008637c ee01bf30 e320f000  mcr p15,0,r11,c1,c0,1  (ACTLR write)
+# Cortex-A9 power control (c15,c0,0) and diagnostic register (c15,c0,1):
+# implementation defined, UNDEFINED on Cortex-A53 -> fault before the MMU is on.
+0x80086384 ee1fbf10 e320f000  mrc p15,0,r11,c15,c0,0 (A9 power control)
+0x80086388 e38bb001 e320f000  orr r11,#1
+0x8008638c ee0fbf10 e320f000  mcr p15,0,r11,c15,c0,0
+0x80086390 ee1fbf30 e320f000  mrc p15,0,r11,c15,c0,1 (A9 diagnostic)
+0x80086394 e38bb040 e320f000  orr r11,#0x40
+0x80086398 e38bb901 e320f000  orr r11,#0x4000
+0x8008639c e38bb611 e320f000  orr r11,#0x1100000
+0x800863a0 ee0fbf30 e320f000  mcr p15,0,r11,c15,c0,1
+
+# --- 0x8007d8e0, called from arm_init (0x802b7a20, unconditionally) -----------
+# Without the "pld" boot-arg it clears bits 20 and 24 of the Cortex-A9
+# implementation-defined register c15,c0,1 (A9 diagnostic/PLD control). The
+# register does not exist on Cortex-A53: the MRC is UNDEFINED and the kernel
+# takes an undefined-instruction exception before its console exists. The A53
+# has no equivalent control to clear.
+0x8007d9f8 ee1f4f30 e320f000  mrc p15,0,r4,c15,c0,1  (A9 diagnostic read)
+0x8007d9fc e3c44611 e320f000  bic r4,#0x1100000
+0x8007da00 ee0f4f30 e320f000  mcr p15,0,r4,c15,c0,1
+
+# --- serial_init (0x8027a8cc), called by PE_init_kprintf ----------------------
+# Looks up /arm-io/uart0 (or uart1), maps its reg with ml_io_map and programs
+# the Samsung UART (ULCON=3, UCON=0x405). On MSM8916 nothing decodes the
+# S5L8940X UART's physical address: the store is an asynchronous external
+# abort (hardware run 7: FSR 0xc06, pc 0x8027ac58, r1=0xc0000000, r0=0x405)
+# and sleh_abort panics. The phone has no such UART (and no serial adapter is
+# attached), so take serial_init's existing "no SoC base" exit: it returns 0,
+# PE_init_kprintf then uses the console instead (cbz r0 at 0x8027a7a0), and
+# every serial putc/getc checks the never-set "serial up" flag first.
+# (Removing the uart nodes from the device tree instead would reach
+# strcmp(NULL, "uart,16550") at 0x8027aadc.)
+0x8027a9a0 0a000072 ea000072  beq 0x8027ab70 -> b 0x8027ab70 (return 0: no serial console)
+
+# TODO(M3): 0x80091e1c..0x80091f10 (c15,c12,0-3 save/restore) and
+# 0x80a8b694/0x80b5d694 (c15,c2,4, in kexts) are A9-only too; patch them once
+# their callers are identified, with the A53 equivalent where one exists.
+
+
+
+# --- CPU reset stub at the bottom of the kernel's RAM (0x8007d8e0) -----------
+# The sleep/CPU-start setup copies 0x90 bytes from 0x80082000 to
+# ml_io_map(kvtophys(gPhysBase), 0x1000) and keeps the mapping at 0x80327e20.
+# On the iPhone VA == PA at gPhysBase (0x80000000), so kvtophys is a no-op and
+# the target is the page below the kernel image. Here gPhysBase (0xAF100000)
+# is not a mapped kernel VA: kvtophys returned 0 and the stub went to PA 0
+# (run 17: destination PAR 0x290), an asynchronous external abort on MSM8916.
+# Use gPhysBase itself: that page (VA 0x80000000) is ours and unused by the
+# image. TODO(M3): CPU1 start and wake on MSM8916 go through the secure
+# monitor with an entry address, not a stub at DRAM base: wire that up.
+0x8007da80 fa0024fc e320f000  blx kvtophys -> nop (r0 = gPhysBase)
+
+# --- Timebase: Cortex-A53 generic timer instead of the S5L8940X timer ----------
+# Run 18: the PE timer setup (0x80279c66, for arm-io "s5l894Xx-io") wrote the S5L
+# timer block at [0x8033d950]+0x2010..0x2018, which MSM8916 does not decode
+# (async external abort). It then registers ops 0x802ec818 with ml_init_timebase:
+# FIQ handler, get_timebase, get_decrementer, set_decrementer (r3 = per-CPU data).
+# The A53 has these as the virtual generic timer, at 19.2 MHz (CNTFRQ; the shim
+# puts it in /cpus/cpu0 timebase-frequency). The decrementer interrupt stays
+# masked (CNTV_CTL.IMASK). unmask: done in M3, see "Interrupts: QGIC2" below. The FIQ op (0x80087b0c) stays
+# unused: the GIC delivers the timer as an IRQ (FIQ is the secure side's).
+# get_timebase: CNTVCT + per-CPU offset (was S5L timer base+0x20/0x28)
+0x80087b20 e593c088 f57ff06f
+0x80087b24 e59c1028 ec510f1e
+0x80087b28 e59c0020 e5932054
+0x80087b2c e59c2028 e0900002
+0x80087b30 e1510002 e5932058
+0x80087b34 1afffffa e0a11002
+0x80087b38 e5932054 e12fff1e
+# get_decrementer: CNTV_TVAL (was ldrex base+0x2014)
+0x80087b4c e593c088 ee1e0f13
+0x80087b50 e28cca02 e12fff1e
+# set_decrementer: CNTV_TVAL (was str base+0x2014)
+0x80087b64 e593c088 ee0e0f13
+0x80087b68 e28cca02 f57ff06f
+0x80087b6c e58c0014 e12fff1e
+# timer init (Thumb): bl gic_init (below), which maps the GIC and starts the
+# virtual timer unmasked; r6 = 1 as before (was S5L base+0x2010..0x2018 stores).
+0x80279cc4 f242b9c8 f609b9c8  cbnz r0 kept; bl gic_init (0x8008332c)
+0x80279cc8 f06f0014 2601fb31  movs r6,#1
+0x80279ccc 50294100 bf00bf00
+0x80279cd0 f2422601 bf00bf00
+0x80279cd4 f2420210 bf00bf00
+0x80279cd8 50ae0118 bf00bf00
+0x80279ce0 d00a506e d00abf00  str r6,[r5,r1] (S5L base+0x2018) -> nop; keeps beq
+
+# --- Fault report (sleh_abort, 0x8008af8c) --------------------------------------
+# In early boot every abort is "at interrupt context" and panics with no detail.
+# Instead of loading that plain string, branch to code in the zero padding
+# between __cstring and initcode (0x802b4deb-0x802b5000) that calls panic with
+# the fault's pc, FAR, FSR (r8), lr, cpsr, r0, r1 and sp from the saved state
+# (r5), plus the physical addresses r0 and sp translate to (ATS1CPR/PAR; bit 0
+# set = no mapping). The panic prints them on screen and saves them to /pram.
+0x8008afe0 e30100f4 ea08a782  b 0x802b4df0 (was movw r0, string)
+0x802b4df0 00000000 e595c034  ldr ip,[r5,#0x34]  sp of the fault
+0x802b4df4 00000000 ee07cf18  mcr p15 ATS1CPR ip
+0x802b4df8 00000000 f57ff06f  isb
+0x802b4dfc 00000000 ee170f14  mrc p15 PAR -> r0
+0x802b4e00 00000000 e52d0004  push par(sp)
+0x802b4e04 00000000 e52dc004  push sp
+0x802b4e08 00000000 e595c004  ldr ip,[r5,#4]  r1
+0x802b4e0c 00000000 e52dc004  push r1
+0x802b4e10 00000000 e595c000  ldr ip,[r5,#0]  r0
+0x802b4e14 00000000 ee07cf18  mcr p15 ATS1CPR ip
+0x802b4e18 00000000 f57ff06f  isb
+0x802b4e1c 00000000 ee170f14  mrc p15 PAR -> r0
+0x802b4e20 00000000 e52d0004  push par(r0)
+0x802b4e24 00000000 e52dc004  push r0
+0x802b4e28 00000000 e595c040  ldr ip,[r5,#0x40]  cpsr
+0x802b4e2c 00000000 e52dc004  push cpsr
+0x802b4e30 00000000 e595c038  ldr ip,[r5,#0x38]  lr
+0x802b4e34 00000000 e52dc004  push lr
+0x802b4e38 00000000 e595103c  ldr r1,[r5,#0x3c]  pc
+0x802b4e3c 00000000 e5952048  ldr r2,[r5,#0x48]  far
+0x802b4e40 00000000 e1a03008  mov r3,r8  fsr
+0x802b4e44 00000000 e28f0004  adr r0,fmt
+0x802b4e48 00000000 faf58b70  blx panic (0x80017c10, Thumb)
+0x802b4e4c 00000000 eafffffe  b .  (panic does not return)
+0x802b4e50 00000000 726f6261  "abor"
+0x802b4e54 00000000 63702074  "t pc"
+0x802b4e58 00000000 20782520  " %x "
+0x802b4e5c 00000000 20726166  "far "
+0x802b4e60 00000000 66207825  "%x f"
+0x802b4e64 00000000 25207273  "sr %"
+0x802b4e68 00000000 726c2078  "x lr"
+0x802b4e6c 00000000 20782520  " %x "
+0x802b4e70 00000000 72737063  "cpsr"
+0x802b4e74 00000000 20782520  " %x "
+0x802b4e78 00000000 25203072  "r0 %"
+0x802b4e7c 00000000 70282078  "x (p"
+0x802b4e80 00000000 78252061  "a %x"
+0x802b4e84 00000000 31722029  ") r1"
+0x802b4e88 00000000 20782520  " %x "
+0x802b4e8c 00000000 25207073  "sp %"
+0x802b4e90 00000000 70282078  "x (p"
+0x802b4e94 00000000 78252061  "a %x"
+0x802b4e98 00000000 00000029  ")\0\0\0"
+
+# --- lck_mtx_lock type-check panic with a caller chain (diagnostic) ----------
+# Hardware runs 19-21: zone records (zone_zone elements, 140 bytes, lock at +8)
+# are locked while their lock reads 0. The stock panic prints only the mutex.
+# This one also prints word 0, the type word, the caller and two more frames
+# (r7 chain), so the post-mortem names who locked it. Reached only on the
+# panic path (bne at 0x80081318); the old code and string are replaced in place.
+0x80081398 e1a00004 2078746d  fmt "mtx %x %x %x %x %x %x\n" (was mov r0,r4 ... panic path)
+0x8008139c e1a01000 25207825  fmt
+0x800813a0 e5912000 78252078  fmt
+0x800813a4 e28f0010 20782520  fmt
+0x800813a8 fafe5a18 25207825  fmt
+0x800813ac eafffffe 00000a78  fmt
+0x800813b0 e92d4080 e92d40b0  push {r4,r5,r7,lr} (entry from the type check)
+0x800813b4 e1a0700d e28d7008  r7 = frame
+0x800813b8 eafffff7 e1a01000  r1 = mutex
+0x800813bc 5f6b636c e5902000  r2 = word 0
+0x800813c0 5f78746d e5903008  r3 = type word (+8; 0x22 when initialised)
+0x800813c4 6b636f6c e59d400c  caller return address
+0x800813c8 203a2928 e59dc008  caller frame (r7)
+0x800813cc 6574756d e59c5004  its caller
+0x800813d0 30282078 e59cc000  next frame
+0x800813d4 38302578 e59cc004  and its caller
+0x800813d8 203a2958 e92d1030  stack args 4-6
+0x800813dc 30257830 e24f004c  r0 = fmt
+0x800813e0 000a5838 fafe5a0a  blx panic (0x80017c10)
+0x800813e4 e320f000 eafffffe  b . (panic does not return)
+
+# --- Interrupts: QGIC2 (M3) --------------------------------------------------
+# MSM8916's GIC: distributor 0x0b000000, CPU interface 0x0b002000 (stock DT
+# /soc/interrupt-controller@b000000). The virtual timer is PPI 4 = ID 20 (stock
+# DT /soc/timer: armv7-timer PPIs 2,3,4,1 = sec phys, phys, virt, hyp). The
+# shim turns the GIC off and disables every source before the jump.
+# gic_init (Thumb, 0x8008332c), from the PE timer init: ml_io_map(0x0b000000,
+# 0x3000) -> r5 (passed on to ml_init_timebase as the timer base) and the PE
+# timer-base variable 0x8033d950, whose only other users were S5L timer code
+# that is patched out. Enables ID 20 (priority 0xa0), GICD and
+# GICC (PMR 0xf0), then CNTV_TVAL = 0x7fffffff and CNTV_CTL = 1 (unmasked).
+# gic_irq (ARM, 0x80083200; both in the zero padding of the exception-vector
+# page, 0x80083110-0x80084044), called by fleh_irq instead of the per-CPU handler
+# (cpu_data+0xc0, which only an S5L AIC driver would install): IAR; ID 20 ->
+# push TVAL out (the PPI is level), EOI, tail-call the decrementer interrupt
+# 0x80089a5c exactly as fleh_decirq does; spurious -> return; any other ID ->
+# ICENABLER it and EOI. Diagnostics (at 0x802d1f00, an unused gap
+# in __DATA, cleaned to DRAM each time): IRQ and timer-IRQ counts, last IAR, last
+# interrupted pc/lr/cpsr/sp, gic_init's readbacks (GICD_CTLR, GICC_CTLR,
+# ISENABLER0, GICD_TYPER, CNTV_CTL after "GIC!"), an 8-frame r7 backtrace of the
+# interrupted code (+0x40, frames bounded to [sp, sp+16K)) and a ring of the last
+# 8 interrupted pcs (+0x60). Two cache lines, 0x802d1f00-0x802d1f7f.
+# TODO(M3): hand device interrupts to an IOKit
+# interrupt controller for QGIC2 instead of disabling them.
+0x80084b70 e12fff35 ebfff9a2  blx r5 (cpu_data+0xc0 handler) -> bl gic_irq
+0x80083200 00000000 e30d1950
+0x80083204 00000000 e3481033
+0x80083208 00000000 e5911000
+0x8008320c 00000000 e2812a02
+0x80083210 00000000 e592000c
+0x80083214 00000000 e301cf00
+0x80083218 00000000 e348c02d
+0x8008321c 00000000 e59c3000
+0x80083220 00000000 e2833001
+0x80083224 00000000 e58c3000
+0x80083228 00000000 e58c0008
+0x8008322c 00000000 e7e93050
+0x80083230 00000000 e3530014
+0x80083234 00000000 0a00000b
+0x80083238 00000000 ee07cf3a
+0x8008323c 00000000 f57ff04f
+0x80083240 00000000 e3530fff
+0x80083244 00000000 212fff1e
+0x80083248 00000000 ea0001db  b sgi_chk (0x800839bc): SGIs are IPIs; others: lsr r5,r3,#5 and back (SMP, below)
+0x8008324c 00000000 e0815105
+0x80083250 00000000 e203301f
+0x80083254 00000000 e3a01001
+0x80083258 00000000 e1a01311
+0x8008325c 00000000 e5851180
+0x80083260 00000000 e5820010
+0x80083264 00000000 e12fff1e
+0x80083268 00000000 e3e03102
+0x8008326c 00000000 ee0e3f13
+0x80083270 00000000 f57ff06f
+0x80083274 00000000 e5820010
+0x80083278 00000000 e59c3004
+0x8008327c 00000000 e2833001
+0x80083280 00000000 e58c3004
+0x80083284 00000000 e59450bc
+0x80083288 00000000 e595303c
+0x8008328c 00000000 e58c3010
+0x80083290 00000000 e59c000c
+0x80083294 00000000 e2001007
+0x80083298 00000000 e08c1101
+0x8008329c 00000000 e5813060
+0x800832a0 00000000 e2800001
+0x800832a4 00000000 e58c000c
+0x800832a8 00000000 e5953038
+0x800832ac 00000000 e58c3014
+0x800832b0 00000000 e5953040
+0x800832b4 00000000 e58c3018
+0x800832b8 00000000 e5951034
+0x800832bc 00000000 e58c1034
+0x800832c0 00000000 ea000136  b usrskip (0x800837a0): r7, but 0 for a user-mode interrupt (run 40)
+0x800832c4 00000000 e28c2040
+0x800832c8 00000000 e3a00000
+0x800832cc 00000000 e3a05007
+0x800832d0 00000000 e7820105
+0x800832d4 00000000 e2555001
+0x800832d8 00000000 5afffffc
+0x800832dc 00000000 e3a05008
+0x800832e0 00000000 e1530001
+0x800832e4 00000000 3a000009
+0x800832e8 00000000 e2810901
+0x800832ec 00000000 e1530000
+0x800832f0 00000000 2a000006
+0x800832f4 00000000 e3130003
+0x800832f8 00000000 1a000004
+0x800832fc 00000000 e5930004
+0x80083300 00000000 e4820004
+0x80083304 00000000 e5933000
+0x80083308 00000000 e2555001
+0x8008330c 00000000 1afffff3
+0x80083310 00000000 ee07cf3a
+0x80083314 00000000 e28c0040
+0x80083318 00000000 ee070f3a
+0x8008331c 00000000 f57ff04f
+0x80083320 00000000 ea00005e  b msgflush (0x800834a0), which ends in the decrementer jump below
+0x80083324 00000000 e348c008
+0x80083328 00000000 e12fff1c
+0x8008332c 00000000 f240b550
+0x80083330 00000000 f6c00000
+0x80083334 00000000 f44f3000
+0x80083338 00000000 f0035140
+0x8008333c 00000000 4605fcb1
+0x80083340 00000000 1150f64d
+0x80083344 00000000 0133f2c8
+0x80083348 00000000 21a06008
+0x8008334c 00000000 1414f880
+0x80083350 00000000 1180f44f
+0x80083354 00000000 1100f8c0
+0x80083358 00000000 60012101
+0x8008335c 00000000 5400f500
+0x80083360 00000000 606121f0
+0x80083364 00000000 60212101
+0x80083368 00000000 4100f06f
+0x8008336c 00000000 1f13ee0e
+0x80083370 00000000 ee0e2101
+0x80083374 00000000 f3bf1f33
+0x80083378 00000000 f6418f6f
+0x8008337c 00000000 f2c87600
+0x80083380 00000000 4909062d
+0x80083384 00000000 680161f1
+0x80083388 00000000 68216231
+0x8008338c 00000000 f8d06271
+0x80083390 00000000 62b11100
+0x80083394 00000000 62f16841
+0x80083398 00000000 1f33ee1e
+0x8008339c 00000000 ee076331
+0x800833a0 00000000 f3bf6f3a
+0x800833a4 00000000 bd508f4f
+0x800833a8 00000000 21434947
+
+# --- IOKit start tracing (diagnostic) ------------------------------------------
+# Run 28: an asynchronous external abort (a posted write to hardware MSM8916 does
+# not have) surfaced inside IOService::startCandidate (0x80248327 in the
+# backtrace), so it does not name the driver. start_hook (0x800833b0, vector-page
+# padding) runs just before each driver->start(provider) (blx at 0x80248324) and
+# records, in one cache line at 0x802d1f80 (cleaned to DRAM): the start count,
+# the driver and provider vtables, the driver, and a ring of the last 8 driver
+# vtables. A vtable address falls inside its kext (see __PRELINK_INFO).
+0x80248318 0000f8db f84af63b  ldr.w r0,[fp] -> bl start_hook (0x800833b0)
+0x800833b0 00000000 7180f641
+0x800833b4 00000000 012df2c8
+0x800833b8 00000000 f002680a
+0x800833bc 00000000 eb010307
+0x800833c0 00000000 f8db0383
+0x800833c4 00000000 61180000
+0x800833c8 00000000 600a3201
+0x800833cc 00000000 f8da6048
+0x800833d0 00000000 608a2000
+0x800833d4 00000000 b00cf8c1
+0x800833d8 00000000 1f3aee07
+0x800833dc 00000000 8f4ff3bf
+0x800833e0 00000000 00004770
+
+# --- IOFindBSDRoot RAM disk (rd-base/rd-size fallback) -----------------------------
+# Runs 33-34: getProperty("RAMDisk") on /chosen/memory-map returns 0 although the
+# tree handed over has it, while BootArgs and Kernel-__TEXT of the same entry are
+# there and nothing in the kernel removes RAMDisk by name (cause not found yet).
+# hook1 (0x800833f0) keeps the property when present and otherwise builds the
+# same <base, size> OSData from boot-args rd-base= and rd-size= (written by the
+# shim). hook2 (0x8008345c) wraps mdevadd. Record at 0x802d1fc0: +0 hook1 runs,
+# +4 RAMDisk property, +8 mdevadd result, +0xc lr, +0x10 base page, +0x14 pages,
+# +0x18 "RDHK", +0x1c OSData from boot-args. Source: see the comments in the hook.
+0x8026eff0 46202088 f6142088  mov r0,r4; blx r2 -> bl hook1 (first half, aligned)
+0x8026eff4 b1804790 b180f9fd  (second half)
+0x8026f014 f6262200 f6142200  bl mdevadd -> bl hook2 (first half, aligned)
+0x8026f018 6820fc49 6820fa21  (second half)
+0x800833f0 00000000 b082b5e0
+0x800833f4 00000000 0600f04f
+0x800833f8 00000000 47904620
+0x800833fc 00000000 b9ad4605
+0x80083400 00000000 90002000
+0x80083404 00000000 a0219001
+0x80083408 00000000 22044669
+0x8008340c 00000000 fe2ef1f5
+0x80083410 00000000 a020b160
+0x80083414 00000000 2204a901
+0x80083418 00000000 fe28f1f5
+0x8008341c 00000000 9801b130
+0x80083420 00000000 4668b120
+0x80083424 00000000 f19f2108
+0x80083428 00000000 4606f973
+0x8008342c 00000000 73c0f641
+0x80083430 00000000 032df2c8
+0x80083434 00000000 61de605d
+0x80083438 00000000 31016819
+0x8008343c 00000000 f6446019
+0x80083440 00000000 f2c53148
+0x80083444 00000000 61992144
+0x80083448 00000000 3f3aee07
+0x8008344c 00000000 8f4ff3bf
+0x80083450 00000000 bf082d00
+0x80083454 00000000 46284635
+0x80083458 00000000 bde0b002
+0x8008345c 00000000 7cc0f641
+0x80083460 00000000 0c2df2c8
+0x80083464 00000000 e00cf8cc
+0x80083468 00000000 1010f8cc
+0x8008346c 00000000 3014f8cc
+0x80083470 00000000 fa1cf012
+0x80083474 00000000 73c0f641
+0x80083478 00000000 032df2c8
+0x8008347c 00000000 ee076098
+0x80083480 00000000 f3bf3f3a
+0x80083484 00000000 68d98f4f
+0x80083488 00000000 46c04708
+0x8008348c 00000000 622d6472
+0x80083490 00000000 00657361
+0x80083494 00000000 732d6472
+0x80083498 00000000 00657a69
+
+# --- Kernel log reaches DRAM (run 36) ------------------------------------------
+# Holding Power resets warm without writing the D-cache back, so the kernel's last
+# log lines can stay in the cache and never reach the RAM the post-mortem reads
+# (run 36: md0 configured by mdevadd, yet the log stops before "BSD root").
+# msgflush (ARM, 0x800834a0, zero padding in the vector page): gic_irq's timer
+# path now branches here (0x80083320 above). It checks msgbufp (0x802e8f0c) for
+# MSG_MAGIC 0x063061, cleans the header and up to 128 KiB of text by MVA
+# (DCCMVAC, 64-byte lines), then goes on to the decrementer handler 0x80089a5d as
+# before. Uses r0, r1 and ip only.
+0x800834a0 00000000 e3080f0c
+0x800834a4 00000000 e348002e
+0x800834a8 00000000 e5900000
+0x800834ac 00000000 e3100003
+0x800834b0 00000000 1a000015
+0x800834b4 00000000 e3500102
+0x800834b8 00000000 3a000013
+0x800834bc 00000000 e5901000
+0x800834c0 00000000 e303c061
+0x800834c4 00000000 e340c006
+0x800834c8 00000000 e151000c
+0x800834cc 00000000 1a00000e
+0x800834d0 00000000 ee070f3a
+0x800834d4 00000000 e2801010
+0x800834d8 00000000 ee071f3a
+0x800834dc 00000000 e5901004
+0x800834e0 00000000 e5900010
+0x800834e4 00000000 e3510802
+0x800834e8 00000000 83a01802
+0x800834ec 00000000 e3500102
+0x800834f0 00000000 3a000005
+0x800834f4 00000000 e0801001
+0x800834f8 00000000 e3c0003f
+0x800834fc 00000000 ee070f3a
+0x80083500 00000000 e2800040
+0x80083504 00000000 e1500001
+0x80083508 00000000 3afffffb
+0x8008350c 00000000 f57ff04f
+0x80083510 00000000 e309ca5d
+0x80083514 00000000 e348c008
+0x80083518 00000000 e12fff1c
+
+# --- Did launchd start? (run 37) ----------------------------------------------
+# Run 37 logged "BSD root: md0, major 3, minor 0" and then went idle with no
+# panic. load_init_program (0x801d3eb8) copies "/sbin/launchd" out and calls
+# execve (0x801d3d68). On an error it panics ("Process 1 exec of %s failed").
+# inithook (Thumb, 0x80083520) wraps that call. Record line 0x802d1fc0: +0x20
+# calls, +0x24 execve's result (0 = launchd is process 1), +0x28 "INIT",
+# +0x2c timer ticks at the call (GIC stats +4).
+0x801d3f98 f7ff9609 f6af9609  bl execve -> bl inithook (first half, aligned)
+0x801d3f9c 4602fee5 4602fac1  (second half)
+0x80083520 00000000 f150b510
+0x80083524 00000000 f641fc21
+0x80083528 00000000 f2c873c0
+0x8008352c 00000000 6a19032d
+0x80083530 00000000 62193101
+0x80083534 00000000 f6446258
+0x80083538 00000000 f2c56149
+0x8008353c 00000000 62994149
+0x80083540 00000000 7200f641
+0x80083544 00000000 022df2c8
+0x80083548 00000000 62d96851
+0x8008354c 00000000 3f3aee07
+0x80083550 00000000 8f4ff3bf
+0x80083554 00000000 0000bd10
+
+# --- bsd_init breadcrumbs (run 38) ---------------------------------------------
+# Run 38: launchd's execve was never called (inithook +0x20 = 0), the CPU is idle
+# and there is no panic, after "BSD root: md0". Each call bsd_init makes after
+# the root lookup (0x802b9ddc..0x802b9ef0), plus bsd_ast's two calls before and
+# at load_init_program (0x801c1470, 0x801c1476), now goes through a stub
+# (Thumb, 0x80083560-0x800837a0). Each stub saves r0/r1, then records into
+# 0x802d1ff0: +0 the lr of the latest call, which names its site; +4 a mask with
+# bit k set for crumb k. It then cleans the line, restores r0/r1 and b.w's to
+# the real target. lr is untouched and the stack is balanced, so stack arguments
+# are unaffected. The last crumb set without its successor is the call that
+# never returned.
+0x80083560 00000000 f641b403
+0x80083564 00000000 f2c870f0
+0x80083568 00000000 f8c0002d
+0x8008356c 00000000 6841e000
+0x80083570 00000000 0101f041
+0x80083574 00000000 ee076041
+0x80083578 00000000 f3bf0f3a
+0x8008357c 00000000 bc038f4f
+0x80083580 00000000 b8d0f025
+0x80083584 00000000 f641b403
+0x80083588 00000000 f2c870f0
+0x8008358c 00000000 f8c0002d
+0x80083590 00000000 6841e000
+0x80083594 00000000 0102f041
+0x80083598 00000000 ee076041
+0x8008359c 00000000 f3bf0f3a
+0x800835a0 00000000 bc038f4f
+0x800835a4 00000000 b84ef1ec
+0x800835a8 00000000 f641b403
+0x800835ac 00000000 f2c870f0
+0x800835b0 00000000 f8c0002d
+0x800835b4 00000000 6841e000
+0x800835b8 00000000 0104f041
+0x800835bc 00000000 ee076041
+0x800835c0 00000000 f3bf0f3a
+0x800835c4 00000000 bc038f4f
+0x800835c8 00000000 bd06f037
+0x800835cc 00000000 f641b403
+0x800835d0 00000000 f2c870f0
+0x800835d4 00000000 f8c0002d
+0x800835d8 00000000 6841e000
+0x800835dc 00000000 0108f041
+0x800835e0 00000000 ee076041
+0x800835e4 00000000 f3bf0f3a
+0x800835e8 00000000 bc038f4f
+0x800835ec 00000000 ba04f026
+0x800835f0 00000000 f641b403
+0x800835f4 00000000 f2c870f0
+0x800835f8 00000000 f8c0002d
+0x800835fc 00000000 6841e000
+0x80083600 00000000 0110f041
+0x80083604 00000000 ee076041
+0x80083608 00000000 f3bf0f3a
+0x8008360c 00000000 bc038f4f
+0x80083610 00000000 bf3cf163
+0x80083614 00000000 f641b403
+0x80083618 00000000 f2c870f0
+0x8008361c 00000000 f8c0002d
+0x80083620 00000000 6841e000
+0x80083624 00000000 0120f041
+0x80083628 00000000 ee076041
+0x8008362c 00000000 f3bf0f3a
+0x80083630 00000000 bc038f4f
+0x80083634 00000000 bc4cf048
+0x80083638 00000000 f641b403
+0x8008363c 00000000 f2c870f0
+0x80083640 00000000 f8c0002d
+0x80083644 00000000 6841e000
+0x80083648 00000000 0140f041
+0x8008364c 00000000 ee076041
+0x80083650 00000000 f3bf0f3a
+0x80083654 00000000 bc038f4f
+0x80083658 00000000 bff4f236
+0x8008365c 00000000 f641b403
+0x80083660 00000000 f2c870f0
+0x80083664 00000000 f8c0002d
+0x80083668 00000000 6841e000
+0x8008366c 00000000 0180f041
+0x80083670 00000000 ee076041
+0x80083674 00000000 f3bf0f3a
+0x80083678 00000000 bc038f4f
+0x8008367c 00000000 bcfaf153
+0x80083680 00000000 f641b403
+0x80083684 00000000 f2c870f0
+0x80083688 00000000 f8c0002d
+0x8008368c 00000000 6841e000
+0x80083690 00000000 7180f441
+0x80083694 00000000 ee076041
+0x80083698 00000000 f3bf0f3a
+0x8008369c 00000000 bc038f4f
+0x800836a0 00000000 b844f155
+0x800836a4 00000000 f641b403
+0x800836a8 00000000 f2c870f0
+0x800836ac 00000000 f8c0002d
+0x800836b0 00000000 6841e000
+0x800836b4 00000000 7100f441
+0x800836b8 00000000 ee076041
+0x800836bc 00000000 f3bf0f3a
+0x800836c0 00000000 bc038f4f
+0x800836c4 00000000 ba7af15b
+0x800836c8 00000000 f641b403
+0x800836cc 00000000 f2c870f0
+0x800836d0 00000000 f8c0002d
+0x800836d4 00000000 6841e000
+0x800836d8 00000000 6180f441
+0x800836dc 00000000 ee076041
+0x800836e0 00000000 f3bf0f3a
+0x800836e4 00000000 bc038f4f
+0x800836e8 00000000 bec4f157
+0x800836ec 00000000 f641b403
+0x800836f0 00000000 f2c870f0
+0x800836f4 00000000 f8c0002d
+0x800836f8 00000000 6841e000
+0x800836fc 00000000 6100f441
+0x80083700 00000000 ee076041
+0x80083704 00000000 f3bf0f3a
+0x80083708 00000000 bc038f4f
+0x8008370c 00000000 bf26f7b1
+0x80083710 00000000 f641b403
+0x80083714 00000000 f2c870f0
+0x80083718 00000000 f8c0002d
+0x8008371c 00000000 6841e000
+0x80083720 00000000 5180f441
+0x80083724 00000000 ee076041
+0x80083728 00000000 f3bf0f3a
+0x8008372c 00000000 bc038f4f
+0x80083730 00000000 bac4f7ab
+0x80083734 00000000 f641b403
+0x80083738 00000000 f2c870f0
+0x8008373c 00000000 f8c0002d
+0x80083740 00000000 6841e000
+0x80083744 00000000 5100f441
+0x80083748 00000000 ee076041
+0x8008374c 00000000 f3bf0f3a
+0x80083750 00000000 bc038f4f
+0x80083754 00000000 befef7aa
+0x80083758 00000000 f641b403
+0x8008375c 00000000 f2c870f0
+0x80083760 00000000 f8c0002d
+0x80083764 00000000 6841e000
+0x80083768 00000000 4180f441
+0x8008376c 00000000 ee076041
+0x80083770 00000000 f3bf0f3a
+0x80083774 00000000 bc038f4f
+0x80083778 00000000 b836f1fa
+0x8008377c 00000000 f641b403
+0x80083780 00000000 f2c870f0
+0x80083784 00000000 f8c0002d
+0x80083788 00000000 6841e000
+0x8008378c 00000000 4100f441
+0x80083790 00000000 ee076041
+0x80083794 00000000 f3bf0f3a
+0x80083798 00000000 bc038f4f
+0x8008379c 00000000 bb8cf150
+0x801c1470 f9baf0bc f972f6c2  crumb 14: bsd_ast: (0x8027d7e8) (0x8027d7e8) at 0x801c1470
+0x801c1474 f0124620 f6c24620
+0x801c1478 f249fd1f f249f981  crumb 15: bsd_ast: load_init_program (0x801d3eb8) at 0x801c1476
+0x802b9ddc fca2f5ee fbc0f5c9  crumb 0: vfs_mountroot (0x800a8724) at 0x802b9ddc
+0x802b9df0 fc28f7b5 fbc8f5c9  crumb 1: IOSecureBSDRoot (0x8026f644) at 0x802b9df0
+0x802b9e38 f6014621 f5c94621
+0x802b9e3c b148f8cd b148fbb5  crumb 2: VFS_ROOT (0x800bafd8) at 0x802b9e3a
+0x802b9e60 fdcaf5ef fbb4f5c9  crumb 3: vnode_ref (0x800a99f8) at 0x802b9e60
+0x802b9e7c f72d7009 f5c97009
+0x802b9e80 6829fb05 6829fbb7  crumb 4: (boottime) (0x801e748c) at 0x802b9e7e
+0x802b9ea4 f6124620 f5c94620
+0x802b9ea8 6828f813 6828fbb5  crumb 5: devfs mount (0x800cbed0) at 0x802b9ea6
+0x802b9eac fbcaf000 fbc4f5c9  crumb 6: (0x802ba644) (0x802ba644) at 0x802b9eac
+0x802b9eb8 f8dcf71d fbd0f5c9  crumb 7: cloneproc (0x801d7074) at 0x802b9eb8
+0x802b9ec0 fc34f71e fbdef5c9  crumb 8: proc_find(1) (0x801d872c) at 0x802b9ec0
+0x802b9ed0 f7246030 f5c96030
+0x802b9ed4 6830fe73 6830fbe7  crumb 9: (0x801debbc) (0x801debbc) at 0x802b9ed2
+0x802b9ed8 f7212100 f5c92100
+0x802b9edc 4620facb 4620fbf5  crumb 10: (0x801db474) (0x801db474) at 0x802b9eda
+0x802b9ee0 fb3cf57b fc04f5c9  crumb 11: get_bsdthread_info (0x8003555c) at 0x802b9ee0
+0x802b9ee8 f5744620 f5c94620
+0x802b9eec 4620fee7 4620fc11  crumb 12: act_set_astbsd (0x8002ecbc) at 0x802b9eea
+0x802b9ef0 fb30f574 fc20f5c9  crumb 13: (0x8002e554) (0x8002e554) at 0x802b9ef0
+
+# --- gic_irq: no backtrace of user-mode interrupts (run 40) ---------------------
+# Run 40: launchd ran as pid 1, then a timer IRQ taken in user mode made gic_irq
+# follow launchd's r7 (0x2ff8cdbc) and read user memory from the IRQ path:
+# "kernel abort type 4", pc 0x800832fc. usrskip loads r7 as the original
+# instruction at 0x800832c0 did, but uses 0 when the interrupted CPSR mode is USR,
+# so the range check (r7 >= sp) skips the walk.
+0x800837a0 00000000 e595301c
+0x800837a4 00000000 e5950040
+0x800837a8 00000000 e200001f
+0x800837ac 00000000 e3500010
+0x800837b0 00000000 03a03000
+0x800837b4 00000000 eafffec2
+
+# --- Who reboots, and why (run 41) ----------------------------------------------
+# Run 41: launchd (pid 1) ran with all bsd_init crumbs passed. About 90 s in,
+# PEHaltRestart (0x802631fc) armed its 30 s timeout, AppleARMPE's haltRestart
+# could not reset surnia, and the timeout panicked. The reboot syscall (sysent 55,
+# 0x801e7b1c) ends in boot(RB_BOOT, opt, command) at 0x801e7b98. rbhook (Thumb,
+# 0x800837c0) records into 0x802d1e80, then tail-calls boot: +0 calls, +4 opt,
+# +8 pid, +0xc timer ticks, +0x10 the first 48 bytes of the command string.
+0x801e7b98 f960f7f6 fe12f69b  bl boot -> bl rbhook
+0x800837c0 00000000 f641b57f
+0x800837c4 00000000 f2c86480
+0x800837c8 00000000 6823042d
+0x800837cc 00000000 60233301
+0x800837d0 00000000 68ab6061
+0x800837d4 00000000 f64160a3
+0x800837d8 00000000 f2c87300
+0x800837dc 00000000 685b032d
+0x800837e0 00000000 260060e3
+0x800837e4 00000000 19a05d93
+0x800837e8 00000000 36017403
+0x800837ec 00000000 d3f92e30
+0x800837f0 00000000 4f3aee07
+0x800837f4 00000000 8f4ff3bf
+0x800837f8 00000000 407fe8bd
+0x800837fc 00000000 bb2ef15a
+
+# --- Kernel window over the 556 MiB hole: identity map moved (run 43) ---------
+# _start identity-maps the 1 MiB section of its own code (0x80086238), then maps
+# [virtBase, virtBase + memSize) to physBase. On surnia RAM starts at 0x80000000,
+# so with physBase 0x8C300000 and a big memSize that section lies inside the
+# window and the linear loop overwrote it (the old rule kept physBase >=
+# 0x80000000 + memSize, capping the kernel at 270 MiB). identlate (0x80083800)
+# writes the identity entry after all other table stores instead; idfix
+# (0x80083824), entered in place of arm_init through the literal 0x802d04bc,
+# puts the window entry back (arm_vm_init only clears the identity range
+# outside the window) and records at 0x802d1e60: 'IDFX', S, entry, old entry.
+# The shim checks for the nop at 0x80086238 before it plans an overlapping window.
+# Source: patches/hooks/idmap.s.
+0x80086238 e585b000 e320f000  str fp,[r5] (identity) -> nop
+0x8008632c e3a0b000 eafff533  mov fp,#0 -> b identlate
+0x80083800 00000000 e1a07a2f
+0x80083804 00000000 e0845107
+0x80083808 00000000 e1a07a07
+0x8008380c 00000000 e301b40e
+0x80083810 00000000 e340b001
+0x80083814 00000000 e187b00b
+0x80083818 00000000 e585b000
+0x8008381c 00000000 e3a0b000
+0x80083820 00000000 ea000ac2
+0x80083824 00000000 e92d0070
+0x80083828 00000000 e5901004
+0x8008382c 00000000 e5902008
+0x80083830 00000000 e590300c
+0x80083834 00000000 e5904010
+0x80083838 00000000 e0444002
+0x8008383c 00000000 e0844001
+0x80083840 00000000 e306c228
+0x80083844 00000000 e348c008
+0x80083848 00000000 e04cc001
+0x8008384c 00000000 e08cc002
+0x80083850 00000000 e1a0ca2c
+0x80083854 00000000 e084410c
+0x80083858 00000000 e5946000
+0x8008385c 00000000 e0833001
+0x80083860 00000000 e3a05000
+0x80083864 00000000 e15c0a21
+0x80083868 00000000 3a000010
+0x8008386c 00000000 e15c0a23
+0x80083870 00000000 2a00000e
+0x80083874 00000000 e1a05a0c
+0x80083878 00000000 e0455001
+0x8008387c 00000000 e0855002
+0x80083880 00000000 e3855b05
+0x80083884 00000000 e3855801
+0x80083888 00000000 e385500e
+0x8008388c 00000000 e5845000
+0x80083890 00000000 f57ff04f
+0x80083894 00000000 ee074f3a
+0x80083898 00000000 f57ff04f
+0x8008389c 00000000 e3a03000
+0x800838a0 00000000 ee083f17
+0x800838a4 00000000 ee073fd5
+0x800838a8 00000000 f57ff04f
+0x800838ac 00000000 f57ff06f
+0x800838b0 00000000 e3014e60
+0x800838b4 00000000 e348402d
+0x800838b8 00000000 e3053846
+0x800838bc 00000000 e3443944
+0x800838c0 00000000 e5843000
+0x800838c4 00000000 e584c004
+0x800838c8 00000000 e5845008
+0x800838cc 00000000 e584600c
+0x800838d0 00000000 f57ff04f
+0x800838d4 00000000 ee074f3a
+0x800838d8 00000000 f57ff04f
+0x800838dc 00000000 e8bd0070
+0x800838e0 00000000 ea08cfa0
+0x802d04bc 802b7768 80083824  _start continuation arm_init -> idfix
+
+# --- Idle cache clean (run 51) ------------------------------------------------
+# A warm reset keeps DRAM but drops the caches, and the cached kernel kept most
+# of its state there (run 50: kernproc read as 0, the same 27922 changed __DATA
+# words as run 49). machine_idle's wfi call now goes through idleclean
+# (0x80083900), which cleans every data cache level by set/way before the wfi,
+# so DRAM holds the kernel's state whenever a CPU is idle. Source:
+# patches/hooks/idleclean.s.
+0x8007cb30 eb00297b eb001b72  bl wfi_helper -> bl idleclean
+0x80083900 00000000 e92d4fff
+0x80083904 00000000 f57ff05f
+0x80083908 00000000 ee300f30
+0x8008390c 00000000 e2103407
+0x80083910 00000000 e1a03ba3
+0x80083914 00000000 0a00001a
+0x80083918 00000000 e3a0a000
+0x8008391c 00000000 e08a20aa
+0x80083920 00000000 e1a01230
+0x80083924 00000000 e2011007
+0x80083928 00000000 e3510002
+0x8008392c 00000000 ba000011
+0x80083930 00000000 ee40af10
+0x80083934 00000000 f57ff06f
+0x80083938 00000000 ee301f10
+0x8008393c 00000000 e2012007
+0x80083940 00000000 e2822004
+0x80083944 00000000 e30043ff
+0x80083948 00000000 e01441a1
+0x8008394c 00000000 e16f5f14
+0x80083950 00000000 e3077fff
+0x80083954 00000000 e01776a1
+0x80083958 00000000 e1a09004
+0x8008395c 00000000 e18ab519
+0x80083960 00000000 e18bb217
+0x80083964 00000000 ee07bf5a
+0x80083968 00000000 e2599001
+0x8008396c 00000000 aafffffa
+0x80083970 00000000 e2577001
+0x80083974 00000000 aafffff7
+0x80083978 00000000 e28aa002
+0x8008397c 00000000 e153000a
+0x80083980 00000000 caffffe5
+0x80083984 00000000 e3a0a000
+0x80083988 00000000 ee40af10
+0x8008398c 00000000 f57ff04f
+0x80083990 00000000 f57ff06f
+0x80083994 00000000 e8bd4fff
+0x80083998 00000000 ea000de1
+
+# --- File protection classes on an unprotected volume (run 64) ----------------
+# The microSD root volume is not formatted for content protection (no
+# MNT_CPROTECT; there is no inline AES on the SD path to give one meaning).
+# cp_vnode_setclass (0x801b71b4, fcntl F_SETPROTECTIONCLASS) returned EPERM
+# on such a mount. Apple's SQLite asks for a class when a database is opened
+# with SQLITE_OPEN_FILEPROTECTION_* (AddressBook, Calendar): it reads the class
+# (fcntl 63, which fails here), sets the wanted one (fcntl 64), and fails the
+# open of the database or its -shm when that fails. CPSqlite then aborts
+# (SpringBoard via ABAddressBookCreate, calaccessd via CalDatabaseCreate), the
+# Lock Screen loop of run 63. On an unprotected mount a class now has no
+# effect and is accepted: return 0 where the MNT_CPROTECT test fails.
+# F_GETPROTECTIONCLASS still returns EPERM (the file has no class).
+# TODO(cp): content protection proper (HFS cprotect xattrs, AppleKeyStore
+# key wrapping, per-file AES in msmsd) would replace this.
+0x801b7248 0801f04f 0800f04f  mov.w r8,#1 -> mov.w r8,#0 (setclass: no MNT_CPROTECT -> success)
+
+# --- Core 1 for iOS (SMP stage 2) ------------------------------------------------
+# shim/include/smp.h has the whole scheme; source patches/hooks/smp.s (words from
+# tools/hookasm.py patches/hooks/smp.s 0x800839a0).
+# - The secondary entry (0x80086010) turns the MMU on at its physical address,
+#   which on surnia lies inside the kernel window (VA != PA): smp_ttb1 loads
+#   TTBR1 with the shim's bring-up table (mailbox word SMP_MB_TTB) first.
+# - gic_irq: SGIs go to the kernel's IPI handler (0x8007c7e8) instead of being
+#   disabled (sgi_chk; the 0x80083248 word above).
+# - cpu_machine_init: smp_cpuinit sets each core's banked GIC state and virtual
+#   timer before PE_cpu_machine_init, and leaves its MPIDR at 0x802d1e70.
+0x800860c4 ea0000a8 eafff635  b common MMU-on -> b smp_ttb1 (0x800839a0)
+0x8007d524 fa079cd8 eb00192b  blx PE_cpu_machine_init -> bl smp_cpuinit (0x800839d8)
+0x800839a0 00000000 e30fcf84
+0x800839a4 00000000 e34bcfff
+0x800839a8 00000000 e59cc000
+0x800839ac 00000000 e35c0000
+0x800839b0 00000000 1e02cf30
+0x800839b4 00000000 f57ff06f
+0x800839b8 00000000 ea000a6b
+0x800839bc 00000000 e3530010
+0x800839c0 00000000 21a052a3
+0x800839c4 00000000 2afffe20
+0x800839c8 00000000 e5820010
+0x800839cc 00000000 e30cc7e8
+0x800839d0 00000000 e348c007
+0x800839d4 00000000 e12fff1c
+0x800839d8 00000000 e92d000f
+0x800839dc 00000000 e30dc950
+0x800839e0 00000000 e348c033
+0x800839e4 00000000 e59cc000
+0x800839e8 00000000 e35c0000
+0x800839ec 00000000 0a00001a
+0x800839f0 00000000 e3a020a0
+0x800839f4 00000000 e5cc2414
+0x800839f8 00000000 e3a02002
+0x800839fc 00000000 e3822601
+0x80083a00 00000000 e58c2100
+0x80083a04 00000000 e28c3a02
+0x80083a08 00000000 e3a020f0
+0x80083a0c 00000000 e5832004
+0x80083a10 00000000 e3a02001
+0x80083a14 00000000 e5832000
+0x80083a18 00000000 ee1e2f33
+0x80083a1c 00000000 e2022003
+0x80083a20 00000000 e3520001
+0x80083a24 00000000 0a000004
+0x80083a28 00000000 e3e02102
+0x80083a2c 00000000 ee0e2f13
+0x80083a30 00000000 e3a02001
+0x80083a34 00000000 ee0e2f33
+0x80083a38 00000000 f57ff06f
+0x80083a3c 00000000 ee102fb0
+0x80083a40 00000000 e2023003
+0x80083a44 00000000 e301ce70
+0x80083a48 00000000 e348c02d
+0x80083a4c 00000000 e78c2103
+0x80083a50 00000000 f57ff04f
+0x80083a54 00000000 ee07cf3a
+0x80083a58 00000000 f57ff04f
+0x80083a5c 00000000 e8bd000f
+0x80083a60 00000000 e304c88d
+0x80083a64 00000000 e348c026
+0x80083a68 00000000 e12fff1c

@@ -1,0 +1,6 @@
+out/
+*.img
+!tests/**/*.img
+fw/
+__pycache__/
+.DS_Store

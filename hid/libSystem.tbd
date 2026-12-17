@@ -1,0 +1,13 @@
+--- !tapi-tbd-v3
+# What surnia_hidd uses of /usr/lib/libSystem.B.dylib on iOS 6 (10B329): a
+# link-time description only; dyld binds to the device's own library.
+archs:           [ armv7 ]
+platform:        ios
+install-name:    /usr/lib/libSystem.B.dylib
+current-version: 169.3
+compatibility-version: 1.0
+exports:
+  - archs:       [ armv7 ]
+    symbols:     [ dyld_stub_binder, ___udivdi3, _fsync, _mach_absolute_time, _mach_timebase_info, _open, _snprintf,
+                   _usleep, _write, _mach_task_self_, _mach_thread_self, _thread_policy_set ]
+...

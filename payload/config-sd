@@ -1,0 +1,38 @@
+# surnia shim configuration, carried in the boot image payload.
+# Reboot to fastboot after this many seconds (0 = stay until a key is held).
+deadline=600
+# Haptic status codes: 1 short = shim running, 3 long = no display, 5 short = CPU fault.
+vibrate=1
+# Lines of the previous boot's log shown on the start screen.
+prev_log_lines=12
+# Milestone 2: boot the iOS kernel when the payload carries one
+# (make bootimg ... KERNEL=... DEVTREE=...). 0 = stay in the shim.
+xnu=1
+# Seconds of countdown before the jump; press any key to cancel.
+xnu_wait=5
+# APSS watchdog after the jump. Leave it 0: on surnia a bite does not reset
+# the phone, it stops the CPU (hardware test, docs/MILESTONE-2.md), which
+# would freeze a kernel that is running fine. If the kernel hangs, hold
+# Power alone ~9 s: the shim programs that as a PMIC warm reset (RAM kept),
+# and the next shim boot shows what the kernel left behind.
+watchdog=0
+# Root on the microSD card (tools/mksdroot.py): no rd= boot-arg, so
+# IOFindBSDRoot waits for an IOMedia with Content "Apple_HFS", which the
+# card's MBR partition of type 0xAF becomes once MSMSDHC (kext/msmfb/sdblk.c)
+# publishes the card. Build the boot image without ROOTFS. If the card does
+# not come up, the kernel prints "Still waiting for root device" and the
+# msmsd2: lines above it say why. msmsd=2: only the SD slot (bit 0 = eMMC,
+# bit 1 = SD), so the eMMC is not touched at all on this path.
+# amfi_get_out_of_my_way=1 cs_enforcement_disable=1: as in config-root
+# (surniamon is unsigned).
+bootargs=-v msmsd=2 amfi_get_out_of_my_way=1 cs_enforcement_disable=1
+# Text-mode console (boot_args Video.v_display = 0): the verbose log and what
+# userland writes to /dev/console appear on screen from the start. With 1
+# (graphics) the kernel drew nothing until a panic (runs 36-41).
+video_display=0
+# No peeks since run 48: the identity-map fix works (runs 44-47 reached
+# userspace), and the post-mortem's process list needs the screen. The
+# addresses, if needed again (kernel patches, patches/10B329-n94.kpatch):
+# 0x802d1e60 idfix record ('IDFX', section 0x8c3, entry written, entry
+# replaced); 0x802d1fe0 launchd execve crumbs; 0x802d1e80 reboot syscall
+# record (rbhook); 0x802d1f00 GIC stats.

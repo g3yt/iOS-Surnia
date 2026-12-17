@@ -1,0 +1,28 @@
+# DEBUG kernel variant, applied on top of 10B329-n94.kpatch: map the kernel's
+# RAM Normal Non-cacheable, so every store reaches DRAM at once and survives
+# the PMIC warm reset (power-key hold) that ends a hang. The next shim boot can
+# then read the kernel's stacks, data and messages (xnu_pm_diff). It is slow;
+# it is for finding where the kernel stops, not for running it.
+#
+# _start builds the boot page tables from these templates (MMU off):
+#   sections: AP=01 TEX=001 C=1 B=1 S=1 (Normal WB-WA, shareable)
+#   vector page (0xFFFF0000, small page): same attributes
+# The patched ones are TEX=001 C=0 B=0 (Normal Non-cacheable), non-shareable:
+# Cortex-A53 handles exclusives to non-shareable memory in its local monitor,
+# while shareable non-cacheable exclusives need the interconnect's.
+# Page-table walks are made non-cacheable to match (TTBR0/1 IRGN=RGN=0, S=0).
+
+0x800861cc e384504a e3845000  orr r5,r4,#0x4a -> #0   (TTBR walk attributes)
+0x80086210 e3a0700c e3a07000  mov r7,#0xc -> #0       (section C,B)
+0x80086218 e3877801 e320f000  orr r7,#0x10000         (section S)
+0x800862e0 e382204c e3822040  orr r2,#0x4c -> #0x40   (vector page: TEX=001 only)
+0x800862e4 e3822b01 e320f000  orr r2,#0x400           (vector page S)
+
+# --- Debug only: keep async aborts masked inside sleh_abort --------------------
+# sleh_abort calls 0x80087964 (cpsie a; bx lr) right away. Run 15 showed an
+# asynchronous external abort (FSR 0xc06) pending from some earlier write to an
+# address this SoC does not decode; unmasking it there nests a second abort and
+# the panic reports that one (pc 0x80087968) instead of the fault that entered
+# sleh_abort. Skipping the call lets the fault report show the original fault.
+# TODO(M2): find the write behind the pending async abort, then drop this patch.
+0x8008afd0 ebfff263 e320f000  bl 0x80087964 (cpsie a) -> nop

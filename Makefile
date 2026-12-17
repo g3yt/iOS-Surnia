@@ -1,0 +1,337 @@
+# surnia: XNU / iOS 6 bring-up for the Moto E 2015 LTE (MSM8916).
+#
+#   make            build out/shim.bin (the boot shim, milestone 1)
+#   make test       host tests (FDT, memory map, framebuffer, console,
+#                   plog, payload, MDP selection) + boot image tool tests
+#   make check      static checks on the ARM binary (header, no FP/NEON)
+#   make payload    out/payload.bin from payload/config + build info
+#   make bootimg STOCK=path/to/stock-boot.img [KERNEL=... DEVTREE=...]
+#   make xnu-inputs IPSW=... KEYS=...   decrypt + patch the iOS kernel (fw/n94)
+#                   out/surnia-shim-boot.img (for `fastboot boot`, never flash)
+
+CROSS     ?= arm-none-eabi-
+CC         = $(CROSS)gcc
+OBJCOPY    = $(CROSS)objcopy
+OBJDUMP    = $(CROSS)objdump
+NM         = $(CROSS)nm
+HOSTCC    ?= cc
+PYTHON    ?= python3
+
+SHIM_BASE ?= 0x80008000
+PLOG_BASE ?= 0xBFF00000
+VERSION   := m2-$(shell date -u +%Y%m%d-%H%M)
+
+OUT  := out
+N94  := fw/n94
+SRC  := shim/src
+INC  := shim/include
+
+ARCHFLAGS := -march=armv7-a -marm -mfloat-abi=soft -mno-unaligned-access
+CFLAGS := $(ARCHFLAGS) -std=c11 -O2 -g -ffreestanding -fno-builtin -nostdlib \
+          -fno-common -fno-pic -fno-stack-protector -fno-unwind-tables \
+          -fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
+          -Wall -Wextra -Werror -Wno-unused-parameter -Wno-format -I$(INC) \
+          -DSHIM_VERSION='"$(VERSION)"' -DPLOG_BASE=$(PLOG_BASE)u
+ASFLAGS := $(ARCHFLAGS) -I$(INC)
+LDFLAGS := -nostdlib -static -Wl,--defsym=SHIM_BASE=$(SHIM_BASE) -T shim/shim.ld \
+           -Wl,--no-warn-rwx-segments -Wl,-Map=$(OUT)/shim.map
+LIBGCC := $(shell $(CC) $(ARCHFLAGS) -print-libgcc-file-name)
+
+SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c \
+          plog.c log.c mdp.c mdp_pick.c spmi.c pmic.c timer.c payload.c \
+          macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c
+SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
+
+.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd FORCE
+
+# Host LZSS compressor for payload entries (shim/include/lzss.h).
+$(OUT)/lzss: tools/host/lzss.c $(SRC)/lzss.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
+	mkdir -p $(OUT)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -DSHIM_HOST -I$(INC) \
+	    tools/host/lzss.c $(SRC)/lzss.c $(SRC)/lib.c -o $@
+# Host LZMA wrapper for the root filesystem entry (shim/include/lzma.h):
+# checks an xz --format=lzma stream with the shim's decoder, adds the header.
+$(OUT)/lzmapack: tools/host/lzmapack.c $(SRC)/lzma.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
+	mkdir -p $(OUT)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -DSHIM_HOST -I$(INC) \
+	    tools/host/lzmapack.c $(SRC)/lzma.c $(SRC)/lib.c -o $@
+dtinfo: $(OUT)/dtinfo
+xnuplan: $(OUT)/xnuplan
+all: $(OUT)/shim.bin
+
+$(OUT)/obj/%.o: $(SRC)/%.c $(wildcard $(INC)/*.h) Makefile | $(OUT)/obj
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/obj/%.o: $(SRC)/%.S | $(OUT)/obj
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(OUT)/shim.elf: $(SHIM_OBJS) shim/shim.ld Makefile
+	$(CC) $(CFLAGS) $(LDFLAGS) $(SHIM_OBJS) $(LIBGCC) -o $@
+
+$(OUT)/shim.bin: $(OUT)/shim.elf
+	@# -O binary drops trailing alignment; pad to __image_end so the file
+	@# size equals the size in the header at 0x2c (LK finds appended DTBs there).
+	$(OBJCOPY) -O binary --pad-to=0x$$($(NM) $< | awk '$$3 == "__image_end" { print $$1 }') $< $@
+	@echo "shim: $$(wc -c < $@) bytes, linked at $(SHIM_BASE)"
+
+$(OUT)/obj:
+	mkdir -p $@
+
+# ---- surniamon: the in-iOS monitor (mon/), a static armv7 Mach-O ----
+# launchd starts it from the root filesystem (tools/build_rootfs.sh step 8);
+# it prints processes, threads and their call chains on the console.
+MON_C := main.c snap.c sym.c
+MON_OBJS := $(OUT)/mon/sys.o $(addprefix $(OUT)/mon/,$(MON_C:.c=.o)) $(OUT)/mon/lib.o $(OUT)/mon/libc_mem.o
+MON_CFLAGS := $(filter-out -DSHIM_VERSION=% -DPLOG_BASE=%,$(CFLAGS)) -ffunction-sections -fdata-sections -Imon
+mon: $(OUT)/surniamon
+$(OUT)/mon:
+	mkdir -p $@
+$(OUT)/mon/%.o: mon/%.c $(wildcard mon/*.h) $(INC)/lib.h Makefile | $(OUT)/mon
+	$(CC) $(MON_CFLAGS) -c $< -o $@
+$(OUT)/mon/sys.o: mon/sys.S | $(OUT)/mon
+	$(CC) $(ARCHFLAGS) -c $< -o $@
+$(OUT)/mon/lib.o: $(SRC)/lib.c $(INC)/lib.h | $(OUT)/mon
+	$(CC) $(MON_CFLAGS) -c $< -o $@
+$(OUT)/mon/libc_mem.o: $(SRC)/libc_mem.c | $(OUT)/mon
+	$(CC) $(MON_CFLAGS) -c $< -o $@
+$(OUT)/surniamon.elf: $(MON_OBJS) mon/mon.ld
+	$(CC) $(MON_CFLAGS) -nostdlib -static -T mon/mon.ld -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
+	    -Wl,-Map=$(OUT)/surniamon.map $(MON_OBJS) $(LIBGCC) -o $@
+$(OUT)/surniamon: $(OUT)/surniamon.elf tools/mkmacho.py
+	$(PYTHON) -I tools/mkmacho.py $< $@
+
+# ---- surnia_keybag: sets the system key bag at boot (keybag/) ----
+# A dyld-loaded armv7 Mach-O for iOS 6, built by the Mac's own clang and
+# ld64 against text stubs of the two libraries it uses (keybag/*.tbd); the
+# device's shared cache provides them at run time.
+KEYBAG_CC := xcrun clang -arch armv7 -target armv7-apple-ios6.0 -nostdlibinc -ffreestanding \
+	-fno-stack-protector -fno-builtin -O2 -Wall -Wextra -Werror -Wno-incompatible-sysroot
+keybag: $(OUT)/surnia_keybag
+$(OUT)/keybag/surnia_keybag.o: keybag/surnia_keybag.c Makefile
+	mkdir -p $(OUT)/keybag
+	$(KEYBAG_CC) -c $< -o $@
+$(OUT)/surnia_keybag: $(OUT)/keybag/surnia_keybag.o keybag/libSystem.tbd keybag/IOKit.tbd
+	xcrun ld -arch armv7 -platform_version ios 6.0 6.0 -e _main $^ -o $@
+
+# ---- surnia_hidd: touchscreen and buttons as iOS input events (hid/) ----
+# Built like surnia_keybag, against text stubs (hid/*.tbd).
+hidd: $(OUT)/surnia_hidd
+$(OUT)/hid/%.o: hid/%.c hid/hidcore.h kext/msmfb/tsuser.h Makefile
+	mkdir -p $(OUT)/hid
+	$(KEYBAG_CC) -c $< -o $@
+$(OUT)/surnia_hidd: $(OUT)/hid/surnia_hidd.o $(OUT)/hid/hidcore.o hid/libSystem.tbd hid/IOKit.tbd hid/CoreFoundation.tbd
+	xcrun ld -arch armv7 -platform_version ios 6.0 6.0 -e _main $^ -o $@
+
+# ---- the MSM8916 kext in the kernelcache (kext/msmfb): display + SD/eMMC ----
+# Linked at the address of the prelinked kext it replaces (AppleH4PCLCD,
+# tools/kextinject.py), its kernel imports resolved from the kernel's own
+# symbol table (tools/kimports.py), packed as a prelinked Mach-O
+# (tools/mkkext.py). `make kext` writes fw/n94/kernelcache.display: boot
+# that as KERNEL=.
+KEXT_BASE := 0x808da000
+KEXT_DIR  := kext/msmfb
+KEXT_C    := fb.c uc.c kmod.c fbcore.c iomap.c sdcore.c sdhc.c sdblk.c aes.c aesdev.c tscore.c ts.c tsuc.c rpmcore.c rpm.c
+KEXT_SHIM := mdp.c mdp_pick.c memmap.c spmi.c lib.c libc_mem.c
+KEXT_ARCH := -march=armv7-a -mthumb -mfloat-abi=soft -mno-unaligned-access
+KEXT_CFLAGS := $(KEXT_ARCH) -std=c11 -O2 -g -ffreestanding -fno-builtin -nostdlib -fno-common -fno-pic \
+               -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
+               -fno-tree-loop-distribute-patterns -mlong-calls -ffixed-r9 -fno-short-enums \
+               -Wall -Wextra -Werror -Wno-unused-parameter -Wno-format -I$(KEXT_DIR) -I$(INC)
+KEXT_OBJS := $(addprefix $(OUT)/kext/,$(KEXT_C:.c=.o)) $(addprefix $(OUT)/kext/shim_,$(KEXT_SHIM:.c=.o))
+# Code off the hot paths is built for size (the prelinked slot is 0xe000 bytes,
+# and __DATA starts on a page): setup, control and logging. The frame copy
+# (fb, fbcore), AES and the SD data path keep -O2. -Os comes after -O2 and wins.
+KEXT_SMALL := uc.c kmod.c iomap.c tscore.c ts.c tsuc.c rpmcore.c rpm.c
+$(addprefix $(OUT)/kext/,$(KEXT_SMALL:.c=.o)) $(addprefix $(OUT)/kext/shim_,$(KEXT_SHIM:.c=.o)): KEXT_OPT := -Os
+KEXT_LIBGCC := $(shell $(CC) $(KEXT_ARCH) -print-libgcc-file-name)
+KEXT_HDRS := $(wildcard $(KEXT_DIR)/*.h) $(INC)/fbmem.h $(INC)/mdp.h $(INC)/soc.h $(INC)/lib.h
+# Addresses in prelinked kexts without symbol tables (10B329 N94;
+# kextinject.py checks the kernel UUID): IOMobileFramebuffer::gMetaClass
+# (IOMobileGraphicsFamily __common), IOBlockStorageDevice::gMetaClass and
+# its vtable (IOStorageFamily; see kext/msmfb/sdblk.c), IOAESAccelerator's
+# gMetaClass, vtable and constructor (IOCryptoAcceleratorFamily; aesdev.c).
+KEXT_EXTRA := IOMobileFramebuffer_gMetaClass=0x808b86f4 IOBlockStorageDevice_gMetaClass=0x805a21e8 \
+              IOBlockStorageDevice_vtable=0x8059fa70 IOAESAccelerator_gMetaClass=0x804d66c0 \
+              IOAESAccelerator_vtable=0x804d4290 IOAESAccelerator_ctor=0x804cf3b5
+
+.PHONY: kext
+kext: $(N94)/kernelcache.display
+$(OUT)/kext:
+	mkdir -p $@
+$(OUT)/kext/%.o: $(KEXT_DIR)/%.c $(KEXT_HDRS) Makefile | $(OUT)/kext
+	$(CC) $(KEXT_CFLAGS) $(KEXT_OPT) -c $< -o $@
+$(OUT)/kext/shim_%.o: $(SRC)/%.c $(KEXT_HDRS) Makefile | $(OUT)/kext
+	$(CC) $(KEXT_CFLAGS) $(KEXT_OPT) -DSPMI_LOCKED -c $< -o $@
+$(OUT)/kext/imports.ld: $(KEXT_OBJS) $(N94)/kernelcache.patched tools/kimports.py
+	$(NM) -u $(KEXT_OBJS) > $(OUT)/kext/undefined.txt
+	$(NM) --defined-only $(KEXT_OBJS) > $(OUT)/kext/defined.txt
+	$(PYTHON) -I tools/kimports.py $(N94)/kernelcache.patched $(OUT)/kext/undefined.txt \
+	    $(OUT)/kext/defined.txt $@ $(KEXT_EXTRA)
+$(OUT)/msmfb.elf: $(KEXT_OBJS) $(OUT)/kext/imports.ld $(KEXT_DIR)/kext.ld
+	$(CC) $(KEXT_CFLAGS) -static -Wl,--defsym=KEXT_BASE=$(KEXT_BASE) -T $(KEXT_DIR)/kext.ld \
+	    -Wl,--no-warn-rwx-segments -Wl,--no-enum-size-warning -Wl,-Map=$(OUT)/msmfb.map $(KEXT_OBJS) $(KEXT_LIBGCC) \
+	    $(OUT)/kext/imports.ld -o $@
+$(OUT)/msmfb.kext: $(OUT)/msmfb.elf tools/mkkext.py
+	$(PYTHON) -I tools/mkkext.py $< $@ $(OUT)/msmfb.json
+$(N94)/kernelcache.display: $(N94)/kernelcache.patched $(OUT)/msmfb.kext tools/kextinject.py
+	$(PYTHON) -I tools/kextinject.py $(N94)/kernelcache.patched $(OUT)/msmfb.kext $(OUT)/msmfb.json -o $@
+
+# ---- host tests ----
+HOST_SRC := $(addprefix $(SRC)/,lib.c fdt.c memmap.c fb.c font8x8.c console.c plog.c payload.c mdp_pick.c \
+            macho.c adt.c xnu_prep.c lzss.c lzma.c mmu.c)
+$(OUT)/host/test_host: tests/host/test_host.c $(HOST_SRC) $(wildcard $(INC)/*.h)
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all -DSHIM_HOST \
+	    -I$(INC) tests/host/test_host.c $(HOST_SRC) -o $@
+
+MON_HOST_SRC := mon/snap.c mon/sym.c $(SRC)/lib.c
+$(OUT)/host/test_mon: tests/host/test_mon.c $(MON_HOST_SRC) $(wildcard mon/*.h) $(INC)/lib.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all -DSHIM_HOST \
+	    -I$(INC) -Imon tests/host/test_mon.c $(MON_HOST_SRC) -o $@
+
+# mon/main.c itself, with its system calls answered by the test (tests/host/mon_render.c).
+$(OUT)/host/mon_render: tests/host/mon_render.c mon/main.c $(MON_HOST_SRC) $(wildcard mon/*.h) $(INC)/lib.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all -DSHIM_HOST \
+	    -I$(INC) -Imon tests/host/mon_render.c mon/main.c $(MON_HOST_SRC) -o $@
+
+$(OUT)/host/test_fbcore: tests/host/test_fbcore.c $(KEXT_DIR)/fbcore.c $(KEXT_DIR)/fbcore.h $(INC)/fbmem.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -I$(KEXT_DIR) -I$(INC) tests/host/test_fbcore.c $(KEXT_DIR)/fbcore.c -o $@
+
+$(OUT)/host/test_sdcore: tests/host/test_sdcore.c $(KEXT_DIR)/sdcore.c $(KEXT_DIR)/sdcore.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -I$(KEXT_DIR) tests/host/test_sdcore.c $(KEXT_DIR)/sdcore.c -o $@
+
+$(OUT)/host/test_tscore: tests/host/test_tscore.c $(KEXT_DIR)/tscore.c $(KEXT_DIR)/tscore.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -I$(KEXT_DIR) tests/host/test_tscore.c $(KEXT_DIR)/tscore.c -o $@
+$(OUT)/host/test_rpmcore: tests/host/test_rpmcore.c $(KEXT_DIR)/rpmcore.c $(KEXT_DIR)/rpmcore.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -I$(KEXT_DIR) tests/host/test_rpmcore.c $(KEXT_DIR)/rpmcore.c -o $@
+
+$(OUT)/host/test_hidcore: tests/host/test_hidcore.c hid/hidcore.c hid/hidcore.h kext/msmfb/tsuser.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ihid tests/host/test_hidcore.c hid/hidcore.c -lm -o $@
+
+$(OUT)/host/test_aes: tests/host/test_aes.c $(KEXT_DIR)/aes.c $(KEXT_DIR)/aes.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -I$(KEXT_DIR) tests/host/test_aes.c $(KEXT_DIR)/aes.c -o $@
+
+test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/host/test_fbcore $(OUT)/host/test_sdcore \
+      $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore
+	$(PYTHON) -I tests/make_fixtures.py $(OUT)/host
+	$(OUT)/host/test_host $(OUT)/host
+	$(OUT)/host/test_mon
+	$(OUT)/host/mon_render
+	$(OUT)/host/test_fbcore
+	$(OUT)/host/test_sdcore
+	$(OUT)/host/test_aes
+	$(OUT)/host/test_tscore
+	$(OUT)/host/test_rpmcore
+	$(OUT)/host/test_hidcore
+	$(PYTHON) -I tests/test_tools.py
+
+# GCC's arm-none-eabi uint32_t is `unsigned long`, which trips -Wformat on
+# every %x although both are 32 bits; clang's ARM target types it as
+# `unsigned int`, so format strings are checked here instead.
+lint:
+	for f in $(SHIM_C); do clang --target=armv7a-none-eabi -ffreestanding -fsyntax-only -std=c11 \
+	    -Wall -Wextra -Werror -Wno-unused-parameter -I$(INC) $(SRC)/$$f || exit 1; done
+	for f in $(MON_C); do clang --target=armv7a-none-eabi -ffreestanding -fsyntax-only -std=c11 \
+	    -Wall -Wextra -Werror -Wno-unused-parameter -I$(INC) -Imon mon/$$f || exit 1; done
+
+$(OUT)/dtinfo: tools/host/dtinfo.c $(SRC)/fdt.c $(SRC)/memmap.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
+	mkdir -p $(OUT)
+	$(HOSTCC) -std=c11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -I$(INC) \
+	    tools/host/dtinfo.c $(SRC)/fdt.c $(SRC)/memmap.c $(SRC)/lib.c -o $@
+
+$(OUT)/xnuplan: tools/host/xnuplan.c $(addprefix $(SRC)/,macho.c adt.c xnu_prep.c fdt.c memmap.c lib.c) $(wildcard $(INC)/*.h)
+	mkdir -p $(OUT)
+	$(HOSTCC) -std=c11 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all -DSHIM_HOST -I$(INC) \
+	    tools/host/xnuplan.c $(addprefix $(SRC)/,macho.c adt.c xnu_prep.c fdt.c memmap.c lib.c) -o $@
+
+check: $(OUT)/shim.bin lint
+	$(PYTHON) -I tests/check_shim.py $(OUT)/shim.elf $(OUT)/shim.bin $(SHIM_BASE)
+
+# Milestone 2: KERNEL (patched kernelcache Mach-O) and DEVTREE (decrypted
+# Apple device tree) go into the payload when given; see `make xnu-inputs`.
+# RAMDISK (optional, decrypted HFS+ image) becomes the kernel's md0 root.
+# The kernel and RAM disk travel LZSS-compressed: LK puts the payload at
+# 0x82000000 whatever the header says, and cont_splash_mem starts at
+# 0x83000000 (hardware run 35), so the payload has 16 MiB.
+PAYLOAD_XNU := $(if $(KERNEL),kernel=$(OUT)/kernel.lzss) $(if $(DEVTREE),devicetree=$(DEVTREE)) \
+               $(if $(RAMDISK),ramdisk=$(OUT)/ramdisk.lzss)
+
+payload: $(OUT)/payload.bin
+CONFIG ?= payload/config
+IMG    ?= $(OUT)/surnia-shim-boot.img
+$(OUT)/kernel.lzss: $(KERNEL) $(OUT)/lzss
+	$(OUT)/lzss $(KERNEL) $@
+$(OUT)/ramdisk.lzss: $(RAMDISK) $(OUT)/lzss
+	$(OUT)/lzss $(RAMDISK) $@
+
+$(OUT)/payload.bin: $(CONFIG) tools/mkpayload.py $(if $(KERNEL),$(OUT)/kernel.lzss) $(DEVTREE) \
+                    $(if $(RAMDISK),$(OUT)/ramdisk.lzss) FORCE
+	@if [ -n "$(KERNEL)$(DEVTREE)" ] && [ -z "$(KERNEL)" -o -z "$(DEVTREE)" ]; then \
+	    echo "KERNEL and DEVTREE go together"; exit 2; fi
+	mkdir -p $(OUT)
+	printf 'surnia shim %s\n' '$(VERSION)' > $(OUT)/build-info
+	$(PYTHON) -I tools/mkpayload.py -o $@ config=$(CONFIG) build-info=$(OUT)/build-info $(PAYLOAD_XNU)
+
+# Decrypt + patch the iOS 6.1.3 iPhone4,1 kernel and device tree into fw/n94
+# (gitignored). IPSW = the restore .ipsw, KEYS = ipsw.me v4 keys JSON.
+xnu-inputs:
+	@test -n "$(IPSW)" -a -n "$(KEYS)" || { echo "usage: make xnu-inputs IPSW=path.ipsw KEYS=keys.json"; exit 2; }
+	mkdir -p fw/ipsw $(N94)
+	cd fw/ipsw && unzip -o -q "$(abspath $(IPSW))" kernelcache.release.n94 \
+	    Firmware/all_flash/all_flash.n94ap.production/DeviceTree.n94ap.img3 048-2516-005.dmg
+	$(PYTHON) -I tools/img3.py decrypt fw/ipsw/kernelcache.release.n94 --keys "$(KEYS)" \
+	    --decompress -o $(N94)/kernelcache.macho
+	$(PYTHON) -I tools/img3.py decrypt fw/ipsw/Firmware/all_flash/all_flash.n94ap.production/DeviceTree.n94ap.img3 \
+	    --keys "$(KEYS)" -o $(N94)/DeviceTree.n94ap.bin
+	$(PYTHON) -I tools/img3.py decrypt fw/ipsw/048-2516-005.dmg --keys "$(KEYS)" -o $(N94)/ramdisk.hfs
+	$(MAKE) xnu-patch
+
+# Re-apply the patch lists to the decrypted kernel (after editing patches/).
+xnu-patch:
+	$(PYTHON) -I tools/kpatch.py patches/10B329-n94.kpatch $(N94)/kernelcache.macho -o $(N94)/kernelcache.patched
+	$(PYTHON) -I tools/kpatch.py patches/10B329-n94-uncached.kpatch $(N94)/kernelcache.patched \
+	    -o $(N94)/kernelcache.uncached
+	@echo "next: make bootimg STOCK=... KERNEL=$(N94)/kernelcache.patched DEVTREE=$(N94)/DeviceTree.n94ap.bin [RAMDISK=$(N94)/ramdisk.hfs]"
+	@echo "  (debug: KERNEL=$(N94)/kernelcache.uncached IMG=$(OUT)/surnia-kdebug.img)"
+
+FORCE:
+
+# ROOTFS (optional): a raw HFS+ root filesystem image (tools/build_rootfs.sh
+# makes the iOS one). It is LZMA-compressed, checked with the shim's decoder,
+# and appended to the boot image, past what LK reads: `fastboot boot` leaves
+# the whole file in LK's 256 MiB download buffer, where the shim finds it.
+# Takes the place of RAMDISK.
+# surniamon goes into the root image before it is packed, again whenever the
+# monitor, its job plist or the kernel symbols change (run 52 ran a stale
+# monitor: the image was packed after a rebuild without reinstalling it).
+$(OUT)/rootfs-mon.stamp: $(OUT)/surniamon mon/org.surnia.mon.plist $(N94)/kernel.syms tools/rootfs_add_mon.sh \
+                         $(OUT)/surnia_keybag $(OUT)/surnia_hidd hid/org.surnia.hidd.plist
+	tools/rootfs_add_mon.sh $(ROOTFS)
+	touch $@
+$(OUT)/rootfs.pk: $(ROOTFS) $(OUT)/lzmapack $(OUT)/rootfs-mon.stamp
+	xz --format=lzma -9e -T1 -kc $(ROOTFS) > $(OUT)/rootfs.lzma
+	$(OUT)/lzmapack $(ROOTFS) $(OUT)/rootfs.lzma $@
+	rm -f $(OUT)/rootfs.lzma
+
+bootimg: $(OUT)/shim.bin $(OUT)/payload.bin $(if $(ROOTFS),$(OUT)/rootfs.pk)
+	@test -n "$(STOCK)" || { echo "usage: make bootimg STOCK=path/to/stock-boot.img"; exit 2; }
+	@test -z "$(ROOTFS)" -o -z "$(RAMDISK)" || { echo "ROOTFS and RAMDISK are alternatives"; exit 2; }
+	$(PYTHON) -I tools/surnia_bootimg.py pack --stock "$(STOCK)" --kernel $(OUT)/shim.bin \
+	    --ramdisk $(OUT)/payload.bin --kernel-addr $(SHIM_BASE) $(if $(ROOTFS),--rootfs $(OUT)/rootfs.pk) -o $(IMG)
+
+clean:
+	rm -rf $(OUT)

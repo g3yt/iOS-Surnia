@@ -1,0 +1,14 @@
+--- !tapi-tbd-v3
+# What surnia_keybag uses of /usr/lib/libSystem.B.dylib on iOS 6 (10B329):
+# a link-time description only; dyld binds to the device's own library,
+# which re-exports these from libsystem_kernel and libsystem_c.
+archs:           [ armv7 ]
+platform:        ios
+install-name:    /usr/lib/libSystem.B.dylib
+current-version: 169.3
+compatibility-version: 1.0
+exports:
+  - archs:       [ armv7 ]
+    symbols:     [ dyld_stub_binder, _close, _exit, _fsync, _mkdir, _open, _read,
+                   _rename, _snprintf, _unlink, _write, _mach_task_self_ ]
+...

@@ -1,0 +1,18 @@
+--- !tapi-tbd-v3
+# What surnia_hidd uses of IOKit.framework on iOS 6 (10B329), all checked
+# against the shared cache: link-time description only.
+archs:           [ armv7 ]
+platform:        ios
+install-name:    /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit
+current-version: 1.0
+compatibility-version: 1.0
+exports:
+  - archs:       [ armv7 ]
+    symbols:     [ _IOConnectCallStructMethod, _IOHIDEventAppendEvent,
+                   _IOHIDEventCreateDigitizerEvent, _IOHIDEventCreateDigitizerFingerEvent,
+                   _IOHIDEventCreateKeyboardEvent, _IOHIDEventSetFloatValue,
+                   _IOHIDEventSystemClientCreate, _IOHIDEventSystemClientDispatchEvent,
+                   _IOObjectRelease, _IORegistryEntryCreateCFProperty,
+                   _IOServiceGetMatchingService, _IOServiceMatching, _IOServiceOpen,
+                   _kIOMasterPortDefault ]
+...
