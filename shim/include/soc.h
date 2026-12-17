@@ -169,6 +169,8 @@
 /* VIG pipes only (msm8x16: only VIG0 has MDP_PIPE_CAP_SCALE and _CSC). */
 #define SSPP_VIG_OP_MODE        0x200u
 #define SSPP_VIG_OP_MODE_CSC_1_EN (1u << 17)
+/* CSC_1_EN plus the CSC source (bit 18) and destination (19) formats, 1 = YUV. */
+#define SSPP_VIG_OP_MODE_CSC_ALL (7u << 17)
 #define SSPP_SCALE_CONFIG       0x204u
 #define SSPP_SCALE_PHASE_STEP_X 0x210u
 #define SSPP_SCALE_PHASE_STEP_Y 0x214u

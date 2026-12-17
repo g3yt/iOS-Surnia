@@ -147,7 +147,10 @@ void mdp_vig_switch(struct mdp_scanout *so, const struct mdp_vig_plan *p, uint32
      * 0: no scaling (boot-arg msmfb_tall=2, the A/B test). */
     writel(step_x ? SSPP_SCALE_X_EN | SSPP_SCALE_Y_EN | SSPP_SCALE_FILTERS(SSPP_FILTER_BIL) : 0,
            v + SSPP_SCALE_CONFIG);
-    writel(readl(v + SSPP_VIG_OP_MODE) & ~SSPP_VIG_OP_MODE_CSC_1_EN, v + SSPP_VIG_OP_MODE);
+    /* CSC off and both its formats RGB. Mainline clears only CSC_1_EN;
+     * runs 80-81 read back 0x40000 (source = YUV) left in VIG0, and VIG0
+     * then put nothing of iOS's frame on the panel, scaled or not. */
+    writel(readl(v + SSPP_VIG_OP_MODE) & ~SSPP_VIG_OP_MODE_CSC_ALL, v + SSPP_VIG_OP_MODE);
     writel(stride, v + SSPP_SRC_STRIDE_A);
     writel(addr, v + SSPP_SRC0_ADDR);
 

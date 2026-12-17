@@ -1263,3 +1263,21 @@ Each prints "msmfb: vig N:" readbacks at the switch and at flips 2, 32,
 - The MDP clock RCG CFG.
 
 Kext space was freed by shortening five long log strings; 28 bytes are left.
+
+**Run 81 (2026-12-17): tests A (bilinear) and B (unscaled) both failed the
+same way.** iOS ran and the panel did not show it. The readbacks were the
+same in both:
+- INTR_STATUS 0x08000100: vsync and ping-pong done, **no underrun**.
+- LAYER0 1: VIG0 alone at STAGE_BASE. The 0x49 flush latched, since only
+  the per-flip VIG0 bit was pending afterwards.
+- Sizes and addresses as written. Scale 0x55503 in A, 0 in B.
+- MDP clock CFG 0x104: GPLL0 / 2.5 = 320 MHz.
+- **VIG OP_MODE 0x40000: CSC source format = YUV**, left set; only CSC_1_EN
+  was cleared, as mainline's csc_disable does.
+So VIG0 is scanned out, on time, from the right buffers, and the scaler
+is not the cause. What VIG0 does to the pixels is the suspect. lk2nd's
+mdp5.c confirms the SMP client ids (VIG0 1, RGB0 7). LK never programs a
+VIG pipe on this panel, so 0x40000 is VIG0's own state.
+
+Run 82 (kernel crc 06c27481): mdp_vig_switch clears OP_MODE bits 17-19
+(CSC off, source and destination both RGB). The same three images.
