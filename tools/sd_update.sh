@@ -11,7 +11,9 @@
 #   /System/Library/LaunchDaemons/org.surnia.hidd.plist
 #
 # and moves /Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin aside to
-# HAL.surnia-off (as tools/build_rootfs.sh does; see there for why)
+# HAL.surnia-off (as tools/build_rootfs.sh does; see there for why),
+# and turns on backboardd's touch log, written to
+# /private/var/surnia-backboardd.txt (tools/bblog.py)
 #
 # (what tools/rootfs_add_mon.sh puts into a root image). launchd ignores a
 # job plist not owned by root, and macOS mounts external volumes ignoring
@@ -59,6 +61,7 @@ if [ -d "$HAL/VirtualAudio.plugin" ]; then
     mv "$HAL/VirtualAudio.plugin" "$VOL/Library/Audio/Plug-Ins/HAL.surnia-off/"
 fi
 [ ! -e "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin still in $HAL" >&2; exit 1; }
+/usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL"
 # Crash reports the phone's system writes root-only (/private/var/logs/CrashReporter:
 # backboardd's and launchd's reports on SpringBoard and others): a readable
 # copy for the Mac user who ran this, in out/card-logs (replaced each time).
@@ -73,6 +76,9 @@ fi
 for f in "$VOL"/private/var/surnia-*.txt; do
     [ -f "$f" ] && cp "$f" "$LOGS/"
 done
+# backboardd appends to its log every boot: start the next run's empty.
+BBLOG="$VOL/private/var/surnia-backboardd.txt"
+[ -f "$BBLOG" ] && : > "$BBLOG"
 [ -n "${SUDO_UID:-}" ] && chown -R "$SUDO_UID:${SUDO_GID:-20}" "$LOGS"
 chmod -R u+rw "$LOGS"
 rm -rf "$VOL/.fseventsd" "$VOL/.Spotlight-V100" "$VOL/.Trashes" 2>/dev/null || true
