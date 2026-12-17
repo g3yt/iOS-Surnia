@@ -14,6 +14,8 @@
 # HAL.surnia-off (as tools/build_rootfs.sh does; see there for why),
 # and turns on backboardd's touch log, written to
 # /private/var/surnia-backboardd.txt (tools/bblog.py)
+# and sets ForceNoBuddy so SpringBoard skips the first-run Setup app
+# (tools/nobuddy.py)
 #
 # (what tools/rootfs_add_mon.sh puts into a root image). launchd ignores a
 # job plist not owned by root, and macOS mounts external volumes ignoring
@@ -62,6 +64,7 @@ if [ -d "$HAL/VirtualAudio.plugin" ]; then
 fi
 [ ! -e "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin still in $HAL" >&2; exit 1; }
 /usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL"
+/usr/bin/python3 -I "$HERE/tools/nobuddy.py" "$VOL"
 # Crash reports the phone's system writes root-only (/private/var/logs/CrashReporter:
 # backboardd's and launchd's reports on SpringBoard and others): a readable
 # copy for the Mac user who ran this, in out/card-logs (replaced each time).
