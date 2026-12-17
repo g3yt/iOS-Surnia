@@ -107,6 +107,16 @@ int smp_platform_function(const void *sym, void *p1, void *p2, IOReturn *ret)
     msm_writel(entry, MB(SMP_MB_RELEASE + 4u * arg));
     __asm__ volatile("sev" ::: "memory");
     IOLog("msmsmp: cpu%u released to the kernel's reset page %x\n", arg, entry);
+    /* How far it got in 500 ms: out of the pen (its mark), and into
+     * cpu_machine_init (the kernel patch's per-core MPIDR record). */
+    volatile uint32_t *seen = (volatile uint32_t *)(uintptr_t)(SMP_SEEN_VA + 4u * arg);
+    int us = 0;
+    while (us < 500000 && !*seen) {
+        IODelay(1000);
+        us += 1000;
+    }
+    IOLog("msmsmp: cpu%u after %d us: pen %x, cpu_machine_init %x\n", arg, us,
+          msm_readl(MB(SMP_MB_ALIVE + 4u * arg)), *seen);
     *ret = kIOReturnSuccess;
     return 1;
 }

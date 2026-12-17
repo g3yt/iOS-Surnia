@@ -366,6 +366,9 @@ smp_pen:
     ldr r8, [r7, #SMP_MB_RELEASE]
     cmp r8, #0
     beq 1b
+    ldr r9, [r7, #SMP_MB_ALIVE]
+    orr r9, r9, #SMP_LEFT               @ "left the pen", for the kext's log
+    str r9, [r7, #SMP_MB_ALIVE]
     dsb sy
     isb
     mov r0, r5

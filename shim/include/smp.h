@@ -60,6 +60,7 @@
 
 #define SMP_MAGIC 0x50504D53u              /* "SMPP" */
 #define SMP_ALIVE 0x5A11AE00u              /* | cpu number */
+#define SMP_LEFT 0x80u                     /* | SMP_ALIVE: the core left the pen */
 #define SMP_NOT_TRIED 0xFFFFFFFFu
 
 #define SMP_ACC_BASE 0x0B088000u
