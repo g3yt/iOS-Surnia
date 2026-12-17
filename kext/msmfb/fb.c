@@ -26,9 +26,8 @@
  *  - Vsync from the MDP interrupt (MDSS IRQ 72 on msm8916) instead of a
  *    timer: needs this kernel's interrupt controller to deliver GIC SPIs
  *    to an IOInterruptEventSource.
- *  - Panel power (RequestPowerChange 0): the panel's DSI off sequence and
- *    the backlight through the PMIC WLED; today the state is recorded and
- *    the panel stays lit.
+ *  - Panel power (RequestPowerChange 0): the panel's DSI off sequence; the
+ *    backlight already follows it (bl.c).
  */
 #include "msmfb.h"
 #include "fbmem.h"
@@ -424,8 +423,14 @@ void fb_power_change(struct clcd *c, uint32_t state)
     struct fbdev *d = &c->d;
     IOLog("msmfb: RequestPowerChange %u -> %u, after %u swaps of layer 0, %u of layer 1\n", d->power_state, state,
           layer_swaps[0], layer_swaps[1]);
-    /* TODO(display power): state 0 should blank the panel (DSI sleep-in)
-     * and switch the PMIC WLED backlight off, and a nonzero state undo it. */
+    /* The backlight follows the display (bl.c); the panel keeps scanning
+     * out (TODO(display power) there). */
+    if ((state != 0) != (d->power_state != 0) || !d->power_known) {
+        lck_mtx_lock(d->lock);
+        bl_power(state != 0);
+        lck_mtx_unlock(d->lock);
+        d->power_known = 1;
+    }
     d->power_state = state;
 }
 

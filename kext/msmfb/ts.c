@@ -12,11 +12,9 @@
  * (which releases the line) and the finger data, and keeps the latest
  * contacts in the service (struct ts_state).
  *
- * The I2C controller runs polled, in FIFO mode (block mode for reads that
- * do not fit the FIFO) with "v1" tags: START+address, DATA, STOP, REC+len,
- * two 16-bit tags a FIFO word, as mainline drivers/i2c/busses/i2c-qup.c
- * (v1 transfers). Each message ends with a STOP: RMI4 over I2C reads a
- * register with a one-byte address write, then a read.
+ * The I2C controller (qup.c) runs polled; each message ends with a STOP:
+ * RMI4 over I2C reads a register with a one-byte address write, then a
+ * read.
  *
  * TODO, each with its next step:
  *  - A blocking read in the user client (tsuc.c) instead of the daemon
@@ -31,6 +29,7 @@
 #include "iomap.h"
 #include "kern.h"
 #include "msmfb.h"
+#include "qup.h"
 #include "sdcore.h"
 #include "soc.h"
 #include "tscore.h"
@@ -38,52 +37,11 @@
 
 #define LOG(fmt, ...) IOLog("msmts: " fmt "\n", ##__VA_ARGS__)
 
-/* ---- QUP (i2c-qup.c) ---- */
-#define QUP_CONFIG       0x000u
-#define QUP_STATE        0x004u
-#define QUP_IO_MODE      0x008u
-#define QUP_SW_RESET     0x00Cu
-#define QUP_OPERATIONAL  0x018u
-#define QUP_ERROR_FLAGS  0x01Cu
-#define QUP_HW_VERSION   0x030u
-#define QUP_OUT_FIFO     0x110u
-#define QUP_MX_INPUT_CNT 0x200u
-#define QUP_MX_READ_CNT  0x208u
-#define QUP_IN_FIFO      0x218u
-#define QUP_I2C_CLK_CTL  0x400u
-#define QUP_I2C_STATUS   0x404u
-
-#define ST_RESET 0u
-#define ST_RUN   1u
-#define ST_PAUSE 3u
-#define ST_VALID (1u << 2)
-#define ST_MASK  3u
-
-#define OP_OUT_NOT_EMPTY (1u << 4)
-#define OP_IN_NOT_EMPTY  (1u << 5)
-#define OP_OUT_FULL      (1u << 6)
-#define I2C_BUS_ACTIVE   (1u << 8)
-#define I2C_ERRORS       0x038000FCu   /* NACK, arbitration lost, bus error, ... */
-#define QUP_ERRORS       0x7Cu
-
-#define CFG_I2C_MASTER   ((2u << 8) | 15u)   /* mini-core I2C, N = 16-bit tags */
-#define IO_REPACK        (3u << 14)          /* pack and unpack: two tags a word */
-#define IO_IN_BLOCK      (1u << 12)
-
-#define TAG_START 0x100u
-#define TAG_DATA  0x200u
-#define TAG_STOP  0x300u
-#define TAG_REC   0x400u
-
-#define QUP_SRC_HZ 19200000u
-#define I2C_HZ     400000u   /* stock DT qcom,clk-freq-out */
-#define CLK_CTL    ((3u << 8) | ((QUP_SRC_HZ / I2C_HZ) / 2u - 3u))
-
 #define F01_CONFIGURED   0x80u   /* control 0: cleared by the controller on a reset */
 
 struct ts_state {
     void *lock;
-    unsigned in_fifo;          /* input FIFO bytes (IO_MODE) */
+    struct qup bus;            /* BLSP1 QUP2 */
     int page;                  /* RMI page selected, -1: unknown */
     struct rmi_fn f01, f2d;    /* F01 and the 2D sensor (F11 or F12) */
     unsigned irq_bytes;        /* F01 interrupt status/enable registers */
@@ -100,7 +58,7 @@ struct ts_state {
     uint8_t buttons;           /* MTS_BTN_* */
     uint8_t ready;             /* bring-up done: max_x/max_y valid */
     /* log pacing */
-    uint32_t logged, i2c_errors;
+    uint32_t logged;
 };
 
 struct mts {
@@ -109,123 +67,9 @@ struct mts {
     struct ts_state s;
 };
 
-static uint32_t qr(uint32_t off) { return msm_readl(BLSP1_QUP2_BASE + off); }
-static void qw(uint32_t off, uint32_t v) { msm_writel(v, BLSP1_QUP2_BASE + off); }
-
-static int poll_reg(uint32_t phys, uint32_t mask, uint32_t want, uint32_t us)
-{
-    for (uint32_t t = 0; t <= us; t += 2) {
-        if ((msm_readl(phys) & mask) == want)
-            return 0;
-        IODelay(2);
-    }
-    return -1;
-}
-
-static int qup_state(uint32_t st)
-{
-    if (poll_reg(BLSP1_QUP2_BASE + QUP_STATE, ST_VALID, ST_VALID, 2000))
-        return -1;
-    qw(QUP_STATE, st);
-    return poll_reg(BLSP1_QUP2_BASE + QUP_STATE, ST_VALID | ST_MASK, ST_VALID | st, 2000);
-}
-
-static int qup_errors(struct ts_state *s, const char *what)
-{
-    uint32_t i2c = qr(QUP_I2C_STATUS) & I2C_ERRORS, qup = qr(QUP_ERROR_FLAGS) & QUP_ERRORS;
-    if (!i2c && !qup)
-        return 0;
-    if (qup)
-        qw(QUP_ERROR_FLAGS, qup);
-    if (s->i2c_errors++ < 16)
-        LOG("I2C %s failed: status %08x, QUP errors %02x", what, i2c, qup);
-    return -1;
-}
-
-/* One I2C message: a write of wlen bytes, or a read of rlen. */
 static int qup_msg(struct ts_state *s, const uint8_t *w, unsigned wlen, uint8_t *r, unsigned rlen)
 {
-    int rc = -1;
-    if (qup_state(ST_RESET))
-        return -1;
-    qw(QUP_CONFIG, CFG_I2C_MASTER);
-    if (r) {
-        if (rlen * 2u < s->in_fifo) {
-            qw(QUP_IO_MODE, IO_REPACK);
-            qw(QUP_MX_READ_CNT, rlen);
-        } else {
-            qw(QUP_IO_MODE, IO_REPACK | IO_IN_BLOCK);
-            qw(QUP_MX_INPUT_CNT, rlen);
-        }
-    } else {
-        qw(QUP_IO_MODE, IO_REPACK);
-    }
-    if (qup_state(ST_RUN))
-        goto out;
-    qw(QUP_I2C_CLK_CTL, CLK_CTL);
-    if (qup_state(ST_PAUSE))
-        goto out;
-    uint32_t addr = SURNIA_TS_I2C_ADDR << 1;
-    if (r) {
-        qw(QUP_OUT_FIFO, (TAG_REC | (rlen & 0xFFu)) << 16 | TAG_START | addr | 1u);
-    } else {
-        /* tag stream: START+addr, DATA..., STOP+last byte */
-        uint32_t word = TAG_START | addr;
-        for (unsigned i = 0; i < wlen; i++) {
-            uint32_t tag = (i == wlen - 1 ? TAG_STOP : TAG_DATA) | w[i];
-            if ((i & 1u) == 0) {
-                word |= tag << 16;
-                if (poll_reg(BLSP1_QUP2_BASE + QUP_OPERATIONAL, OP_OUT_FULL, 0, 2000))
-                    goto out;
-                qw(QUP_OUT_FIFO, word);
-                word = 0;
-            } else {
-                word = tag;
-                if (i == wlen - 1)
-                    qw(QUP_OUT_FIFO, word);
-            }
-        }
-    }
-    if (qup_state(ST_RUN))
-        goto out;
-    if (r) {
-        unsigned pos = 0;
-        uint32_t word = 0;
-        for (uint32_t t = 0; pos < rlen; ) {
-            if (qup_errors(s, "read"))
-                goto out;
-            if (!(pos & 1u)) {
-                if (!(qr(QUP_OPERATIONAL) & OP_IN_NOT_EMPTY)) {
-                    if (t++ > 20000u) {
-                        LOG("I2C read: %u of %u bytes", pos, rlen);
-                        goto out;
-                    }
-                    IODelay(1);
-                    continue;
-                }
-                word = qr(QUP_IN_FIFO);
-                r[pos++] = (uint8_t)word;
-            } else {
-                r[pos++] = (uint8_t)(word >> 16);
-            }
-        }
-    }
-    /* the output FIFO drains and the bus goes idle */
-    for (uint32_t t = 0;; t++) {
-        if (qup_errors(s, r ? "read" : "write"))
-            goto out;
-        if (!(qr(QUP_OPERATIONAL) & OP_OUT_NOT_EMPTY) && !(qr(QUP_I2C_STATUS) & I2C_BUS_ACTIVE))
-            break;
-        if (t > 20000u) {
-            LOG("I2C %s: bus stays busy (status %08x)", r ? "read" : "write", qr(QUP_I2C_STATUS));
-            goto out;
-        }
-        IODelay(1);
-    }
-    rc = 0;
-out:
-    qup_state(ST_RESET);
-    return rc;
+    return qup_xfer(&s->bus, SURNIA_TS_I2C_ADDR, w, wlen, r, rlen);
 }
 
 /* ---- RMI4 registers ---- */
@@ -310,26 +154,6 @@ static int ts_ldo_on(void)
     spmi_read(PM8916_SID_1, base + SPMI_REG_VOLTAGE_SET, &vset);
     LOG("L16: now %s, %u uV", (en & 0x80u) ? "on" : "off", sd_pldo_uv(vset));
     return (en & 0x80u) ? 0 : -1;
-}
-
-static int ts_clocks(void)
-{
-    msm_writel(msm_readl(GCC_APCS_CLOCK_BRANCH_ENA_VOTE) | GCC_VOTE_BLSP1_AHB, GCC_APCS_CLOCK_BRANCH_ENA_VOTE);
-    if (poll_reg(GCC_BLSP1_AHB_CBCR, GCC_CBCR_CLK_OFF, 0, 10000)) {
-        LOG("BLSP1 AHB clock stays off (%08x)", msm_readl(GCC_BLSP1_AHB_CBCR));
-        return -1;
-    }
-    /* QUP2 I2C core: XO, no divider (gcc-msm8916.c ftbl 19.2 MHz) */
-    msm_writel(0, GCC_BLSP1_QUP2_I2C_CFG_RCGR);
-    msm_writel(msm_readl(GCC_BLSP1_QUP2_I2C_CMD_RCGR) | GCC_RCG_UPDATE, GCC_BLSP1_QUP2_I2C_CMD_RCGR);
-    if (poll_reg(GCC_BLSP1_QUP2_I2C_CMD_RCGR, GCC_RCG_UPDATE, 0, 10000))
-        LOG("QUP2 I2C clock source update pending (%08x)", msm_readl(GCC_BLSP1_QUP2_I2C_CMD_RCGR));
-    msm_writel(msm_readl(GCC_BLSP1_QUP2_I2C_CBCR) | 1u, GCC_BLSP1_QUP2_I2C_CBCR);
-    if (poll_reg(GCC_BLSP1_QUP2_I2C_CBCR, GCC_CBCR_CLK_OFF, 0, 10000)) {
-        LOG("QUP2 I2C clock stays off (%08x)", msm_readl(GCC_BLSP1_QUP2_I2C_CBCR));
-        return -1;
-    }
-    return 0;
 }
 
 #define GPIO_PULL_UP  3u
@@ -472,20 +296,15 @@ static int ts_bringup(struct mts *t)
 {
     struct ts_state *s = &t->s;
     ts_pins();
-    if (ts_ldo_on() || ts_clocks())
+    s->bus = (struct qup){ "QUP2", BLSP1_QUP2_BASE, GCC_BLSP1_QUP2_I2C_CMD_RCGR, GCC_BLSP1_QUP2_I2C_CBCR, 0, 0 };
+    if (ts_ldo_on())
         return -1;
     IOSleep(10);
     msm_writel(2u, TLMM_GPIO_IN_OUT(SURNIA_TS_RESET_GPIO));   /* out of reset */
     IOSleep(200);
-    qw(QUP_SW_RESET, 1);
-    if (poll_reg(BLSP1_QUP2_BASE + QUP_STATE, ST_VALID | ST_MASK, ST_VALID | ST_RESET, 10000)) {
-        LOG("QUP2 does not come out of reset (state %08x)", qr(QUP_STATE));
+    if (qup_open(&s->bus))
         return -1;
-    }
-    uint32_t io = qr(QUP_IO_MODE), blk = (io >> 5) & 3u;
-    s->in_fifo = (blk ? blk * 16u : 16u) * (2u << ((io >> 7) & 7u));
-    LOG("QUP2 v%08x, input FIFO %u bytes, attention %s", qr(QUP_HW_VERSION), s->in_fifo,
-        attn_low() ? "low" : "high");
+    LOG("attention %s", attn_low() ? "low" : "high");
     s->page = -1;
     if (ts_scan(s) || ts_sensor(s) || ts_device(s))
         return -1;

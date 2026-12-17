@@ -88,6 +88,19 @@
 
 /* BLSP1 QUP2 (stock DT i2c@78b6000, qcom,i2c-msm-v2; GIC SPI 96). */
 #define BLSP1_QUP2_BASE         0x078B6000u
+/* BLSP1 QUP1 (stock DT i2c@78b5000): the backlight's bus. Its I2C core
+ * clock: RCG at 0x0200C, branch at 0x02008 (gcc-msm8916.c). */
+#define BLSP1_QUP1_BASE         0x078B5000u
+#define GCC_BLSP1_QUP1_I2C_CMD_RCGR (GCC_BASE + 0x0200Cu)
+#define GCC_BLSP1_QUP1_I2C_CBCR (GCC_BASE + 0x02008u)
+
+/* Backlight: a ROHM BD65B60 LED driver at 0x64 on QUP1 (stock DT
+ * i2c@78b5000/bd65b60@64, "wled:backlight"; pmx_i2c_1: GPIO 2 and 3,
+ * function 3), its reset line GPIO 36, which the bootloader holds high. */
+#define SURNIA_BL_I2C_ADDR      0x64u
+#define SURNIA_BL_SDA_GPIO      2u
+#define SURNIA_BL_SCL_GPIO      3u
+#define SURNIA_BL_I2C_FUNC      3u
 
 /* Shared memory with the RPM (stock DT /soc/qcom,smem@86300000): the main
  * SMEM region, the RPM message RAM (its "aux-mem1"; SMEM items whose

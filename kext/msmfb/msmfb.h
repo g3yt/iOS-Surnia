@@ -44,6 +44,7 @@ struct fbdev {
     uint32_t warned;          /* one-time log bits */
 
     uint32_t flags, debug_flags, power_state, display_device;
+    uint32_t power_known;   /* a RequestPowerChange has set the backlight */
     struct fb_uc *clients[MSMFB_MAX_CLIENTS];
 };
 
@@ -82,6 +83,9 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len);
 IOReturn fb_show_surface(struct clcd *c, uint32_t surface_id);
 void fb_print_regs(struct clcd *c);
 void fb_power_change(struct clcd *c, uint32_t state);
+
+/* bl.c: the backlight off (0) or back on at the bootloader's brightness. */
+void bl_power(int on);
 void fb_meta_init(void);
 void fb_meta_fini(void);
 

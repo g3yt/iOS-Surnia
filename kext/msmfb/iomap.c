@@ -37,6 +37,9 @@ static struct window windows[] = {
     { TLMM_BASE + 0x1000u * SURNIA_TS_RESET_GPIO, 0x2000u, 1, "TLMM ts", 0 },
     { TLMM_BASE + 0x1000u * SURNIA_GPIO_VOL_UP, 0x1000u, 1, "TLMM vol+", 0 },
     { BLSP1_QUP2_BASE, 0x1000u, 1, "BLSP1 QUP2", 0 },
+    /* backlight (bl.c): QUP1 and its pins; its clock is in "GCC BLSP1" */
+    { BLSP1_QUP1_BASE, 0x1000u, 1, "BLSP1 QUP1", 0 },
+    { TLMM_BASE + 0x1000u * SURNIA_BL_SDA_GPIO, 0x2000u, 1, "TLMM bl i2c", 0 },
     /* RPM requests (rpm.c) */
     { SMEM_BASE, SMEM_SIZE, 1, "SMEM", 0 },
     { RPM_MSG_RAM_BASE, RPM_MSG_RAM_SIZE, 1, "RPM msg RAM", 0 },
