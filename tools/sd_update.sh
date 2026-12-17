@@ -73,8 +73,10 @@ if [ -d "$VOL/private/var/logs/CrashReporter" ]; then
 fi
 # and the port's own logs (surniamon's, the saved kernel log, surnia_hidd's),
 # so the card's last run can be read after it is ejected.
+# NUL bytes are dropped: backboardd's log (bblog.py) starts with a run of
+# them after it was emptied here (run 78), which makes grep call it binary.
 for f in "$VOL"/private/var/surnia-*.txt; do
-    [ -f "$f" ] && cp "$f" "$LOGS/"
+    [ -f "$f" ] && tr -d '\000' < "$f" > "$LOGS/$(basename "$f")"
 done
 # backboardd appends to its log every boot: start the next run's empty.
 BBLOG="$VOL/private/var/surnia-backboardd.txt"
