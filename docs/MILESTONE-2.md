@@ -1341,3 +1341,16 @@ MONITOR0):
   its defaults. Plugged in again after that, it would only charge to
   3.54 V, i.e. not charge a battery that is at about 4.1 V.
 Charge current while plugged in was about 213 mA net, with the screen on.
+
+**Battery run 2 (2026-12-17, kernel 933ad54d, commit 18247ab): charging
+holds.** Saved at start: CONTROL1 80 (input limit 800 mA, charging
+enabled), OREG 8e (4.20 V), IBAT 21, VBUS_CONTROL 31. Through charge,
+unplug and replug, OREG stayed 8e, there was no "charger reset" line, and
+the replug charged again (+211 mA, 81 -> 82%). In run 1 OREG had dropped to
+0a in the same sequence. Still to check: a longer unplugged spell, and a
+boot without the cable.
+
+Next-hardware note: surnia's accelerometer is not a plain I2C part. The
+stock DT has an STM32L0 sensor hub ("stm,stml0xx") on SPI (spi@78b7000)
+running Motorola firmware, with an mpu6050 pin group as well. Motion
+sensing means speaking that hub's protocol, so it is no small step.
