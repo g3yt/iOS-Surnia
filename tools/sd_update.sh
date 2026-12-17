@@ -18,6 +18,8 @@
 # (tools/nobuddy.py)
 # and patches lockdownd so it reports the device as activated locally,
 # with no server (tools/activate.py)
+# and gives apps that have a launch image a 4-inch (-568h) one, so iOS runs
+# them full height instead of letterboxed (tools/tallapps.py)
 #
 # (what tools/rootfs_add_mon.sh puts into a root image). launchd ignores a
 # job plist not owned by root, and macOS mounts external volumes ignoring
@@ -68,6 +70,7 @@ fi
 /usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/nobuddy.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/activate.py" "$VOL"
+/usr/bin/python3 -I "$HERE/tools/tallapps.py" "$VOL"
 # Crash reports the phone's system writes root-only (/private/var/logs/CrashReporter:
 # backboardd's and launchd's reports on SpringBoard and others): a readable
 # copy for the Mac user who ran this, in out/card-logs (replaced each time).
