@@ -1300,3 +1300,27 @@ Follow-up: the iPhone 4S root filesystem has no -568h assets at all
 (`find / -name '*-568h*'` finds 0). In iOS 6 an app runs full height only
 if it ships a Default-568h@2x launch image, so the built-in apps are
 likely letterboxed to 320x480 points.
+
+## Battery status (2026-12-17)
+
+surnia's stock DT (0231000.dtb, Styx 0x46/0x8300) puts the battery on
+BLSP1 QUP4, i2c@78b8000, GPIO 14/15 function 2. On that bus are a Maxim
+MAX17050 fuel gauge at 0x36 (10 mOhm sense resistor, Motorola's battery
+profile) and a Fairchild FAN54046 charger at 0x6b. An SMB1360 node is also
+present but disabled. The iPhone's own path, AppleD1881PMU (a Dialog PMU on
+I2C), has nothing to drive here.
+
+SpringBoard matches IOPMPowerSource itself and reads CurrentCapacity,
+MaxCapacity, IsCharging, ExternalConnected and FullyCharged. It shuts down
+on AtCriticalLevel, so the driver never sets that key. kext/msmfb/bat.c
+(commit 2881bd8, kernel crc 3650ba52) makes a stock IOPMPowerSource, the
+kernel's own class used as it is, attached under MSMTouch, and feeds it
+every 5 s from the gauge (RepSOC, VCELL, Current) and the charger
+(CONTROL0, MONITOR0). Read only. The log line is
+"msmbat: N% mV mA chg rc CONTROL0 OREG MONITOR0" whenever the
+percentage, the cable or the charge state changes.
+
+Open: Android's fan5404x driver programs the charge voltage and current
+and turns off the charger's 32 s watchdog. Nothing does that under iOS
+yet, and the logged CONTROL0/OREG will show whether the phone really
+charges.
