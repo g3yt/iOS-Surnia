@@ -40,6 +40,10 @@ static struct window windows[] = {
     /* backlight (bl.c): QUP1 and its pins; its clock is in "GCC BLSP1" */
     { BLSP1_QUP1_BASE, 0x1000u, 1, "BLSP1 QUP1", 0 },
     { TLMM_BASE + 0x1000u * SURNIA_BL_SDA_GPIO, 0x2000u, 1, "TLMM bl i2c", 0 },
+    /* battery (bat.c): QUP4, its I2C RCG and branch, its pins */
+    { BLSP1_QUP4_BASE, 0x1000u, 1, "BLSP1 QUP4", 0 },
+    { GCC_BLSP1_QUP4_I2C_CMD_RCGR, 0x1000u, 1, "GCC QUP4", 0 },
+    { TLMM_BASE + 0x1000u * SURNIA_BAT_SDA_GPIO, 0x2000u, 1, "TLMM bat i2c", 0 },
     /* RPM requests (rpm.c) */
     { SMEM_BASE, SMEM_SIZE, 1, "SMEM", 0 },
     { RPM_MSG_RAM_BASE, RPM_MSG_RAM_SIZE, 1, "RPM msg RAM", 0 },
