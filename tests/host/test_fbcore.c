@@ -110,31 +110,82 @@ static void test_parse(void)
 static void test_geom(void)
 {
     struct fb_geom g;
-    CHECK_EQ(fb_geom_init(&g, 540, 960), 0);       /* surnia */
+    CHECK_EQ(fb_geom_init(&g, 540, 960, 0), 0);    /* surnia, cropped */
     CHECK_EQ(g.disp_w, 640);
     CHECK_EQ(g.disp_h, 960);
     CHECK_EQ(g.crop_x, 48);
+    CHECK_EQ(g.shown_w, 540);
     CHECK_EQ(g.stride, 2560);
+    CHECK(!g.scaled);
     CHECK(g.stride * g.disp_h <= FB_FLIP_SLOT);
     CHECK_EQ(fb_scanout_addr(&g, 0x83400000), 0x83400000 + 192);
 
-    CHECK_EQ(fb_geom_init(&g, 640, 960), 0);       /* already 2:3 */
+    CHECK_EQ(fb_geom_init(&g, 640, 960, 0), 0);    /* already 2:3 */
     CHECK_EQ(g.disp_w, 640);
     CHECK_EQ(g.crop_x, 0);
-    CHECK_EQ(fb_geom_init(&g, 640, 1136), 0);      /* 2:3 would be 756 wide: as it is */
+    CHECK_EQ(fb_geom_init(&g, 640, 1136, 0), 0);   /* 2:3 would be 756 wide: as it is */
     CHECK_EQ(g.disp_w, 640);
     CHECK_EQ(g.disp_h, 1136);
     CHECK_EQ(g.crop_x, 0);
-    CHECK_EQ(fb_geom_init(&g, 720, 1280), -1);     /* larger than a flip buffer */
-    CHECK_EQ(fb_geom_init(&g, 0, 960), -1);
+    CHECK_EQ(fb_geom_init(&g, 720, 1280, 0), -1);  /* larger than a flip buffer */
+    CHECK_EQ(fb_geom_init(&g, 720, 1280, 1), -1);
+    CHECK_EQ(fb_geom_init(&g, 0, 960, 1), -1);
     /* The largest display fits a slot. */
     CHECK((uint64_t)FB_MAX_W * FB_MAX_H * 4u <= FB_FLIP_SLOT);
+}
+
+static void test_geom_tall(void)
+{
+    struct fb_geom g;
+    /* surnia: an iPhone 5 frame, scaled onto the panel, nothing cropped. */
+    CHECK_EQ(fb_geom_init(&g, 540, 960, 1), 0);
+    CHECK_EQ(g.disp_w, 640);
+    CHECK_EQ(g.disp_h, 1136);
+    CHECK_EQ(g.crop_x, 0);
+    CHECK_EQ(g.shown_w, 640);
+    CHECK_EQ(g.stride, 2560);
+    CHECK(g.scaled);
+    CHECK(g.stride * g.disp_h <= FB_FLIP_SLOT);
+    CHECK_EQ(fb_scanout_addr(&g, 0x83400000), 0x83400000);
+    /* A 640x1136 panel needs no scaling. */
+    CHECK_EQ(fb_geom_init(&g, 640, 1136, 1), 0);
+    CHECK_EQ(g.disp_h, 1136);
+    CHECK(!g.scaled);
+    /* Not 9:16 (a 2:3 panel, a 3:4 one): cropped as before. */
+    CHECK_EQ(fb_geom_init(&g, 640, 960, 1), 0);
+    CHECK_EQ(g.disp_h, 960);
+    CHECK(!g.scaled);
+    CHECK_EQ(fb_geom_init(&g, 480, 640, 1), 0);
+    CHECK(!g.scaled);
+    /* 9:16 within 1%: 540x958 is, 540x900 is not. */
+    CHECK_EQ(fb_geom_init(&g, 540, 958, 1), 0);
+    CHECK(g.scaled);
+    CHECK_EQ(fb_geom_init(&g, 540, 900, 1), 0);
+    CHECK(!g.scaled);
+
+    /* Scaler steps, 1.0 = 1 << 21: 640/540 and 1136/960. */
+    CHECK_EQ(fb_phase_step(640, 540), 2485513u);    /* 1.18519 */
+    CHECK_EQ(fb_phase_step(1136, 960), 2481629u);   /* 1.18333 */
+    CHECK_EQ(fb_phase_step(540, 540), 1u << 21);
+    CHECK_EQ(fb_phase_step(1, 0), 0);
+
+    /* The full frame is copied in one piece. */
+    struct fb_surface sf = { 640, 1136, 2560, 4, FB_FMT_BGRA, 0, 2560u * 1136u };
+    struct fb_rect full = { 0, 0, 640, 1136 };
+    struct fb_copy c;
+    fb_geom_init(&g, 540, 960, 1);
+    CHECK_EQ(fb_plan_copy(&g, &sf, &full, &full, &c), FB_PLAN_OK);
+    CHECK_EQ(c.src_off, 0);
+    CHECK_EQ(c.dst_off, 0);
+    CHECK_EQ(c.row_bytes, 640u * 4);
+    CHECK_EQ(c.rows, 1136);
+    CHECK(c.covers_display);
 }
 
 static void test_plan(void)
 {
     struct fb_geom g;
-    fb_geom_init(&g, 540, 960);
+    fb_geom_init(&g, 540, 960, 0);
     struct fb_surface sf = { 640, 960, 2560, 4, FB_FMT_BGRA, 0, 2560u * 960u };
     struct fb_rect full = { 0, 0, 640, 960 };
     struct fb_copy c;
@@ -300,6 +351,7 @@ int main(void)
     test_parse();
     test_blend();
     test_geom();
+    test_geom_tall();
     test_plan();
     test_async_msg();
     test_fbmem();

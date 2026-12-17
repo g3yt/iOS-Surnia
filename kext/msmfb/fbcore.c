@@ -59,23 +59,51 @@ uint32_t fb_extra_layers(const struct fb_swap *s, int base)
     return m;
 }
 
-int fb_geom_init(struct fb_geom *g, uint32_t panel_w, uint32_t panel_h)
+/* Whether w x h is 9:16 to within 1%: |16 w - 9 h| <= 9 h / 100. */
+static int is_9_16(uint32_t w, uint32_t h)
+{
+    uint64_t a = 16ull * w, b = 9ull * h;
+    uint64_t d = a > b ? a - b : b - a;
+    return d * 100u <= b;
+}
+
+int fb_geom_init(struct fb_geom *g, uint32_t panel_w, uint32_t panel_h, int tall)
 {
     if (!panel_w || !panel_h || panel_h > FB_MAX_H)
         return -1;
     if (panel_w > FB_MAX_W)
         return -1;
+    g->panel_w = panel_w;
+    g->panel_h = panel_h;
+    /* Downscale only: the VIG scaler is set up for a smaller panel. */
+    if (tall && is_9_16(panel_w, panel_h) && panel_w <= FB_TALL_W && panel_h <= FB_TALL_H &&
+        FB_TALL_W <= FB_MAX_W && FB_TALL_H <= FB_MAX_H) {
+        g->disp_w = FB_TALL_W;
+        g->disp_h = FB_TALL_H;
+        g->crop_x = 0;
+        g->shown_w = FB_TALL_W;
+        g->stride = FB_TALL_W * 4u;
+        g->scaled = panel_w != FB_TALL_W || panel_h != FB_TALL_H;
+        return 0;
+    }
     uint32_t w = (panel_h * 2u / 3u) & ~1u;
     if (w < panel_w || w > FB_MAX_W)
         w = panel_w;
-    g->panel_w = panel_w;
-    g->panel_h = panel_h;
     g->disp_w = w;
     g->disp_h = panel_h;
     /* Rounded down to 16 pixels: the pipe's fetch address stays 64-byte aligned. */
     g->crop_x = ((w - panel_w) / 2u) & ~15u;
+    g->shown_w = panel_w;
     g->stride = w * 4u;
+    g->scaled = 0;
     return 0;
+}
+
+uint32_t fb_phase_step(uint32_t src, uint32_t dst)
+{
+    if (!dst)
+        return 0;
+    return (uint32_t)(((uint64_t)src << FB_PHASE_SHIFT) / dst);
 }
 
 uint32_t fb_unpack_for(uint32_t pixel_format)
@@ -112,10 +140,10 @@ int fb_plan_copy(const struct fb_geom *g, const struct fb_surface *sf,
     if (src->w != dst->w || src->h != dst->h)
         return FB_PLAN_SCALE;
 
-    /* Clipped to what the panel shows, columns crop_x .. crop_x + panel_w
+    /* Clipped to what the panel shows, columns crop_x .. crop_x + shown_w
      * of the frame: the columns either side are never scanned out, so they
-     * are neither read nor written (16% of a 640-wide frame on surnia). */
-    int64_t vx0 = g->crop_x, vx1 = (int64_t)g->crop_x + g->panel_w;
+     * are neither read nor written (16% of a 640-wide frame when cropped). */
+    int64_t vx0 = g->crop_x, vx1 = (int64_t)g->crop_x + g->shown_w;
     if (vx1 > (int64_t)g->disp_w)
         vx1 = g->disp_w;
     int64_t x0 = dst->x, y0 = dst->y;

@@ -20,9 +20,9 @@
  *  - Layers 1 and 2 (video overlays): stage them on the MDP's RGB1/VIG0
  *    pipes on mixer 0 (CTL0 LAYER0 stage bits, mdp_pick.c stage_shift)
  *    instead of logging them once and leaving them out.
- *  - Scaled layers: program the pipe's scaler (SSPP_SCALE_CONFIG, phase
- *    steps) or scale on the CPU; today a swap whose source and
- *    destination sizes differ is refused.
+ *  - Scaled layers: a swap whose source and destination sizes differ is
+ *    refused. (The whole frame is scaled: in tall mode VIG0 shrinks iOS's
+ *    640 x 1136 frame onto the panel, mdp_vig_switch.)
  *  - Vsync from the MDP interrupt (MDSS IRQ 72 on msm8916) instead of a
  *    timer: needs this kernel's interrupt controller to deliver GIC SPIs
  *    to an IOInterruptEventSource.
@@ -112,7 +112,17 @@ static void fill32(uint8_t *dst, uint32_t word, uint32_t bytes)
 static void flip_to(struct fbdev *d, int buf, uint32_t unpack)
 {
     __asm__ volatile("dsb sy" ::: "memory");
-    mdp_retarget(&d->so, fb_scanout_addr(&d->g, d->flip_phys[buf]), d->g.stride, unpack);
+    uint32_t addr = fb_scanout_addr(&d->g, d->flip_phys[buf]);
+    if (d->vig_pending) {
+        /* The first iOS frame: the scaled pipe replaces LK's, which kept
+         * the kernel console on screen until now. */
+        d->vig_pending = 0;
+        uint32_t sx = fb_phase_step(d->g.disp_w, d->g.panel_w), sy = fb_phase_step(d->g.disp_h, d->g.panel_h);
+        mdp_vig_switch(&d->so, &d->vig, addr, d->g.stride, unpack, d->g.disp_w, d->g.disp_h, sx, sy);
+        IOLog("msmfb: VIG0 scaling on (%x %x)\n", sx, sy);
+    } else {
+        mdp_retarget(&d->so, addr, d->g.stride, unpack);
+    }
     d->flip_frame = d->hw_frames ? intf_frame_count() : 0;
     d->flip_time = mach_absolute_time();
     d->front = buf;
@@ -533,7 +543,8 @@ static int read_vram(uint32_t *base, uint32_t *size)
     return r;
 }
 
-static int hw_init(struct clcd *c)
+/* Cold, built for size (the slot is 0xe000 bytes). */
+__attribute__((optimize("Os"))) static int hw_init(struct clcd *c)
 {
     struct fbdev *d = &c->d;
     int on = 1;
@@ -550,9 +561,26 @@ static int hw_init(struct clcd *c)
     }
     d->console_addr = d->so.addr;
     d->console_stride = d->so.stride;
-    if (fb_geom_init(&d->g, d->so.width, d->so.height)) {
+    /* Tall: iOS draws an iPhone 5 frame (640 x 1136) and VIG0 scales it to
+     * the panel. msmfb_tall=0: the 640 x 960 frame, cropped (as before). */
+    int tall = 1;
+    PE_parse_boot_argn("msmfb_tall", &tall, sizeof(tall));
+    if (fb_geom_init(&d->g, d->so.width, d->so.height, tall)) {
         IOLog("msmfb: panel %ux%u does not fit a flip buffer\n", d->so.width, d->so.height);
         return -1;
+    }
+    if (d->g.scaled) {
+        int rc = mdp_vig_check(&d->so, &d->vig);
+        if (rc) {
+            IOLog("msmfb: no VIG0 scaling (%d, layer %x, smp %x %x %x / %x %x %x): crop\n", rc, d->vig.layer0,
+                  d->vig.alloc_w[0], d->vig.alloc_w[1], d->vig.alloc_w[2], d->vig.alloc_r[0], d->vig.alloc_r[1],
+                  d->vig.alloc_r[2]);
+            fb_geom_init(&d->g, d->so.width, d->so.height, 0);
+        } else {
+            d->vig_pending = 1;
+            IOLog("msmfb: tall: stage %u, smp %u (lk %u) %x %x %x\n", d->vig.stage, d->vig.blocks,
+                  d->vig.from_blocks, d->vig.alloc_w[0], d->vig.alloc_w[1], d->vig.alloc_w[2]);
+        }
     }
 
     uint32_t vram, vram_size;
@@ -643,7 +671,7 @@ static IOReturn clcd_setProperties(struct clcd *c, void *props)
     return rc ? kIOReturnError : kIOReturnSuccess;
 }
 
-static int clcd_start(struct clcd *c, void *provider)
+__attribute__((optimize("Os"))) static int clcd_start(struct clcd *c, void *provider)
 {
     struct fbdev *d = &c->d;
     if (!IOService_start(c, provider))
@@ -658,14 +686,15 @@ static int clcd_start(struct clcd *c, void *provider)
         IOLog("msmfb: cannot create the vsync timer\n");
         goto fail;
     }
-    IORegistryEntry_setPropertyNum(c, "panel-width", d->g.panel_w, 32);
     IORegistryEntry_setPropertyNum(c, "panel-height", d->g.panel_h, 32);
     IORegistryEntry_setPropertyNum(c, "display-width", d->g.disp_w, 32);
     IORegistryEntry_setPropertyNum(c, "display-height", d->g.disp_h, 32);
-    /* The panel shows columns crop-x .. crop-x + panel-width of iOS's frame:
-     * the HID daemon maps touches into that window. */
+    /* The panel shows columns crop-x .. crop-x + panel-width of iOS's frame
+     * (all of it when scaled): the HID daemon maps touches into that window,
+     * so here panel-width counts frame columns, not panel pixels. */
     IORegistryEntry_setPropertyNum(c, "crop-x", d->g.crop_x, 32);
-    IORegistryEntry_setPropertyNum(c, "panel-width", d->so.width, 32);
+    IORegistryEntry_setPropertyNum(c, "panel-width", d->g.shown_w, 32);
+    IORegistryEntry_setPropertyBool(c, "scaled", d->g.scaled);
     IORegistryEntry_setPropertyNum(c, "mdp-pipe", (uint32_t)d->so.pipe, 32);
     IORegistryEntry_setPropertyBool(c, "hardware-vsync-count", d->hw_frames);
     publish_backlight(c);

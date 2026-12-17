@@ -498,6 +498,63 @@ static void mk_snapshot(struct mdp_snapshot *s)
     d->src_unpack = 0x03020001;
 }
 
+/* Moving the scanout from LK's RGB0 to VIG0 for scaling (mdp_vig_plan). */
+static void test_mdp_vig_plan(void)
+{
+    struct mdp_scanout so = { 0 };
+    so.pipe = MDP_RGB0;
+    so.timing_engine_on = 1;
+    struct mdp_vig_plan p;
+    /* LK: RGB0 at mixer stage 2 (STAGE0), blocks 0-2 for RGB0 (client 7). */
+    uint32_t layer0 = 2u << 9;
+    uint32_t w[MDP_SMP_REGS] = { 0x070707, 0, 0 }, r[MDP_SMP_REGS] = { 0x070707, 0, 0 };
+    CHECK_EQ(mdp_vig_plan(&so, layer0, w, r, &p), 0);
+    CHECK_EQ(p.stage, 2);
+    CHECK_EQ(p.from_blocks, 3);
+    CHECK_EQ(p.blocks, 3);                      /* as many as LK gave RGB0 */
+    CHECK_EQ(p.layer0, 2u);                     /* VIG0 at stage 2, RGB0 off */
+    CHECK_EQ(p.alloc_w[0], 0x070707);           /* RGB0 keeps its blocks */
+    CHECK_EQ(p.alloc_w[1], 0x010101);           /* blocks 3-5 to VIG0 (client 1) */
+    CHECK_EQ(p.alloc_r[1], 0x010101);
+    CHECK_EQ(p.alloc_w[2], 0);
+    CHECK_EQ(w[1], 0);                          /* inputs untouched */
+
+    /* One RGB0 block: VIG0 still gets two. Other bits of LAYER0 kept. */
+    w[0] = r[0] = 0x000007;
+    CHECK_EQ(mdp_vig_plan(&so, layer0 | (1u << 24), w, r, &p), 0);
+    CHECK_EQ(p.blocks, 2);
+    CHECK_EQ(p.alloc_w[0], 0x010107);
+    CHECK_EQ(p.layer0, (1u << 24) | 2u);
+
+    /* Only block 7 free (block 8 of register 2 does not exist). */
+    w[0] = r[0] = 0x070707;
+    w[1] = r[1] = 0x040404;
+    w[2] = r[2] = 0x000008;
+    CHECK_EQ(mdp_vig_plan(&so, layer0, w, r, &p), 0);
+    CHECK_EQ(p.blocks, 1);
+    CHECK_EQ(p.alloc_w[2], 0x000108);
+    /* A block free for writes but not reads is not free. */
+    r[2] = 0x000408;
+    CHECK_EQ(mdp_vig_plan(&so, layer0, w, r, &p), MDP_VIG_NO_FREE);
+
+    /* Refusals. */
+    w[0] = r[0] = 0x070707;
+    w[1] = r[1] = w[2] = r[2] = 0;
+    CHECK_EQ(mdp_vig_plan(&so, layer0 | 1u, w, r, &p), MDP_VIG_BUSY);      /* VIG0 staged */
+    w[1] = 0x01;
+    CHECK_EQ(mdp_vig_plan(&so, layer0, w, r, &p), MDP_VIG_BUSY);           /* VIG0 holds a block */
+    w[1] = 0;
+    CHECK_EQ(mdp_vig_plan(&so, 0, w, r, &p), MDP_VIG_NOT_RGB);             /* RGB0 not staged */
+    so.cmd_mode = 1;
+    CHECK_EQ(mdp_vig_plan(&so, layer0, w, r, &p), MDP_VIG_NOT_RGB);        /* command mode */
+    so.cmd_mode = 0;
+    so.pipe = MDP_DMA0;
+    CHECK_EQ(mdp_vig_plan(&so, 1u << 18, w, r, &p), MDP_VIG_NOT_RGB);
+    so.pipe = MDP_RGB0;
+    w[0] = r[0] = 0x080808;                                                 /* no RGB0 (7) block */
+    CHECK_EQ(mdp_vig_plan(&so, layer0, w, r, &p), MDP_VIG_NO_SMP);
+}
+
 static void test_mdp_pick(void)
 {
     size_t len;
@@ -1889,6 +1946,7 @@ int main(int argc, char **argv)
     test_plog();
     test_payload();
     test_mdp_pick();
+    test_mdp_vig_plan();
     test_macho();
     test_adt();
     test_xnu_plan();

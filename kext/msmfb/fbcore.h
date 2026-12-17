@@ -52,24 +52,43 @@ int fb_base_layer(const struct fb_swap *s);
 uint32_t fb_extra_layers(const struct fb_swap *s, int base);
 
 /*
- * Display geometry. The panel is what LK lit (540 x 960 on surnia). iOS 6
- * lays out for a 2:3 screen, so the display reported to QuartzCore is as
- * tall as the panel and 2/3 as wide (640 x 960), and the panel shows its
- * centre: the MDP pipe fetches a panel-sized window starting crop_x pixels
- * into each frame (the centre rounded down to 16 pixels, keeping the fetch
- * address 64-byte aligned: 48 of the 100 extra columns go left on surnia).
- * A panel that is already that wide or wider, or one whose 2:3 width would
- * not fit a flip buffer (640 x 1136), is reported as it is.
+ * Display geometry. The panel is what LK lit (540 x 960 on surnia).
+ *
+ * Tall (the default when the panel is 9:16, as surnia's is): QuartzCore
+ * gets an iPhone 5's 640 x 1136 display, and the MDP's VIG0 pipe scales
+ * the whole frame down to the panel (0.844 both ways; 9:16 and 640:1136
+ * differ by 0.15%). Nothing is cropped (crop_x 0, shown_w = disp_w).
+ *
+ * Crop (tall == 0, or a panel that is not 9:16): iOS 6 lays out for a 2:3
+ * screen, so the display reported to QuartzCore is as tall as the panel
+ * and 2/3 as wide (640 x 960), and the panel shows its centre: the MDP
+ * pipe fetches a panel-sized window starting crop_x pixels into each frame
+ * (the centre rounded down to 16 pixels, keeping the fetch address 64-byte
+ * aligned: 48 of the 100 extra columns go left on surnia). A panel that is
+ * already that wide or wider, or one whose 2:3 width would not fit a flip
+ * buffer (640 x 1136), is reported as it is.
  */
+#define FB_TALL_W 640u
+#define FB_TALL_H 1136u
+
 struct fb_geom {
     uint32_t panel_w, panel_h;
     uint32_t disp_w, disp_h;
     uint32_t crop_x;
+    uint32_t shown_w;         /* frame columns the panel shows, from crop_x */
     uint32_t stride;          /* bytes per row of a flip buffer */
+    int scaled;               /* the frame is scaled to the panel (tall) */
 };
 
 /* 0, or -1 when the panel is larger than a flip buffer can hold. */
-int fb_geom_init(struct fb_geom *g, uint32_t panel_w, uint32_t panel_h);
+int fb_geom_init(struct fb_geom *g, uint32_t panel_w, uint32_t panel_h, int tall);
+
+/*
+ * MDP5 scaler phase step for `src` pixels onto `dst`: src/dst in the
+ * 26-bit fixed point of SCALE_PHASE_STEP_X/Y, 1.0 = 1 << 21.
+ */
+#define FB_PHASE_SHIFT 21
+uint32_t fb_phase_step(uint32_t src, uint32_t dst);
 
 /* What the driver knows about an IOSurface (fields of the kernel object). */
 struct fb_surface {

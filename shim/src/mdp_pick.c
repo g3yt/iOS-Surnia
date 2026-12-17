@@ -88,3 +88,69 @@ int mdp_pick_scanout(const struct mdp_snapshot *s, const struct memmap *m, struc
     *out = chosen;
     return 0;
 }
+
+/* SMP client id of each pipe's first plane (mdp5_cfg.c msm8x16_config). */
+static const uint8_t smp_client[MDP_NPIPES] = { 1, 7, 8, 4 };
+
+static uint32_t smp_byte(const uint32_t *regs, uint32_t blk)
+{
+    return (regs[blk / 3u] >> (8u * (blk % 3u))) & 0xFFu;
+}
+
+static void smp_set(uint32_t *regs, uint32_t blk, uint32_t client)
+{
+    uint32_t sh = 8u * (blk % 3u);
+    regs[blk / 3u] = (regs[blk / 3u] & ~(0xFFu << sh)) | client << sh;
+}
+
+int mdp_vig_plan(const struct mdp_scanout *so, uint32_t ctl0_layer0, const uint32_t alloc_w[MDP_SMP_REGS],
+                 const uint32_t alloc_r[MDP_SMP_REGS], struct mdp_vig_plan *p)
+{
+    if (so->pipe != MDP_RGB0 && so->pipe != MDP_RGB1)
+        return MDP_VIG_NOT_RGB;
+    uint32_t stage = (ctl0_layer0 >> stage_shift[so->pipe]) & 7u;
+    if (!stage || so->cmd_mode || !so->timing_engine_on)
+        return MDP_VIG_NOT_RGB;
+    if ((ctl0_layer0 >> stage_shift[MDP_VIG0]) & 7u)
+        return MDP_VIG_BUSY;
+
+    uint32_t from = smp_client[so->pipe], vig = smp_client[MDP_VIG0];
+    uint32_t held = 0, free_mask = 0, nfree = 0;
+    for (uint32_t b = 0; b < MDP_SMP_BLOCKS; b++) {
+        uint32_t w = smp_byte(alloc_w, b), r = smp_byte(alloc_r, b);
+        if (w == vig || r == vig)
+            return MDP_VIG_BUSY;
+        if (w == from)
+            held++;
+        if (!w && !r) {
+            free_mask |= 1u << b;
+            nfree++;
+        }
+    }
+    if (!held)
+        return MDP_VIG_NO_SMP;
+    if (!nfree)
+        return MDP_VIG_NO_FREE;
+
+    /* As many blocks as LK gave its pipe (sized for the panel's width), at
+     * least 2: one 8 KiB block holds 2 lines of a 640-wide XRGB frame, and
+     * the scaler reads ahead when it shrinks. */
+    uint32_t want = held > 2u ? held : 2u;
+    for (int i = 0; i < MDP_SMP_REGS; i++) {
+        p->alloc_w[i] = alloc_w[i];
+        p->alloc_r[i] = alloc_r[i];
+    }
+    p->blocks = 0;
+    for (uint32_t b = 0; b < MDP_SMP_BLOCKS && p->blocks < want; b++) {
+        if (free_mask & (1u << b)) {
+            smp_set(p->alloc_w, b, vig);
+            smp_set(p->alloc_r, b, vig);
+            p->blocks++;
+        }
+    }
+    p->from_blocks = held;
+    p->stage = stage;
+    p->layer0 = (ctl0_layer0 & ~(7u << stage_shift[so->pipe]) & ~(7u << stage_shift[MDP_VIG0])) |
+                stage << stage_shift[MDP_VIG0];
+    return 0;
+}

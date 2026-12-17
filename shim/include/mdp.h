@@ -53,4 +53,37 @@ void mdp_retarget(struct mdp_scanout *so, uint32_t addr, uint32_t stride, uint32
 #define MDP_UNPACK_XRGB8888 0x03020001u   /* ELEM0=B ELEM1=G ELEM2=R ELEM3=A */
 const char *mdp_pipe_name(int pipe);
 
+/*
+ * Moving the scanout from LK's RGB pipe to VIG0, the only pipe on msm8x16
+ * with a scaler, so a frame larger than the panel is scaled onto it.
+ * VIG0 gets SMP blocks of its own from the free ones (LK's pipe keeps its
+ * blocks, so it fetches undisturbed until the flush lands), takes over the
+ * RGB pipe's mixer stage, and the RGB pipe is unstaged, in one CTL flush.
+ */
+#define MDP_SMP_REGS 3
+struct mdp_vig_plan {
+    uint32_t alloc_w[MDP_SMP_REGS], alloc_r[MDP_SMP_REGS];  /* as they will be written */
+    uint32_t blocks;        /* SMP blocks given to VIG0 */
+    uint32_t from_blocks;   /* SMP blocks LK's pipe holds */
+    uint32_t layer0;        /* CTL0 LAYER0 as it will be written */
+    uint32_t stage;         /* the mixer stage VIG0 takes over */
+};
+#define MDP_VIG_NOT_RGB  (-1)   /* scanout is not a staged RGB pipe in video mode */
+#define MDP_VIG_BUSY     (-2)   /* VIG0 is staged or holds SMP blocks already */
+#define MDP_VIG_NO_SMP   (-3)   /* LK's pipe holds no SMP blocks: client ids unconfirmed */
+#define MDP_VIG_NO_FREE  (-4)   /* no free SMP block */
+/* Portable: plans the move from the registers' current values. 0 or MDP_VIG_*. */
+int mdp_vig_plan(const struct mdp_scanout *so, uint32_t ctl0_layer0, const uint32_t alloc_w[MDP_SMP_REGS],
+                 const uint32_t alloc_r[MDP_SMP_REGS], struct mdp_vig_plan *p);
+/* Device only, reads registers only: mdp_vig_plan on the live values. */
+int mdp_vig_check(const struct mdp_scanout *so, struct mdp_vig_plan *p);
+/*
+ * Device only: programs VIG0 to fetch src_w x src_h from addr and scale it
+ * to the RGB pipe's output rectangle, applies the plan and flushes; the
+ * change lands at the next frame. so->pipe becomes MDP_VIG0, so later
+ * mdp_retarget calls move VIG0. step_x/y: fb_phase_step-style 1.0 = 1 << 21.
+ */
+void mdp_vig_switch(struct mdp_scanout *so, const struct mdp_vig_plan *p, uint32_t addr, uint32_t stride,
+                    uint32_t unpack, uint32_t src_w, uint32_t src_h, uint32_t step_x, uint32_t step_y);
+
 #endif

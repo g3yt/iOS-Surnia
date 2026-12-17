@@ -1169,3 +1169,67 @@ sleep/display commands through the MDSS DSI host.
   is holding Power ~9 s). Needs hardware iteration; implement behind the
   same power-change hook as bl.c and keep the backlight-only behaviour as the
   fallback until it is confirmed.
+
+### A 16:9 display: iOS draws an iPhone 5 frame (2026-12-17; not yet run)
+
+Until now iOS drew a 640x960 (2:3, iPhone 4S) frame, and the 540x960 panel
+showed only its middle 540 columns: 48 columns were cut off on the left and
+52 on the right. surnia's panel is 9:16, and so is the iPhone 5's 640x1136
+(they differ by 0.15%). So msmfb now tells iOS its display is 640x1136
+(IOMobileFramebuffer selector 8, GetDisplaySize). This is the same canvas
+the iOS 6 "iPhone 5 resolution on a 4S" tweak set through IOMobileFramebuffer.
+The MDP then scales the whole frame onto the panel, 0.844 in both
+directions.
+
+- **Only VIG0 can scale.** In mainline's mdp5_cfg.c msm8x16_config the RGB
+  pipes have no MDP_PIPE_CAP_SCALE, so LK's RGB0 cannot do it. At iOS's
+  first frame (flip_to), mdp_vig_switch makes the change in one CTL flush:
+  - VIG0 gets LK's pipe's output rectangle, format and fetch config;
+  - source 640x1136, PCMN filter (mainline's choice for downscaling) on
+    every component, phase steps 640/540 and 1136/960 (1.0 = 1 << 21), CSC
+    off;
+  - VIG0 gets SMP blocks of its own from the free ones (client 1), as many
+    as LK gave RGB0 (client 7), and at least 2. RGB0 keeps its blocks, so
+    it fetches undisturbed until the flush lands;
+  - CTL0 LAYER0: VIG0 takes RGB0's mixer stage, and RGB0 is unstaged.
+  Register offsets are from mainline v5.15 mdp5.xml.h (SCALE_CONFIG 0x204,
+  PHASE_STEP 0x210/0x214, CR steps 0x218/0x21c, INIT_PHASE 0x220/0x224,
+  VIG OP_MODE 0x200, SMP_ALLOC_W/R 0x80/0x130, FLUSH_LM0 bit 6).
+- **Guarded.** At start, mdp_vig_check reads LAYER0 and the SMP registers
+  without writing anything. The planner (mdp_pick.c mdp_vig_plan, host
+  tested) refuses in four cases: the scanout is not a staged RGB pipe in
+  video mode; VIG0 is staged or holds blocks; LK's pipe holds no block
+  tagged with its client id (the ids would then be unconfirmed); or no
+  block is free. A refusal logs "msmfb: no VIG0 scaling (...): crop" with
+  the raw registers and keeps the 640x960 crop, so iOS is never told 1136.
+- **Touch** needs no daemon change. AppleCLCD publishes crop-x 0 and
+  panel-width = frame columns shown (640), so surnia_hidd's existing
+  mapping becomes x / max_x. It also publishes "scaled".
+- **Cost.** The swap copy is the full 640x1136 frame instead of 540x960
+  columns (40% more pixels), and QuartzCore draws 18% more. On one core
+  that will show up in the "last 300 swaps" log line.
+- **Kext space.** The new code fits the 0xe000 slot with 88 bytes to spare.
+  hw_init and clcd_start are now built -Os.
+
+**Images:**
+- out/surnia-sd.img: tall, the default.
+- out/surnia-sd-crop.img: payload/config-sd-crop, boot-arg msmfb_tall=0,
+  the old 640x960 crop, as a fallback.
+
+The card needs no update. Kernel crc b46c7a72.
+
+**What to look for:**
+- The boot console stays on LK's pipe until iOS's first frame, then the
+  whole iOS screen fills the panel with nothing cut off at the sides.
+- The Home Screen should have five rows of icons, as on an iPhone 5.
+- Apps without a 568h launch image are letterboxed by UIKit (black bands
+  top and bottom). That is expected iOS behaviour.
+- Taps should land under the finger across the full width.
+- Saved kernel log: "msmfb: tall: stage N, smp N (lk N) ..." at start, then
+  "msmfb: VIG0 scaling on (25ed09 25dddd)".
+- If the screen goes black at the first iOS frame, hold Power for 9 s and
+  boot surnia-sd-crop.img. The saved kernel log has the VIG0 line to work
+  from.
+- MobileGestalt matches the screen against its known classes. If iOS still
+  lays out as 4 rows or letterboxes SpringBoard, look for its "screen
+  parameters are unexpected" line in the logs.

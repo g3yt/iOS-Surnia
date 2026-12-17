@@ -153,6 +153,39 @@
 #define SSPP_SRC_FORMAT         0x030u
 #define SSPP_SRC_UNPACK         0x034u
 #define SSPP_SRC_OP_MODE        0x038u
+#define SSPP_FETCH_CONFIG       0x048u
+#define SSPP_REQPRIO_FIFO_WM_0  0x050u
+#define SSPP_REQPRIO_FIFO_WM_1  0x054u
+#define SSPP_REQPRIO_FIFO_WM_2  0x058u
+#define SSPP_SRC_ADDR_SW_STATUS 0x070u
+#define SSPP_DECIMATION         0x0B4u
+/* VIG pipes only (msm8x16: only VIG0 has MDP_PIPE_CAP_SCALE and _CSC). */
+#define SSPP_VIG_OP_MODE        0x200u
+#define SSPP_VIG_OP_MODE_CSC_1_EN (1u << 17)
+#define SSPP_SCALE_CONFIG       0x204u
+#define SSPP_SCALE_PHASE_STEP_X 0x210u
+#define SSPP_SCALE_PHASE_STEP_Y 0x214u
+#define SSPP_SCALE_CR_PHASE_STEP_X 0x218u
+#define SSPP_SCALE_CR_PHASE_STEP_Y 0x21Cu
+#define SSPP_SCALE_INIT_PHASE_X 0x220u
+#define SSPP_SCALE_INIT_PHASE_Y 0x224u
+/* SCALE_CONFIG: X/Y enable; per-component filters (0 nearest, 1 bilinear,
+ * 2 PCMN, 3 CA) at bits 8/10 (component 0), 12/14 (1 and 2), 16/18 (3). */
+#define SSPP_SCALE_X_EN         (1u << 0)
+#define SSPP_SCALE_Y_EN         (1u << 1)
+#define SSPP_SCALE_FILTERS(f)   ((f) << 8 | (f) << 10 | (f) << 12 | (f) << 14 | (f) << 16 | (f) << 18)
+#define SSPP_FILTER_PCMN        2u
+
+/* CTL_FLUSH: layer mixer 0. CTL LAYER stage fields: VIG0 bits 0-2, RGB0 9-11. */
+#define MDP_FLUSH_LM0           (1u << 6)
+
+/* Shared memory pool (SMP): 8 blocks of 8 KiB on msm8x16. Block i belongs
+ * to the client in byte i % 3 of ALLOC_W/R register i / 3. Clients:
+ * VIG0 1, DMA0 4, RGB0 7, RGB1 8 (mdp5_cfg.c msm8x16_config). 0 = free. */
+#define MDP_SMP_ALLOC_W(i)      (MDP_BASE + 0x080u + 4u * (i))
+#define MDP_SMP_ALLOC_R(i)      (MDP_BASE + 0x130u + 4u * (i))
+#define MDP_SMP_BLOCKS          8u
+#define MDP_SMP_BLOCK_SIZE      8192u
 
 /* SPMI PMIC arbiter v2 (mainline: spmi@200f000, qcom,ee = 0). */
 #define SPMI_CORE               0x0200F000u
