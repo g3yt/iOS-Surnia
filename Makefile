@@ -133,7 +133,7 @@ KEXT_DIR  := kext/msmfb
 KEXT_C    := fb.c uc.c kmod.c fbcore.c iomap.c sdcore.c sdhc.c sdblk.c aes.c aesdev.c tscore.c ts.c tsuc.c rpmcore.c rpm.c \
              qup.c bl.c
 KEXT_SHIM := mdp.c mdp_pick.c memmap.c spmi.c lib.c libc_mem.c
-KEXT_ARCH := -march=armv7-a -mthumb -mfloat-abi=soft -mno-unaligned-access
+KEXT_ARCH := -march=armv7ve -mthumb -mfloat-abi=soft -mno-unaligned-access
 KEXT_CFLAGS := $(KEXT_ARCH) -std=c11 -O2 -g -ffreestanding -fno-builtin -nostdlib -fno-common -fno-pic \
                -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
                -fno-tree-loop-distribute-patterns -mlong-calls -ffixed-r9 -fno-short-enums \
@@ -141,8 +141,10 @@ KEXT_CFLAGS := $(KEXT_ARCH) -std=c11 -O2 -g -ffreestanding -fno-builtin -nostdli
 KEXT_OBJS := $(addprefix $(OUT)/kext/,$(KEXT_C:.c=.o)) $(addprefix $(OUT)/kext/shim_,$(KEXT_SHIM:.c=.o))
 # Code off the hot paths is built for size (the prelinked slot is 0xe000 bytes,
 # and __DATA starts on a page): setup, control and logging. The frame copy
-# (fb, fbcore), AES and the SD data path keep -O2. -Os comes after -O2 and wins.
-KEXT_SMALL := uc.c kmod.c iomap.c tscore.c ts.c tsuc.c rpmcore.c rpm.c qup.c bl.c
+# (fb.c's put_layer), AES and the SD transfers (sdhc, aesdev) keep -O2. -Os comes
+# after -O2 and wins. armv7ve: the A53 divides in hardware, so no libgcc
+# __udivsi3/__divsi3 (1.4 KB).
+KEXT_SMALL := uc.c kmod.c iomap.c tscore.c ts.c tsuc.c rpmcore.c rpm.c qup.c bl.c fbcore.c sdcore.c sdblk.c
 $(addprefix $(OUT)/kext/,$(KEXT_SMALL:.c=.o)) $(addprefix $(OUT)/kext/shim_,$(KEXT_SHIM:.c=.o)): KEXT_OPT := -Os
 KEXT_LIBGCC := $(shell $(CC) $(KEXT_ARCH) -print-libgcc-file-name)
 KEXT_HDRS := $(wildcard $(KEXT_DIR)/*.h) $(INC)/fbmem.h $(INC)/mdp.h $(INC)/soc.h $(INC)/lib.h
