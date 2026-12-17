@@ -1,5 +1,5 @@
 #!/bin/sh
-# sd_update.sh [VOLUME]: put this port's own userland programs onto a microSD
+# sd_update.sh [--virtualaudio] [VOLUME]: put this port's own userland programs onto a microSD
 # root card that macOS has mounted, without rewriting the card:
 #
 #   /usr/libexec/surniamon                     out/surniamon (make mon; it saves the kernel log
@@ -12,11 +12,14 @@
 #
 # and moves /Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin aside to
 # HAL.surnia-off (as tools/build_rootfs.sh does; see there for why), or,
-# with VIRTUALAUDIO=on in the environment, back into HAL (docs/AUDIO-PLAN.md:
-# with the MSMAudio device present, iOS's system sounds need it),
+# with --virtualaudio (or VIRTUALAUDIO=on after sudo: sudo drops the
+# caller's environment, which is how run A2 lost it), back into HAL
+# (docs/AUDIO-PLAN.md),
 # and points syslogd at a file too, /private/var/log/syslog (emptied each
 # time, after its copy to out/card-logs/syslog.txt): CoreAudio's and
-# VirtualAudio's error messages are otherwise seen nowhere,
+# VirtualAudio's error messages are otherwise seen nowhere. iOS's syslogd
+# writes syslog.conf's outputs only when started with "-bsd_out 1", so its
+# launchd plist gets those arguments (run A2's file stayed empty without),
 # and turns on backboardd's touch log, written to
 # /private/var/surnia-backboardd.txt (tools/bblog.py)
 # and sets ForceNoBuddy so SpringBoard skips the first-run Setup app
@@ -42,6 +45,10 @@ HID="$HERE/out/surnia_hidd" HIDPLIST="$HERE/hid/org.surnia.hidd.plist"
 for f in "$MON" "$KB" "$KBPLIST" "$HID" "$HIDPLIST"; do
     [ -f "$f" ] || { echo "missing $f (make mon keybag hidd)" >&2; exit 1; }
 done
+if [ "${1:-}" = --virtualaudio ]; then
+    VIRTUALAUDIO=on
+    shift
+fi
 VOL=${1:-}
 if [ -z "$VOL" ]; then
     for v in /Volumes/BrightonMaps*; do [ -d "$v" ] && VOL=$v; done
@@ -50,7 +57,7 @@ fi
 [ -f "$VOL/usr/libexec/surniamon" ] || { echo "$VOL: no /usr/libexec/surniamon: not a surnia root card?" >&2; exit 1; }
 if [ "$(id -u)" != 0 ]; then
     echo "root-owned files needed on the card: asking for sudo"
-    exec sudo VIRTUALAUDIO="${VIRTUALAUDIO:-off}" "$0" "$VOL"
+    exec sudo VIRTUALAUDIO="${VIRTUALAUDIO:-off}" "$0" "$VOL"   # (the env var survives this way)
 fi
 diskutil enableOwnership "$VOL" >/dev/null
 mdutil -i off "$VOL" >/dev/null 2>&1 || true
@@ -104,6 +111,22 @@ done
 SYSLOG="$VOL/private/var/log/syslog"
 [ -f "$SYSLOG" ] && tr -d '\000' < "$SYSLOG" > "$LOGS/syslog.txt"
 printf '*.*\t/dev/console\n*.*\t/private/var/log/syslog\n' > "$VOL/private/etc/syslog.conf"
+/usr/bin/python3 -I - "$VOL/System/Library/LaunchDaemons/com.apple.syslogd.plist" <<'PY'
+import plistlib, sys
+p = sys.argv[1]
+with open(p, "rb") as f:
+    head = f.read(8)
+    f.seek(0)
+    d = plistlib.load(f)
+want = ["/usr/sbin/syslogd", "-bsd_out", "1"]
+if d.get("ProgramArguments") != want:
+    d["ProgramArguments"] = want
+    fmt = plistlib.FMT_BINARY if head.startswith(b"bplist") else plistlib.FMT_XML
+    with open(p, "wb") as f:
+        plistlib.dump(d, f, fmt=fmt)
+PY
+chown 0:0 "$VOL/System/Library/LaunchDaemons/com.apple.syslogd.plist"
+chmod 644 "$VOL/System/Library/LaunchDaemons/com.apple.syslogd.plist"
 chown 0:0 "$VOL/private/etc/syslog.conf"
 chmod 644 "$VOL/private/etc/syslog.conf"
 : > "$SYSLOG"

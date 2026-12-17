@@ -213,3 +213,18 @@ Settings > Sounds should not hang anything (silence is expected).
   (calls, IO starts, ring wraps), past the log wrap.
 - Mobile crash reports (mediaserverd's) are now copied to
   out/card-logs/mobile and moved aside on the card.
+
+### Run A2, and a correction to A1
+- **Correction:** A1's "the crashes are new" was wrong. Until A1,
+  sd_update.sh never copied the mobile crash folder, so no mediaserverd
+  report was ever in out/card-logs to compare against. The SystemSoundServer
+  crash (AudioToolbox +0xebafe) most likely predates MSMAudio. It is not
+  evidence that the HAL used the device.
+- A2 was A1 again. `VIRTUALAUDIO=on sudo ...` loses the variable (sudo resets
+  the environment), so VirtualAudio stayed aside: its image is not in the
+  crash reports' image list. Same crash (3 times).
+- MSMAudio: **0 calls, 0 IO starts** in 180 s (its late status lines
+  survived). The HAL never set a format, mapped a buffer or started IO.
+- syslog stayed empty: iOS's syslogd writes syslog.conf's outputs only when
+  started with `-bsd_out 1`. sd_update.sh now patches its launchd plist.
+- Next run (A3): `sudo tools/sd_update.sh --virtualaudio`.
