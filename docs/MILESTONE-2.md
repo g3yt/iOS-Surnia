@@ -1291,3 +1291,12 @@ kept LK's RGB0 at the base stage, still pointing at the console buffer.
 The LAYER0 readback showed the pending value, and RGB0 kept scanning
 without underruns. Run 83 (kernel crc f8f2dc95) adds bit 17 to the
 switch's flush.
+
+**Run 83 (2026-12-17): the 16:9 display works.** With CTL_FLUSH_CTL in the
+switch's flush, VIG0 shows iOS's 640x1136 frame scaled onto the panel.
+Nothing is cropped, and touch is correct. out/surnia-sd.img (kernel crc
+f8f2dc95) is the default; surnia-sd-crop.img stays as the fallback.
+Follow-up: the iPhone 4S root filesystem has no -568h assets at all
+(`find / -name '*-568h*'` finds 0). In iOS 6 an app runs full height only
+if it ships a Default-568h@2x launch image, so the built-in apps are
+likely letterboxed to 320x480 points.
