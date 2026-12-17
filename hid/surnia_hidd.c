@@ -36,6 +36,15 @@
  * (target, refcon, client event queue, event), and the client releases the
  * event after it returns (0x31d5dc1e).
  *
+ * The events are sent through a second client that the listener thread
+ * makes once the listener's own client has connected, scheduled on that
+ * thread's run loop. Run 75: a client made while backboardd's event system
+ * was still starting (its open waited 32 s) connected, but none of its
+ * events arrived anywhere, while the listener's client, made a second
+ * later, had its control key delivered in 14 ms. A scheduled client also
+ * hears the system's "available" notification, so it can reconnect if
+ * backboardd restarts.
+ *
  * Built like surnia_keybag: the Mac's clang and ld against text stubs (the
  * .tbd files beside this one), for iOS 6 armv7.
  */
@@ -361,12 +370,17 @@ static void listen_event(void *target, void *refcon, void *queue, IOHIDEventRef 
         SAY("surnia_hidd: listener got an event of type %u, %u ms after it was made\n", (unsigned)type, late);
 }
 
+static IOHIDEventSystemClientRef volatile sender;
+
 static void *listener(void *arg)
 {
     (void)arg;
     go_realtime("listener");
     IOHIDEventSystemClientRef c = open_events();
+    IOHIDEventSystemClientRef d = open_events();
     IOHIDEventSystemClientScheduleWithRunLoop(c, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+    IOHIDEventSystemClientScheduleWithRunLoop(d, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+    sender = d;
     IOHIDEventSystemClientRegisterEventCallback(c, listen_event, 0, 0);
     say("surnia_hidd: listener ready: it sees only the events backboardd's handler does not take\n");
     /* Control: a key on a vendor page (nothing in iOS uses it) sent by the
@@ -382,6 +396,7 @@ static void *listener(void *arg)
         }
     }
     say("surnia_hidd: listener sent its control key (ff00/1 down, up)\n");
+    say("surnia_hidd: events now go out through a client made after the event system was up\n");
     CFRunLoopRun();
     say("surnia_hidd: listener's run loop returned\n");
     return 0;
@@ -440,11 +455,15 @@ int main(void)
     go_realtime("main");
     mach_port_t conn = open_touch();
     read_geometry();
-    IOHIDEventSystemClientRef sys = open_events();
-    say("surnia_hidd: dispatching touches and buttons\n");
     pthread_t lt;
-    if (pthread_create(&lt, 0, listener, 0))
-        say("surnia_hidd: no listener thread\n");
+    if (pthread_create(&lt, 0, listener, 0)) {
+        say("surnia_hidd: no listener thread; stopping\n");
+        return 1; /* launchd restarts it (KeepAlive) */
+    }
+    while (!sender)
+        usleep(10000);
+    IOHIDEventSystemClientRef sys = sender;
+    say("surnia_hidd: dispatching touches and buttons\n");
 
     struct mts_report r, last;
     last.seq = 0;
