@@ -141,9 +141,12 @@ void mdp_vig_switch(struct mdp_scanout *so, const struct mdp_vig_plan *p, uint32
     writel(0, v + SSPP_SCALE_INIT_PHASE_X);
     writel(0, v + SSPP_SCALE_INIT_PHASE_Y);
     writel(0, v + SSPP_DECIMATION);
-    /* PCMN, mainline's filter for downscaling, on every component (RGB
-     * has no subsampled planes: 1 and 2 are B and R). */
-    writel(SSPP_SCALE_X_EN | SSPP_SCALE_Y_EN | SSPP_SCALE_FILTERS(SSPP_FILTER_PCMN), v + SSPP_SCALE_CONFIG);
+    /* Bilinear on every component (RGB has no subsampled planes: 1 and 2
+     * are B and R). Run 80 used PCMN, mainline's downscale filter, and the
+     * panel showed nothing; bilinear needs no coefficient table. Steps of
+     * 0: no scaling (boot-arg msmfb_tall=2, the A/B test). */
+    writel(step_x ? SSPP_SCALE_X_EN | SSPP_SCALE_Y_EN | SSPP_SCALE_FILTERS(SSPP_FILTER_BIL) : 0,
+           v + SSPP_SCALE_CONFIG);
     writel(readl(v + SSPP_VIG_OP_MODE) & ~SSPP_VIG_OP_MODE_CSC_1_EN, v + SSPP_VIG_OP_MODE);
     writel(stride, v + SSPP_SRC_STRIDE_A);
     writel(addr, v + SSPP_SRC0_ADDR);

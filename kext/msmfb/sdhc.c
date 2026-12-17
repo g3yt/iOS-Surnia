@@ -237,7 +237,7 @@ static int sd_ldo_on(struct sdhc *h, uint16_t base, const char *name, uint32_t w
     if (!rc && !(en & 0x80u))
         rc = spmi_write(PM8916_SID_1, base + SPMI_REG_ENABLE, (uint8_t)(en | 0x80u));
     if (rc) {
-        LOG(h, "%s: cannot set %u uV / enable (%s); SD power needs an RPM request (TODO in sdhc.c)",
+        LOG(h, "%s: cannot set %u uV (%s); TODO(sd-power): RPM",
             name, want_uv, spmi_strerror(rc));
         return -1;
     }

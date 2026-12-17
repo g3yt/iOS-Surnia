@@ -30,6 +30,8 @@ struct fbdev {
     int front;                /* flip buffer on screen; -1: still the console */
     struct mdp_vig_plan vig;  /* tall frame: LK's pipe -> VIG0, done at the first flip */
     int vig_pending;
+    int vig_noscale;          /* msmfb_tall=2: VIG0 without its scaler (A/B test) */
+    uint32_t vig_flips;       /* flips since the switch, for vig_report */
 
     int hw_frames;            /* the INTF frame counter runs */
     uint32_t frame_lo;        /* last 32-bit counter value, for widening */

@@ -326,11 +326,8 @@ static int sa_start(struct softaes *a, void *provider)
         return 0;
     uint64_t chip = unique_chip_id();
     aes_standin_uid(chip, a->uid);
-    if (chip)
-        IOLog("MSMSoftAES: software AES-CBC; stand-in UID key from unique-chip-id (not secret)\n");
-    else
-        IOLog("MSMSoftAES: software AES-CBC; no unique-chip-id, so the stand-in UID key is the same "
-              "on every phone\n");
+    /* The stand-in UID key: from unique-chip-id, or (none) the same on every phone. */
+    IOLog("MSMSoftAES: software AES, UID key from %s\n", chip ? "chip id" : "nothing");
     *(const struct seed **)((uint8_t *)a + AESF_SEEDS) = seeds;
     FIELD(a, AESF_NSEEDS_SR) = NSEEDS;
     FIELD(a, AESF_NSEEDS) = NSEEDS;

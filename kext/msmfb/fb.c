@@ -109,6 +109,22 @@ static void fill32(uint8_t *dst, uint32_t word, uint32_t bytes)
         p[i] = word;
 }
 
+/*
+ * After the VIG0 switch (run 80: iOS's frames went out, the panel showed
+ * nothing): what the hardware did. INTR_STATUS's underrun bits are cleared
+ * after each report, so a later one tells whether underruns continue. CTL
+ * FLUSH bits still set mean the flush never latched.
+ */
+__attribute__((noinline, optimize("Os"))) static void vig_report(struct fbdev *d)
+{
+    uint32_t st = msm_readl(MDP_INTR_STATUS), v = MDP_PIPE_VIG0;
+    IOLog("msmfb: vig %u: intr %x/%x ctl %x/%x addr %x src %x out %x scale %x op %x clk %x\n", d->vig_flips, st,
+          msm_readl(MDP_INTR_EN), msm_readl(MDP_CTL0 + MDP_CTL_LAYER0), msm_readl(MDP_CTL0 + MDP_CTL_FLUSH),
+          msm_readl(v + SSPP_SRC0_ADDR), msm_readl(v + SSPP_SRC_SIZE), msm_readl(v + SSPP_OUT_SIZE),
+          msm_readl(v + SSPP_SCALE_CONFIG), msm_readl(v + SSPP_VIG_OP_MODE), msm_readl(GCC_MDP_CFG_RCGR));
+    msm_writel(st & 0x55000000u, MDP_INTR_CLEAR);   /* the INTF0-3 underrun bits */
+}
+
 static void flip_to(struct fbdev *d, int buf, uint32_t unpack)
 {
     __asm__ volatile("dsb sy" ::: "memory");
@@ -117,11 +133,21 @@ static void flip_to(struct fbdev *d, int buf, uint32_t unpack)
         /* The first iOS frame: the scaled pipe replaces LK's, which kept
          * the kernel console on screen until now. */
         d->vig_pending = 0;
-        uint32_t sx = fb_phase_step(d->g.disp_w, d->g.panel_w), sy = fb_phase_step(d->g.disp_h, d->g.panel_h);
-        mdp_vig_switch(&d->so, &d->vig, addr, d->g.stride, unpack, d->g.disp_w, d->g.disp_h, sx, sy);
-        IOLog("msmfb: VIG0 scaling on (%x %x)\n", sx, sy);
+        uint32_t sx = 0, sy = 0, w = d->g.panel_w, h = d->g.panel_h;
+        if (!d->vig_noscale) {
+            sx = fb_phase_step(d->g.disp_w, w);
+            sy = fb_phase_step(d->g.disp_h, h);
+            w = d->g.disp_w;
+            h = d->g.disp_h;
+        }
+        mdp_vig_switch(&d->so, &d->vig, addr, d->g.stride, unpack, w, h, sx, sy);
+        IOLog("msmfb: VIG0 on, %ux%u (%x %x)\n", w, h, sx, sy);
+        d->vig_flips = 1;
+        vig_report(d);
     } else {
         mdp_retarget(&d->so, addr, d->g.stride, unpack);
+        if (d->vig_flips && d->vig_flips < 120 && ++d->vig_flips % 30 == 2)
+            vig_report(d);
     }
     d->flip_frame = d->hw_frames ? intf_frame_count() : 0;
     d->flip_time = mach_absolute_time();
@@ -562,9 +588,12 @@ __attribute__((optimize("Os"))) static int hw_init(struct clcd *c)
     d->console_addr = d->so.addr;
     d->console_stride = d->so.stride;
     /* Tall: iOS draws an iPhone 5 frame (640 x 1136) and VIG0 scales it to
-     * the panel. msmfb_tall=0: the 640 x 960 frame, cropped (as before). */
+     * the panel. msmfb_tall=0: the 640 x 960 frame, cropped (as before).
+     * msmfb_tall=2: VIG0 without scaling, the frame's top-left 540 x 960
+     * (an A/B test of the pipe switch against the scaler). */
     int tall = 1;
     PE_parse_boot_argn("msmfb_tall", &tall, sizeof(tall));
+    d->vig_noscale = tall == 2;
     if (fb_geom_init(&d->g, d->so.width, d->so.height, tall)) {
         IOLog("msmfb: panel %ux%u does not fit a flip buffer\n", d->so.width, d->so.height);
         return -1;
@@ -809,8 +838,8 @@ static void *clcd_alloc(const void *meta)
 static void iomfb_slot(unsigned slot) __attribute__((noreturn));
 static void iomfb_slot(unsigned slot)
 {
-    panic("msmfb: IOMobileFramebuffer vtable slot %u called on AppleCLCD (msmfb), which only "
-          "serves IOMobileFramebuffer.framework's user client", slot);
+    /* AppleCLCD only serves IOMobileFramebuffer.framework's user client. */
+    panic("msmfb: IOMFB vtable slot %u called", slot);
 }
 
 #define G1(n) static void g##n(void) { iomfb_slot(n); }

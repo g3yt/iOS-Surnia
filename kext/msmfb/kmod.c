@@ -61,7 +61,7 @@ void smp_publish(void *service)
     void *empty = OSData_withCapacity(0);
     sym_call = OSSymbol_withCStringNoCopy("callAppleARMFunction");
     if (!empty || !sym_call) {
-        IOLog("msmsmp: no memory for the platform functions: cpu1 stays parked, AppleARMCPU waits\n");
+        IOLog("msmsmp: no memory: cpu1 stays parked\n");
         return;
     }
     IORegistryEntry_setPropertyObj(service, "IOFunctionParent0E000000", empty);   /* SMP_PH_AIC */

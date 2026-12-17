@@ -1233,3 +1233,33 @@ The card needs no update. Kernel crc b46c7a72.
 - MobileGestalt matches the screen against its known classes. If iOS still
   lays out as 4 rows or letterboxes SpringBoard, look for its "screen
   parameters are unexpected" line in the logs.
+
+**Run 80 (2026-12-17): iOS ran, the panel did not show it.** Power still
+toggled the backlight, so iOS was up. The saved kernel log:
+- "msmfb: tall: stage 1, smp 2 (lk 2) 10707 1 0". The plan was accepted:
+  RGB0 at STAGE_BASE holding blocks 0-1 (client 7), and VIG0 given the free
+  blocks 2-3.
+- "VIG0 scaling on (25ed09 25dddd)" at iOS's first frame.
+- Then normal 640x1136 swaps with lit pixels ("101 of 360 sampled pixels
+  lit").
+So iOS drew and the copy ran, but VIG0 put nothing on the panel. The log
+does not say which part failed.
+
+Run 81 images (kernel crc d9afb6f0):
+- **out/surnia-sd.img**: the tall frame, now with the *bilinear* filter.
+  PCMN may need a coefficient table that nothing loads; bilinear needs none.
+- **out/surnia-sd-vig.img** (payload/config-sd-vig, msmfb_tall=2): VIG0
+  takes over *without* scaling and shows the frame's top-left 540x960.
+  If this shows iOS, the switch works and the scaler is the problem. If
+  it is black too, the switch itself is wrong.
+- **out/surnia-sd-crop.img**: the old crop, as before.
+
+Each prints "msmfb: vig N:" readbacks at the switch and at flips 2, 32,
+62 and 92:
+- INTR_STATUS/EN: underrun bits 24/26/28/30. They are cleared after each
+  report, so a set bit later means underruns continue.
+- CTL0 LAYER0 / FLUSH: FLUSH bits still set mean the flush never latched.
+- VIG0 SRC0_ADDR, SRC_SIZE, OUT_SIZE, SCALE_CONFIG, OP_MODE.
+- The MDP clock RCG CFG.
+
+Kext space was freed by shortening five long log strings; 28 bytes are left.

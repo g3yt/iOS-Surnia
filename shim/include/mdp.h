@@ -81,7 +81,8 @@ int mdp_vig_check(const struct mdp_scanout *so, struct mdp_vig_plan *p);
  * Device only: programs VIG0 to fetch src_w x src_h from addr and scale it
  * to the RGB pipe's output rectangle, applies the plan and flushes; the
  * change lands at the next frame. so->pipe becomes MDP_VIG0, so later
- * mdp_retarget calls move VIG0. step_x/y: fb_phase_step-style 1.0 = 1 << 21.
+ * mdp_retarget calls move VIG0. step_x/y: fb_phase_step-style 1.0 = 1 << 21;
+ * both 0: no scaling (VIG0 fetches src_w x src_h as it is).
  */
 void mdp_vig_switch(struct mdp_scanout *so, const struct mdp_vig_plan *p, uint32_t addr, uint32_t stride,
                     uint32_t unpack, uint32_t src_w, uint32_t src_h, uint32_t step_x, uint32_t step_y);

@@ -64,6 +64,8 @@
 #define GCC_MDSS_AHB_CBCR       (GCC_BASE + 0x4D07Cu)
 #define GCC_MDSS_AXI_CBCR       (GCC_BASE + 0x4D080u)
 #define GCC_MDSS_MDP_CBCR       (GCC_BASE + 0x4D088u)
+/* mdp_clk_src RCG CFG (cmd_rcgr 0x4d014 + 4): bits 0-4 2*div-1, 8-10 source (gcc-msm8916.c). */
+#define GCC_MDP_CFG_RCGR        (GCC_BASE + 0x4D018u)
 #define GCC_CBCR_CLK_OFF        (1u << 31)
 /* SDCC (gcc-msm8916.c): BCR, apps RCG (CMD, CFG, M, N, D), apps and AHB branches. */
 #define GCC_SDCC1_BCR           (GCC_BASE + 0x42000u)
@@ -123,6 +125,11 @@
 #define MDP_BASE                0x01A01000u
 #define MDP_HW_VERSION          (MDP_BASE + 0x0u)
 #define MDP_CTL0                (MDP_BASE + 0x01000u)
+/* Interrupts (mdp5.xml.h): INTF1 underrun is bit 26 of STATUS. */
+#define MDP_INTR_EN             (MDP_BASE + 0x010u)
+#define MDP_INTR_STATUS         (MDP_BASE + 0x014u)
+#define MDP_INTR_CLEAR          (MDP_BASE + 0x018u)
+#define MDP_IRQ_INTF1_UNDER_RUN (1u << 26)
 #define MDP_CTL_LAYER0          0x000u
 #define MDP_CTL_OP              0x014u
 #define MDP_CTL_OP_CMD_MODE     (1u << 17)
@@ -174,6 +181,7 @@
 #define SSPP_SCALE_X_EN         (1u << 0)
 #define SSPP_SCALE_Y_EN         (1u << 1)
 #define SSPP_SCALE_FILTERS(f)   ((f) << 8 | (f) << 10 | (f) << 12 | (f) << 14 | (f) << 16 | (f) << 18)
+#define SSPP_FILTER_BIL         1u
 #define SSPP_FILTER_PCMN        2u
 
 /* CTL_FLUSH: layer mixer 0. CTL LAYER stage fields: VIG0 bits 0-2, RGB0 9-11. */
