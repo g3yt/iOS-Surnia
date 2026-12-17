@@ -44,6 +44,40 @@ are in the SoC's LPASS. Mainline Linux drives these without the ADSP:
   13, 20, 89), and adds 227-244. 229, 231 and 235-239 of those are pure
   virtual: the DMA/I2S hooks its subclass supplies.
 
+## The protocol, so far
+
+- **IOAudio2DeviceUserClient** (the HAL's connection) overrides
+  externalMethod (slot 206) and getTargetAndMethodForIndex (213). Both run
+  under the device's command gate (the object at +0x88, runAction at vtable
+  +0x70). Method lookup is the old IOExternalMethod style (no dispatch
+  table), and the gated lookup **forwards to the device: IOAudio2Device slot
+  212** (vtable +0x350, at 0x80734f80). So the method set belongs to the
+  device class, and a subclass can extend it. Next: read slot 212's table.
+- Formats travel as dictionaries (CoreAudio exports
+  IOAudio2_ASBDFromDictionary / DictionaryFromASBD). The keys, from
+  CoreAudio's strings: "sample rate", "format ID", "format flags", "bytes
+  per packet", "frames per packet", "bytes per frame", "channels per
+  frame", "bits per channel", "current format", "available formats", "min
+  sample rate", "max sample rate", "output streams", "input streams",
+  "stream ID", "starting channel".
+- Notifications to the HAL: "com.apple.system.IOAudio2.oink." plus
+  HAL_IOA2PhysicalDevice::_HandleDeviceNotification(IOAudio2Notification).
+
+## The HAL plug-ins (/Library/Audio/Plug-Ins/HAL)
+
+AirTunesHAL, BTAudioHALPlugIn, LEAudioHALPlugin, NullHALPlugin and
+**VirtualAudio.plugin**. VirtualAudio (AudioDriverPlugIns-404.20,
+"Aspen") is iOS's routing and policy layer over the hardware devices. It is
+platform-specific (Device_Codec_Aspen, Device_Speaker_Aspen, classes named
+_N94). It finds hardware devices by Device UID and drives codec-control
+properties (gains, ports: Built-In Speaker / Receiver / Microphone, wired
+headphones). It is the plug-in that hung mediaserverd with **no** hardware
+device, so it was moved aside (sd_update.sh). Consequence: our device
+must look enough like the N94 codec device (its UID, its streams and its
+codec-control properties) for VirtualAudio to adopt it, or audio stays
+off the VirtualAudio path. Next: the Device UID and properties it
+expects (its strings, and AppleEmbeddedAudio's property names).
+
 ## Plan
 
 0. **Kext space.** Audio gets a second prelinked slot. AppleD1881PMU
