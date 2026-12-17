@@ -1,0 +1,81 @@
+# GPU plan: Adreno 306 under iOS 6 (2026-12-17)
+
+Earlier notes called GPU acceleration infeasible because iOS 6's userspace GL
+driver is SGX-specific. That was wrong. The SGX driver is a replaceable
+plug-in, and two references have already replaced the equivalent piece:
+
+- **m0xnu** (32-bit iOS 9.3.5 kernelcache, Exynos 4412): SpringBoard,
+  Safari and 3D apps run on a Mali-400 through Mesa Lima, shipped as a GL
+  driver bundle (`gpu/ios-gl`, `tools/xnushim/gpu.c`, `mkxnu.py --gpu`).
+- **ios-xnu-combo** (iOS 12, OnePlus 2 / MSM8994): CoreAnimation composites
+  on an Adreno 430 through Mesa freedreno/ir3. Its kernel stages are measured
+  on hardware (`docs/GPU-PLAN.md` there: RPM GPU clock vote, GDSC, CP
+  microcode, TZ-owned SMMU, fences, hang recovery).
+
+surnia combines the two. It follows m0xnu's iOS integration (32-bit, a GL
+driver bundle, Apple's accelerator class kept alive) and ios-xnu-combo's
+Qualcomm Adreno bring-up. Mesa freedreno's a3xx backend drives the GPU.
+
+## How iOS 6 finds its GL driver (read from 10B329)
+
+Read with `tools/dsc.py` from the shared cache and from the kernelcache:
+
+- **Userspace:** OpenGLES.framework → GLEngine.bundle → libGFXShared, which
+  reads **`IOGLESBundleName`** from the kernel accelerator service and loads
+  `/System/Library/Extensions/<name>.bundle`. Today that is
+  IMGSGX543GLDriver, which lives in the shared cache and exports **45
+  `gld*` entry points**: gldCreateDevice, gldPopulateContextDispatch,
+  gldPresentFramebufferData, and so on. m0xnu's iOS 9 bundle exports 129, so
+  its code does not drop in. The design carries over, but the iOS 6 ABI must
+  be read from GLEngine and libGFXShared.
+- **IOAccelerator.framework** wraps the kernel user clients
+  (IOAccelDevice, IOAccelShared, IOAccelContext, IOAccelResource).
+  libGPUSupportMercury and the driver bundle link it.
+- **Kernel:** com.apple.iokit.IOAcceleratorFamily (generic IOAccel
+  objects, the IOGLStream command buffer) plus com.apple.driver.IMGSGX543
+  (IMGSGXShared/GLContext/Resource and the SGX channels). The personality
+  carries `IOGLESBundleName = IMGSGX543GLDriver`.
+
+m0xnu's method, transposed:
+- Rename the personality's bundle string to one of the same length.
+- Enable the sgx DT node.
+- Override the SGX service's start/stop/newUserClient vtable slots.
+- Route the user client's externalMethod and clientMemoryForType to its own
+  GPU code.
+
+The GL bundle then installs Mesa's GLES entry points into the context
+dispatch (m0xnu: gles_mesa.c, gl_tramp.S, gl_disp_entries.h). Presenting
+goes to an IOSurface, which msmfb already scans out.
+
+## Stages (each ends with a test on the phone)
+
+| Stage | Work | Pass |
+|---|---|---|
+| **G0** kernel power-up | GPU core-clock vote over RPM (the SMD path exists: rpm.c), oxili GDSC and GCC branches, read RBBM chip id. Learn the GPU SMMU state: on 8994 it was TZ-owned and needed SCM calls first. Load a300 PM4/PFP microcode, fetched at build time and never committed, like fw/. Run the ringbuffer with CP_NOP plus a fence, with hang detection on retired fences, not RPTR. | chip id 0x03000600 read back, fence retires, in the kernel log |
+| **G1** kernel service | IMGSGX543's service started with our start(). IOGLESBundleName renamed. User client: alloc/free GPU buffers (physically contiguous first), submit IB, wait fence, map to user. | test binary on the card submits a fill blit |
+| **G2** Mesa for iOS 6 | Cross-build Mesa freedreno (a3xx) + ir3 for armv7 iOS 6 (m0xnu's toolchain cross file, ios-xnu-combo's Mesa scripts). libdrm stand-in over our user client. | test binary draws a triangle into an IOSurface; the phone shows it |
+| **G3** iOS 6 GL bundle | Derive the 45-entry gld ABI and the GL dispatch layout from GLEngine 10B329. Bundle forwards to Mesa. | a GLES test app renders through EAGL |
+| **G4** CoreAnimation | backboardd's CA uses GL instead of its software path. | Home Screen composited on the GPU; backboardd CPU drops |
+
+## Open questions to settle at G0, before any GL work
+
+- **Kext space.** The surnia kext fills AppleH4PDisplayPipe's 0xe000 slot,
+  with about 3 KB free. The GPU kernel code needs its own slot, as m0xnu
+  used AppleVXE380's __text. One option is IMGSGX543's own text, since we
+  replace its methods anyway. Another is an unused kext's text (AppleUSBMike,
+  AppleSamsungSWI, AppleNANDFirmware are N94-only). Sizes must be read
+  correctly first: a quick __PRELINK_INFO parse gave suspect values.
+- **SMMU on MSM8916.** Find out whether TZ leaves the GPU context bank in
+  bypass, or needs the SCM secure-config call that ios-xnu-combo used. Find
+  out whether the SMMU global space is secure: reading it reset the 8994.
+  ios-xnu-combo also found that a real draw can write outside its buffers
+  when the SMMU is in bypass. Expect to need real translation before
+  CoreAnimation runs on the GPU (their G4c-G4e).
+- **Memory.** iOS 6's 512 MiB budget versus our 827 MiB window. GPU buffers
+  come out of kernel memory or a carve-out at the top of the window.
+- **Mesa on iOS 6.** Missing libc/pthread symbols compared with iOS 9, and
+  whether a current Mesa still builds a306 support (check
+  freedreno_devices.py).
+- **One CPU core.** Shader compilation (ir3) runs in the app on the CPU.
+  ios-xnu-combo measured about 0.7 s per CA pipeline. Expect a slow first
+  boot, and cache the compiled shaders.
