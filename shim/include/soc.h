@@ -104,6 +104,19 @@
 #define SURNIA_BL_SCL_GPIO      3u
 #define SURNIA_BL_I2C_FUNC      3u
 
+/* Battery: BLSP1 QUP4 (stock DT i2c@78b8000; gcc-msm8916.c blsp1_qup4_i2c:
+ * RCG 0x05000, branch 0x05020), SDA/SCL on GPIO 14/15 function 2 (stock
+ * pmx_i2c_4). A Maxim MAX17050 fuel gauge at 0x36 (10 mOhm sense
+ * resistor) and a Fairchild FAN54046 charger at 0x6b. */
+#define BLSP1_QUP4_BASE         0x078B8000u
+#define GCC_BLSP1_QUP4_I2C_CMD_RCGR (GCC_BASE + 0x05000u)
+#define GCC_BLSP1_QUP4_I2C_CBCR (GCC_BASE + 0x05020u)
+#define SURNIA_BAT_SDA_GPIO     14u
+#define SURNIA_BAT_SCL_GPIO     15u
+#define SURNIA_BAT_I2C_FUNC     2u
+#define SURNIA_FG_I2C_ADDR      0x36u
+#define SURNIA_CHG_I2C_ADDR     0x6Bu
+
 /* Shared memory with the RPM (stock DT /soc/qcom,smem@86300000): the main
  * SMEM region, the RPM message RAM (its "aux-mem1"; SMEM items whose
  * aux_base names it live there) and the APCS IPC register whose bit 0 rings

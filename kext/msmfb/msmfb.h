@@ -94,6 +94,8 @@ void fb_power_change(struct clcd *c, uint32_t state);
  * (0 = off); bl_level is the level now. Callers hold the fbdev lock. */
 #define BL_MAX 255u
 void bl_power(int on);
+/* bat.c: the battery thread (an IOPMPowerSource attached to provider) */
+void bat_start(void *provider);
 int bl_brightness(uint32_t v);
 uint32_t bl_level(void);
 void fb_meta_init(void);

@@ -460,6 +460,7 @@ static int mts_start(struct mts *t, void *provider)
     }
     thread_deallocate(thread);
     IOService_registerService(t, 0);
+    bat_start(t);
     return 1;
 }
 

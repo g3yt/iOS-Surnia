@@ -247,6 +247,19 @@ extern char IOUserClient_gMetaClass[] KSYM("_ZN12IOUserClient10gMetaClassE");
 extern char OSData_gMetaClass[] KSYM("_ZN6OSData10gMetaClassE");
 extern char OSNumber_gMetaClass[] KSYM("_ZN8OSNumber10gMetaClassE");
 extern char OSDictionary_gMetaClass[] KSYM("_ZN12OSDictionary10gMetaClassE");
+/* IOPMPowerSource (IOKit): an instance is made and fed as it is, no subclass */
+extern char IOPMPowerSource_gMetaClass[] KSYM("_ZN15IOPMPowerSource10gMetaClassE");
+void *IOPMPowerSource_alloc(const void *meta) KSYM("_ZNK15IOPMPowerSource9MetaClass5allocEv");
+int IOPMPowerSource_init(void *self) KSYM("_ZN15IOPMPowerSource4initEv");
+void IOPMPowerSource_updateStatus(void *self) KSYM("_ZN15IOPMPowerSource12updateStatusEv");
+void IOPMPowerSource_setCurrentCapacity(void *self, unsigned v) KSYM("_ZN15IOPMPowerSource18setCurrentCapacityEj");
+void IOPMPowerSource_setMaxCapacity(void *self, unsigned v) KSYM("_ZN15IOPMPowerSource14setMaxCapacityEj");
+void IOPMPowerSource_setIsCharging(void *self, int v) KSYM("_ZN15IOPMPowerSource13setIsChargingEb");
+void IOPMPowerSource_setExternalConnected(void *self, int v) KSYM("_ZN15IOPMPowerSource20setExternalConnectedEb");
+void IOPMPowerSource_setExternalChargeCapable(void *self, int v) KSYM("_ZN15IOPMPowerSource24setExternalChargeCapableEb");
+void IOPMPowerSource_setBatteryInstalled(void *self, int v) KSYM("_ZN15IOPMPowerSource19setBatteryInstalledEb");
+void IOPMPowerSource_setVoltage(void *self, unsigned mv) KSYM("_ZN15IOPMPowerSource10setVoltageEj");
+void IOPMPowerSource_setAmperage(void *self, int ma) KSYM("_ZN15IOPMPowerSource11setAmperageEi");
 /* IOMobileGraphicsFamily's IOMobileFramebuffer::gMetaClass (in the family
  * kext's __common; the kext has no symbol table): see imports.txt. */
 extern char IOMobileFramebuffer_gMetaClass[];
