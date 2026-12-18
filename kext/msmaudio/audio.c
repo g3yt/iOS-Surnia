@@ -1,5 +1,6 @@
 /*
- * MSMAudio: an IOAudio2Device with one output stream and no hardware yet.
+ * MSMAudio: an IOAudio2Device with one output and one input stream and no
+ * hardware yet.
  *
  * iOS 6's CoreAudio HAL (HAL_IOA2PhysicalDevice) talks to any
  * IOAudio2Device: it reads the device's properties, maps its buffers and
@@ -43,14 +44,19 @@ enum {
 #define RING_FRAMES     8192u
 #define RING_BYTES      (RING_FRAMES * BYTES_PER_FRAME)
 #define IO_FRAMES       512u          /* "io buffer frame size" */
-#define STREAM_ID       1u
-#define TERMINAL_SPEAKER 0x0301u      /* USB audio terminal type, as IOAudioFamily uses */
+#define STREAM_ID       1u            /* output */
+#define IN_STREAM_ID    2u            /* input: silence. VirtualAudio refuses a "Codec" device
+                                       * with no input stream (run A4: "The HAL returned input
+                                       * stream size of 0") */
+#define TERMINAL_SPEAKER 0x0301u      /* USB audio terminal types, as IOAudioFamily uses */
+#define TERMINAL_MIC     0x0201u
 #define TRANSPORT_BUILTIN 0x626c746eu /* 'bltn' */
 
 struct msmaudio {
     vfn *vptr;
     uint8_t base[SIZEOF_IOAUDIO2DEVICE - sizeof(vfn *)];
     void *ring;                 /* IOBufferMemoryDescriptor, mapped by the HAL */
+    void *inring;               /* the input's, all zeros */
     volatile uint32_t gen;      /* bumped by start/stop IO: ends the clock thread of the run before */
     uint64_t t0;                /* host time of sample 0 */
     uint64_t period;            /* one ring, in host time units */
@@ -153,17 +159,18 @@ static IOReturn ma_set_format(struct msmaudio *d, uint32_t stream, const uint32_
     if (size != 40)
         return kIOReturnBadArgument;
     note(d, "set format", stream, asbd[2]);
-    return stream == STREAM_ID ? kIOReturnSuccess : kIOReturnNotFound;
+    return stream == STREAM_ID || stream == IN_STREAM_ID ? kIOReturnSuccess : kIOReturnNotFound;
 }
 
 static IOReturn ma_stream_memory(struct msmaudio *d, uint32_t stream, IOOptionBits *options, void **md)
 {
     note(d, "map stream", stream, 0);
-    if (stream != STREAM_ID || !d->ring)
+    void *ring = stream == STREAM_ID ? d->ring : stream == IN_STREAM_ID ? d->inring : 0;
+    if (!ring)
         return kIOReturnNotFound;
     *options = 1;   /* as AppleARMDMAAudioDevice: kIOMapAnywhere, default cache */
-    os_retain(d->ring);
-    *md = d->ring;
+    os_retain(ring);
+    *md = ring;
     return kIOReturnSuccess;
 }
 
@@ -190,7 +197,7 @@ static int publish(struct msmaudio *d)
     set_num(d, "clock domain", 0);
     set_num(d, "io buffer frame size", IO_FRAMES);
     set_num(d, "output safety offset", IO_FRAMES / 2);
-    set_num(d, "input safety offset", 0);
+    set_num(d, "input safety offset", IO_FRAMES / 2);
     set_num(d, "output latency", 0);
     set_num(d, "input latency", 0);
     IORegistryEntry_setPropertyBool(d, "wants output trap", 0);
@@ -205,6 +212,7 @@ static int publish(struct msmaudio *d)
     if (ok) {
         OSArray_setObject(avail, fmt);
         put(outs, IOAudio2_streamDict(STREAM_ID, 1, TERMINAL_SPEAKER, fmt, avail));
+        put(ins, IOAudio2_streamDict(IN_STREAM_ID, 1, TERMINAL_MIC, fmt, avail));
         IORegistryEntry_setPropertyObj(d, "output streams", outs);
         IORegistryEntry_setPropertyObj(d, "input streams", ins);
         IORegistryEntry_setPropertyObj(d, "controls", ctls);
@@ -241,16 +249,18 @@ static void status_thread(void *arg, int wait_result)
 static int ma_start(struct msmaudio *d, void *provider)
 {
     d->ring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
-    if (!d->ring || !publish(d)) {
+    d->inring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
+    if (!d->ring || !d->inring || !publish(d)) {
         IOLog("MSMAudio: no memory\n");
         return 0;
     }
     bzero(IOBufferMemoryDescriptor_getBytesNoCopy(d->ring), RING_BYTES);
+    bzero(IOBufferMemoryDescriptor_getBytesNoCopy(d->inring), RING_BYTES);
     uint64_t ns = (uint64_t)RING_FRAMES * 1000000000u / RATE;
     nanoseconds_to_absolutetime(ns, &d->period);
     /* IOAudio2Device::start: the status block, then registerService. */
     int ok = ((int (*)(void *, void *))VT_SLOTS(IOAudio2Device_vtable)[VT_START])(d, provider);
-    IOLog("MSMAudio: %s (silent; %u Hz, %u ch, ring %u frames = %u ticks)\n",
+    IOLog("MSMAudio: %s (silent; out + in; %u Hz, %u ch, ring %u frames = %u ticks)\n",
           ok ? "registered" : "IOAudio2Device::start failed", RATE, CHANNELS, RING_FRAMES, (uint32_t)d->period);
     void *th;
     os_retain(d);
@@ -288,6 +298,8 @@ static void ma_free(struct msmaudio *d)
     d->gen++;
     if (d->ring)
         os_release(d->ring);
+    if (d->inring)
+        os_release(d->inring);
     ((void (*)(void *))VT_SLOTS(IOAudio2Device_vtable)[VT_FREE])(d);
 }
 

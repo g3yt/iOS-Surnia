@@ -240,3 +240,27 @@ set up during the run is lost. sd_update.sh now leaves VirtualAudio where it
 is unless told (--virtualaudio / --no-virtualaudio), and writes
 out/card-logs/card-state.txt: the syslog's raw size and NUL count, where
 VirtualAudio was during the run, syslog.conf and syslogd's arguments.
+
+### Run A4 (2026-12-18): VirtualAudio sees the device
+
+card-state.txt: VirtualAudio in HAL, syslogd -bsd_out 1, syslog 629 KB (no
+NULs). The syslog has the answer at last. Each mediaserverd start:
+
+    >vad< EXCEPTION: SubPortPolicy.cpp[99]: PV_GetInputStreamID():
+          std::runtime_error: "The HAL returned input stream size of 0"
+    >vad< ERROR: DeviceManager.cpp[174]: DeviceUpdateListener():
+          Exception while creating PhysicalDevice with UID "Codec"
+    >vad< ERROR: VirtualAudio_PlugIn.cpp[725]: HALIsInitingOrExitingListener():
+          CAException thrown: nort
+
+So VirtualAudio finds MSMAudio by its UID and rejects it for having no
+input stream. With no device, assistantd and voiced time out on audio
+sessions and ask for mediaserverd to be killed ("AudioSessionSetProperty
+posting message to kill mediaserverd"): the 22 mediaserverd reports are
+those kills (Killed: 9), not crashes. No SystemSoundServer crash this run.
+MSMAudio saw only "stop IO" (the HAL resetting the device at each start).
+Fix: a silent input stream (ID 2, terminal 0x0201, same format, its own
+zeroed ring). Expected next: VirtualAudio's codec controls (hardware volume
+range, data sources), whose dictionary keys IOAudio2Family has ("control
+ID", "base class", "class", "scope", "start db value", "db per step",
+"selectors"); AppleEmbeddedAudio builds them on N94.
