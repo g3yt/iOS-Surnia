@@ -229,7 +229,8 @@ static void put(void *array_or_dict, void *obj)
  */
 #define FCC(a, b, c, e) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(e))
 #define DB(x) ((uint64_t)(int64_t)(x) << 32)
-enum { CTL_SPEAKER_VOL = 1, CTL_RECEIVER_VOL, CTL_INPUT_SOURCE, CTL_MUTE0 /* .. CTL_MUTE0 + 4 */ };
+enum { CTL_SPEAKER_VOL = 1, CTL_RECEIVER_VOL, CTL_INPUT_SOURCE, CTL_MUTE0 /* .. CTL_MUTE0 + 4 */,
+       CTL_SWITCH0 = 16 /* the toggles below */ };
 #define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
 
 static void dnum(void *dict, const char *key, uint64_t v, unsigned bits)
@@ -303,6 +304,26 @@ static void *mute_control(uint32_t id, uint32_t element)
     return c;
 }
 
+/* Other toggles VirtualAudio sets on the codec: the pass-through switches
+ * Device_Codec_Aspen registers in its constructor ('bb2w', 'w2bb', 'fm2r',
+ * scope 'ptru'; run A10: "Property [bb2w/ptru/0] is not supported") and
+ * 'dmut' on output element 0 (the generic routing handler). AppleEmbedded-
+ * Audio makes these toggles too. All off. */
+static const struct { uint32_t cls, scope; } switches[] = {
+    { FCC('b','b','2','w'), FCC('p','t','r','u') },
+    { FCC('w','2','b','b'), FCC('p','t','r','u') },
+    { FCC('f','m','2','r'), FCC('p','t','r','u') },
+    { FCC('d','m','u','t'), FCC('o','u','t','p') },
+};
+
+static void *switch_control(uint32_t id, uint32_t cls, uint32_t scope)
+{
+    void *c = control(id, FCC('t','o','g','l'), cls, scope, 0, "Switch");
+    if (c)
+        dnum(c, "value", 0, 32);
+    return c;
+}
+
 static void *source_control(uint32_t id, uint32_t scope, uint32_t source, const char *name)
 {
     void *c = control(id, FCC('s','l','c','t'), FCC('d','s','r','c'), scope, 0, "Data Source");
@@ -355,6 +376,8 @@ static int publish(struct msmaudio *d)
         put(ctls, volume_control(CTL_RECEIVER_VOL, 3, "Receiver"));
         for (uint32_t e = 0; e <= 4; e++)
             put(ctls, mute_control(CTL_MUTE0 + e, e));
+        for (uint32_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++)
+            put(ctls, switch_control(CTL_SWITCH0 + i, switches[i].cls, switches[i].scope));
         put(ctls, source_control(CTL_INPUT_SOURCE, FCC('i','n','p','t'), FCC('i','m','i','c'), "Internal microphone"));
         IORegistryEntry_setPropertyObj(d, "controls", ctls);
         os_retain(ctls);
@@ -403,7 +426,7 @@ static int ma_start(struct msmaudio *d, void *provider)
     nanoseconds_to_absolutetime(ns, &d->period);
     /* IOAudio2Device::start: the status block, then registerService. */
     int ok = ((int (*)(void *, void *))VT_SLOTS(IOAudio2Device_vtable)[VT_START])(d, provider);
-    IOLog("MSMAudio: %s (silent; out + in, 8 controls; %u Hz, %u ch, ring %u frames = %u ticks)\n",
+    IOLog("MSMAudio: %s (silent; out + in, 12 controls; %u Hz, %u ch, ring %u frames = %u ticks)\n",
           ok ? "registered" : "IOAudio2Device::start failed", RATE, CHANNELS, RING_FRAMES, (uint32_t)d->period);
     void *th;
     os_retain(d);

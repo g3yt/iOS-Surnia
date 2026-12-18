@@ -394,3 +394,17 @@ MSMAudio's slot 222 override logged nothing (0 calls), and 0xe00002c7 is
 exactly slot 216's base return: the HAL sets control values through
 user-client method 2 (slot 216: control ID, value in; one value out), not
 method 6. MSMAudio now overrides 216 (stores the value, returns it).
+
+### Run A10 (2026-12-18): controls are set; next, pass-through switches
+
+MSMAudio got its first calls: "set control 5..8 1" (output mute on elements
+1-4), through slot 216. VirtualAudio then stopped at
+
+    Device_Codec_Aspen.cpp[582]: Property [bb2w/ptru/0] is not supported.
+
+'bb2w', 'w2bb', 'fm2r' (scope 'ptru', play-through) are the properties
+Device_Codec_Aspen registers in its constructor; AppleEmbeddedAudio's factory
+builds them as toggles (with Eanb, 6wnf, STem, Eanc, bb2v, STen, w2ba, trrb,
+dmut, trrc). MSMAudio now publishes toggles bb2w, w2bb, fm2r (ptru, element
+0) and dmut (outp, element 0), all 0. (This run also left a
+surnia-kmsg.prev.txt: an earlier boot, same results.)
