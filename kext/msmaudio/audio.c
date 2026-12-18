@@ -25,6 +25,8 @@ enum {
     VT_A2_START_IO = 207,     /* user-client method 0 */
     VT_A2_STOP_IO = 208,      /* method 1 */
     VT_A2_STATUS = 210,       /* the shared status block's bytes (40, at +0x58) */
+    VT_A2_CONTROL = 216,      /* method 2: (control ID, value, uint32_t *out); the base returns
+                               * kIOReturnUnsupported: the HAL sets controls here (run A9) */
     VT_A2_SET_RATE = 220,     /* method 4: (const void *in, size 8) */
     VT_A2_SET_FORMAT = 221,   /* method 5: (stream ID, const ASBD *, size 40) */
     VT_A2_SET_CONTROL = 222,  /* method 6: (control ID, value); the base returns 0, does nothing */
@@ -193,6 +195,15 @@ static IOReturn ma_set_control(struct msmaudio *d, uint32_t id, uint32_t value)
         }
     }
     return kIOReturnNotFound;
+}
+
+/* Method 2, as the HAL uses it: set a control, and give back its value. */
+static IOReturn ma_control(struct msmaudio *d, uint32_t id, uint32_t value, uint32_t *out)
+{
+    IOReturn rc = ma_set_control(d, id, value);
+    if (rc == kIOReturnSuccess && out)
+        *out = value;
+    return rc;
 }
 
 /* ---- properties ---- */
@@ -464,6 +475,7 @@ void audio_meta_init(void)
     ma_vt[VT_A2_SET_RATE] = (vfn)ma_set_rate;
     ma_vt[VT_A2_SET_FORMAT] = (vfn)ma_set_format;
     ma_vt[VT_A2_SET_CONTROL] = (vfn)ma_set_control;
+    ma_vt[VT_A2_CONTROL] = (vfn)ma_control;
     ma_vt[VT_A2_STREAM_MEMORY] = (vfn)ma_stream_memory;
 
     vfn *mvt = VT_SLOTS(OSMetaClass_vtable);

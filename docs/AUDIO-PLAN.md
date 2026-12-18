@@ -383,3 +383,14 @@ then 'nort' as before. The routing handler in use is the generic one
 (Platform/Aspen/UnknownProduct/RoutingHandler_Playback_Unk.cpp), not N94's;
 it mutes output elements 1, 2, 4, ... where {'mute','outp',n} exists. MSMAudio
 now also publishes output mute toggles (togl/mute) on elements 0-4.
+
+### Run A9 (2026-12-18): mute exists, setting it is "unsupported"
+
+    Device_HAL_Common.cpp[147]: SetPropertyData(): FAIL with status -536870201
+        (0xe00002c7, kIOReturnUnsupported): uid "Codec"; selector "mute";
+        scope 'outp'; element 1
+
+MSMAudio's slot 222 override logged nothing (0 calls), and 0xe00002c7 is
+exactly slot 216's base return: the HAL sets control values through
+user-client method 2 (slot 216: control ID, value in; one value out), not
+method 6. MSMAudio now overrides 216 (stores the value, returns it).
