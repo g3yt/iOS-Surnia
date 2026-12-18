@@ -304,3 +304,40 @@ only for categories whose trace* key is 1 (a 64-bit category mask built
 from 37 keys: tracevirtualaudiodevice, traceroutingmanager, traceport, ...).
 sd_update.sh now writes logpriority/tracepriority "details", printthreadid
 and every trace* key but traceio.
+
+### Run A7 (2026-12-18): still no verbose log; 'nort' read statically
+
+The trace keys printed nothing either (most likely mediaserverd's sandbox
+keeps it from reading the preference file; this kernel logs no sandbox
+denials), so the throw was read from the code instead:
+
+- HALIsInitingOrExitingListener (VirtualAudio +0x5af34) watches the system
+  object's 'inot' (kAudioHardwarePropertyIsInitingOrExiting). When the HAL
+  finishes starting, it calls PerformDeferredInitialization (+0x5b324) in a
+  try block; the catch logs "CAException thrown: %s" at line 725.
+- PerformDeferredInitialization takes the plug-in's state mutex
+  (+0x5b43c: object from +0x1714, vtable +8), builds the initial routing
+  request {category: 'cdft' (default), mode: 'imdf' (default)} and asks the
+  routing manager for it (+0x113ac, +0x3caa0). On failure it logs
+  'routeUpdateInfo.first: "Initial route change failed: %s."' (at debug
+  level, so not seen) and throws the result code: **'nort' = no route**.
+  The throw leaves the state mutex held, so every later property call
+  (CMSession's, then SpringBoard's system sounds) blocks: the A5 freeze and
+  the A6/A7 Apple-logo loop.
+
+So VirtualAudio now accepts the device but finds no route from the AP to an
+output port. Its routes are built from ports (pspk speaker, prec receiver,
+headphones, imic/emic/fmic/smic mic sub-ports) that Device_Codec_Aspen
+derives from the codec device: data sources (kAudioDevicePropertyDataSources,
+"InitializeInputDataSources", "GetSelectableDataSources"), codec controls
+addressed by element ("PV_GetCodecElement", kCodecControlPropertyElement*),
+the hardware volume range, jack state. On N94 the codec's control list is
+built in code (AppleEmbeddedAudio reads a "controls" array; "unknown base
+class %#lx for control ID %ld"), not stored as plist data.
+
+Options: (A) reverse Device_Codec_Aspen's port construction and publish
+matching IOAudio2 controls (data source selectors, volume with dB range,
+mute) from MSMAudio; (B) try an identity VirtualAudio treats more
+generically (a USB audio device: transport 'usb ', ports puso/pusi) and see
+whether the default route resolves to it. Until then, run without
+VirtualAudio (sd_update.sh --no-virtualaudio) for a usable phone.
