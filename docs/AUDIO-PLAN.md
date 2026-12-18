@@ -367,3 +367,19 @@ VirtualAudio (sd_update.sh --no-virtualaudio) for a usable phone.
   receiver volume (element 3), -60..0 dB in 1 dB steps; the input data
   source (slct/dsrc, inpt) with one item 'imic' "Internal microphone".
   Slot 222 (set control value) stores the value in the dictionary.
+
+### Run A8 (2026-12-18): a route at last; it wants output mute
+
+The volume controls made the ports: VirtualAudio found the route
+[category 'csav', mode 'imdf'] AP -> 'pspk' Built-In Speaker (its trace
+messages print now). Activating it failed:
+
+    Device_Codec_Aspen.cpp[582]: SetPropertyData(): HAL Precondition failure:
+        Property [mute/outp/1] is not supported.
+    RoutingManager.cpp[1835]: ActivateRoute(): CAException ... ProcessRoute: 'who?'
+    RoutingManager.cpp[886]: Failed to activate a route list for which all ports were connected!
+
+then 'nort' as before. The routing handler in use is the generic one
+(Platform/Aspen/UnknownProduct/RoutingHandler_Playback_Unk.cpp), not N94's;
+it mutes output elements 1, 2, 4, ... where {'mute','outp',n} exists. MSMAudio
+now also publishes output mute toggles (togl/mute) on elements 0-4.

@@ -218,7 +218,7 @@ static void put(void *array_or_dict, void *obj)
  */
 #define FCC(a, b, c, e) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(e))
 #define DB(x) ((uint64_t)(int64_t)(x) << 32)
-enum { CTL_SPEAKER_VOL = 1, CTL_RECEIVER_VOL, CTL_INPUT_SOURCE };
+enum { CTL_SPEAKER_VOL = 1, CTL_RECEIVER_VOL, CTL_INPUT_SOURCE, CTL_MUTE0 /* .. CTL_MUTE0 + 4 */ };
 #define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
 
 static void dnum(void *dict, const char *key, uint64_t v, unsigned bits)
@@ -280,6 +280,18 @@ static void *volume_control(uint32_t id, uint32_t element, const char *name)
     return c;
 }
 
+/* Output mute, per element: activating the speaker route sets
+ * [mute/outp/1] unconditionally (run A8: "Property [mute/outp/1] is not
+ * supported", then 'who?'); the routing handlers mute the other elements
+ * where the property exists. */
+static void *mute_control(uint32_t id, uint32_t element)
+{
+    void *c = control(id, FCC('t','o','g','l'), FCC('m','u','t','e'), FCC('o','u','t','p'), element, "Mute");
+    if (c)
+        dnum(c, "value", 0, 32);
+    return c;
+}
+
 static void *source_control(uint32_t id, uint32_t scope, uint32_t source, const char *name)
 {
     void *c = control(id, FCC('s','l','c','t'), FCC('d','s','r','c'), scope, 0, "Data Source");
@@ -330,6 +342,8 @@ static int publish(struct msmaudio *d)
         IORegistryEntry_setPropertyObj(d, "input streams", ins);
         put(ctls, volume_control(CTL_SPEAKER_VOL, 4, "Speaker"));
         put(ctls, volume_control(CTL_RECEIVER_VOL, 3, "Receiver"));
+        for (uint32_t e = 0; e <= 4; e++)
+            put(ctls, mute_control(CTL_MUTE0 + e, e));
         put(ctls, source_control(CTL_INPUT_SOURCE, FCC('i','n','p','t'), FCC('i','m','i','c'), "Internal microphone"));
         IORegistryEntry_setPropertyObj(d, "controls", ctls);
         os_retain(ctls);
@@ -378,7 +392,7 @@ static int ma_start(struct msmaudio *d, void *provider)
     nanoseconds_to_absolutetime(ns, &d->period);
     /* IOAudio2Device::start: the status block, then registerService. */
     int ok = ((int (*)(void *, void *))VT_SLOTS(IOAudio2Device_vtable)[VT_START])(d, provider);
-    IOLog("MSMAudio: %s (silent; out + in, 3 controls; %u Hz, %u ch, ring %u frames = %u ticks)\n",
+    IOLog("MSMAudio: %s (silent; out + in, 8 controls; %u Hz, %u ch, ring %u frames = %u ticks)\n",
           ok ? "registered" : "IOAudio2Device::start failed", RATE, CHANNELS, RING_FRAMES, (uint32_t)d->period);
     void *th;
     os_retain(d);
