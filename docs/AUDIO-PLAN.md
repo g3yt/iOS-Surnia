@@ -228,3 +228,15 @@ Settings > Sounds should not hang anything (silence is expected).
 - syslog stayed empty: iOS's syslogd writes syslog.conf's outputs only when
   started with `-bsd_out 1`. sd_update.sh now patches its launchd plist.
 - Next run (A3): `sudo tools/sd_update.sh --virtualaudio`.
+
+### Run A3 (2026-12-18)
+
+Same as A2: MSMAudio registered, then 0 calls, 0 IO starts, 0 wraps at
+30/90/180 s; one mediaserverd crash in SystemSoundServer (same AudioToolbox
++0xebafe NULL); VirtualAudio again absent from mediaserverd's image list; the
+syslog copy 0 bytes. Not readable: the collecting run (without the flag)
+moved VirtualAudio aside and emptied the syslog file, so whether either was
+set up during the run is lost. sd_update.sh now leaves VirtualAudio where it
+is unless told (--virtualaudio / --no-virtualaudio), and writes
+out/card-logs/card-state.txt: the syslog's raw size and NUL count, where
+VirtualAudio was during the run, syslog.conf and syslogd's arguments.

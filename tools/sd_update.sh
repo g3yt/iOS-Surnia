@@ -1,5 +1,5 @@
 #!/bin/sh
-# sd_update.sh [--virtualaudio] [VOLUME]: put this port's own userland programs onto a microSD
+# sd_update.sh [--virtualaudio | --no-virtualaudio] [VOLUME]: put this port's own userland programs onto a microSD
 # root card that macOS has mounted, without rewriting the card:
 #
 #   /usr/libexec/surniamon                     out/surniamon (make mon; it saves the kernel log
@@ -10,11 +10,12 @@
 #                                              to iOS; logs to /private/var/surnia-hidd.txt)
 #   /System/Library/LaunchDaemons/org.surnia.hidd.plist
 #
-# and moves /Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin aside to
-# HAL.surnia-off (as tools/build_rootfs.sh does; see there for why), or,
-# with --virtualaudio (or VIRTUALAUDIO=on after sudo: sudo drops the
-# caller's environment, which is how run A2 lost it), back into HAL
-# (docs/AUDIO-PLAN.md),
+# and, with --no-virtualaudio, moves /Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin
+# aside to HAL.surnia-off (as tools/build_rootfs.sh does; see there for why),
+# or, with --virtualaudio, back into HAL (docs/AUDIO-PLAN.md). With neither
+# it stays where it is (run A3 was undone by collecting its logs without
+# the flag, which used to move it aside). VIRTUALAUDIO=on/off after sudo
+# does the same (sudo drops the caller's environment: run A2 lost it).
 # and points syslogd at a file too, /private/var/log/syslog (emptied each
 # time, after its copy to out/card-logs/syslog.txt): CoreAudio's and
 # VirtualAudio's error messages are otherwise seen nowhere. iOS's syslogd
@@ -45,10 +46,10 @@ HID="$HERE/out/surnia_hidd" HIDPLIST="$HERE/hid/org.surnia.hidd.plist"
 for f in "$MON" "$KB" "$KBPLIST" "$HID" "$HIDPLIST"; do
     [ -f "$f" ] || { echo "missing $f (make mon keybag hidd)" >&2; exit 1; }
 done
-if [ "${1:-}" = --virtualaudio ]; then
-    VIRTUALAUDIO=on
-    shift
-fi
+case "${1:-}" in
+    --virtualaudio) VIRTUALAUDIO=on; shift ;;
+    --no-virtualaudio) VIRTUALAUDIO=off; shift ;;
+esac
 VOL=${1:-}
 if [ -z "$VOL" ]; then
     for v in /Volumes/BrightonMaps*; do [ -d "$v" ] && VOL=$v; done
@@ -57,7 +58,7 @@ fi
 [ -f "$VOL/usr/libexec/surniamon" ] || { echo "$VOL: no /usr/libexec/surniamon: not a surnia root card?" >&2; exit 1; }
 if [ "$(id -u)" != 0 ]; then
     echo "root-owned files needed on the card: asking for sudo"
-    exec sudo VIRTUALAUDIO="${VIRTUALAUDIO:-off}" "$0" "$VOL"   # (the env var survives this way)
+    exec sudo VIRTUALAUDIO="${VIRTUALAUDIO:-keep}" "$0" "$VOL"   # (the env var survives this way)
 fi
 diskutil enableOwnership "$VOL" >/dev/null
 mdutil -i off "$VOL" >/dev/null 2>&1 || true
@@ -75,17 +76,21 @@ cmp -s "$MON" "$VOL/usr/libexec/surniamon" && cmp -s "$KB" "$VOL/usr/libexec/sur
     { echo "copy did not verify" >&2; exit 1; }
 HAL="$VOL/Library/Audio/Plug-Ins/HAL"
 OFF="$VOL/Library/Audio/Plug-Ins/HAL.surnia-off"
-if [ "${VIRTUALAUDIO:-off}" = on ]; then
+# Where the card had it on the run just finished, before any change.
+if [ -d "$HAL/VirtualAudio.plugin" ]; then WAS=on; else WAS=off; fi
+if [ "${VIRTUALAUDIO:-keep}" = keep ]; then
+    VA="VirtualAudio.plugin left $WAS"
+elif [ "$VIRTUALAUDIO" = on ]; then
     [ -d "$OFF/VirtualAudio.plugin" ] && [ ! -e "$HAL/VirtualAudio.plugin" ] && mv "$OFF/VirtualAudio.plugin" "$HAL/"
     [ -d "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin not in $HAL" >&2; exit 1; }
-    VA="VirtualAudio.plugin in HAL (on)"
+    VA="VirtualAudio.plugin in HAL (on; was $WAS)"
 else
     if [ -d "$HAL/VirtualAudio.plugin" ]; then
         mkdir -p "$OFF"
         mv "$HAL/VirtualAudio.plugin" "$OFF/"
     fi
     [ ! -e "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin still in $HAL" >&2; exit 1; }
-    VA="VirtualAudio.plugin moved to HAL.surnia-off"
+    VA="VirtualAudio.plugin moved to HAL.surnia-off (off; was $WAS)"
 fi
 /usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/nobuddy.py" "$VOL"
@@ -107,9 +112,27 @@ fi
 for f in "$VOL"/private/var/surnia-*.txt; do
     [ -f "$f" ] && tr -d '\000' < "$f" > "$LOGS/$(basename "$f")"
 done
-# syslogd's file (below): this run's copy, then empty for the next.
+# syslogd's file (below): this run's copy, then empty for the next. Its raw
+# size and NUL count are kept too (an empty syslog.txt could be a file never
+# written, or written but lost to NULs at power-off), and what the card's
+# syslogd setup was for the run just finished.
 SYSLOG="$VOL/private/var/log/syslog"
-[ -f "$SYSLOG" ] && tr -d '\000' < "$SYSLOG" > "$LOGS/syslog.txt"
+if [ -f "$SYSLOG" ]; then
+    tr -d '\000' < "$SYSLOG" > "$LOGS/syslog.txt"
+    RAW=$(wc -c < "$SYSLOG" | tr -d ' ')
+    NUL=$(tr -cd '\000' < "$SYSLOG" | wc -c | tr -d ' ')
+    SL="syslog $RAW bytes on the card, $NUL of them NUL"
+else
+    SL="no syslog file on the card"
+fi
+{
+    echo "$SL"
+    echo "VirtualAudio.plugin in HAL during the run: $WAS"
+    echo "syslog.conf:"; cat "$VOL/private/etc/syslog.conf" 2>/dev/null || echo "(none)"
+    echo "syslogd ProgramArguments:"
+    /usr/bin/plutil -extract ProgramArguments json -o - "$VOL/System/Library/LaunchDaemons/com.apple.syslogd.plist" 2>&1
+    echo; echo "/private/var/log:"; ls -la "$VOL/private/var/log" 2>&1
+} > "$LOGS/card-state.txt"
 printf '*.*\t/dev/console\n*.*\t/private/var/log/syslog\n' > "$VOL/private/etc/syslog.conf"
 /usr/bin/python3 -I - "$VOL/System/Library/LaunchDaemons/com.apple.syslogd.plist" <<'PY'
 import plistlib, sys
@@ -150,4 +173,5 @@ chmod -R u+rw "$LOGS"
 rm -rf "$VOL/.fseventsd" "$VOL/.Spotlight-V100" "$VOL/.Trashes" 2>/dev/null || true
 sync
 diskutil eject "$VOL" >/dev/null
+echo "$SL; VirtualAudio was $WAS during the run (out/card-logs/card-state.txt)"
 echo "card updated (surniamon, surnia_keybag, surnia_hidd and their launchd plists, all root:wheel; $VA; syslog to /private/var/log/syslog) and ejected; crash reports, syslog and surnia logs copied to out/card-logs"
