@@ -291,3 +291,16 @@ com.apple.audio.virtualaudio, key "logpriority" = error, warning, note, info,
 details or minutiae (also tracepriority, trace* keys). sd_update.sh now
 writes "details" for mobile (mediaserverd's user) so A6 shows the steps
 before the throw.
+
+### Run A6 (2026-12-18): Apple-logo loop; logpriority alone shows nothing
+
+Same deadlock; this time SpringBoard was the one killed first ("mediaserverd:
+RPCTimeout ... 'InitializeSystemSoundPorts'"), and each new SpringBoard waits
+again: the Apple logo loops. Only the one ">vad< ERROR ... nort" line, as
+before. VirtualAudio reads its keys with CFPreferencesCopyValue(key,
+"com.apple.audio.virtualaudio", CurrentUser, AnyHost), so the file was read,
+but its logger (Log.cpp, out through CFLog) prints messages above warning
+only for categories whose trace* key is 1 (a 64-bit category mask built
+from 37 keys: tracevirtualaudiodevice, traceroutingmanager, traceport, ...).
+sd_update.sh now writes logpriority/tracepriority "details", printthreadid
+and every trace* key but traceio.

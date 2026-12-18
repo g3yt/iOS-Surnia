@@ -157,7 +157,8 @@ chmod 644 "$VOL/private/etc/syslog.conf"
 chown 0:0 "$SYSLOG"
 chmod 644 "$SYSLOG"
 # VirtualAudio's own log level (its Log.cpp: domain com.apple.audio.virtualaudio,
-# key logpriority = error|warning|note|info|details|minutiae). mediaserverd
+# key logpriority = error|warning|note|info|details|minutiae, and the trace*
+# category keys, below). mediaserverd
 # runs as mobile; "details" shows device creation step by step (run A5's
 # deadlock). VALOG=<level> after sudo picks another; VALOG=off removes it.
 VAPREF="$VOL/private/var/mobile/Library/Preferences/com.apple.audio.virtualaudio.plist"
@@ -165,8 +166,22 @@ if [ "${VALOG:-details}" = off ]; then
     rm -f "$VAPREF"
 else
     mkdir -p "$(dirname "$VAPREF")"
-    /usr/bin/python3 -I -c 'import plistlib,sys; plistlib.dump({"logpriority": sys.argv[2]}, open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)' \
-        "$VAPREF" "${VALOG:-details}"
+    /usr/bin/python3 -I - "$VAPREF" "${VALOG:-details}" <<'PY'
+import plistlib, sys
+# Messages above "warning" also need their category's trace key set to 1
+# (RunTimeDefaults.cpp: a number, boolean or numeric string; run A6 showed
+# nothing new with logpriority alone). All but traceio (every IO cycle).
+cats = """virtualaudiocontrol virtualaudiodevice virtualaudioplugin virtualaudioport
+virtualaudiostream singleton devicemanager routingmanager portmanager
+systemsettingsmanager iapmanager coretelephonyinterface utilities object
+serialization aggregatedevice device control routinghandler routingutilities
+portutilities stream port platformutilities dsp anc headphones routing
+sampleformat samplerate volume airtunes bluetooth displayport usbiap""".split()
+d = {"logpriority": sys.argv[2], "tracepriority": sys.argv[2], "printthreadid": 1}
+d.update({"trace" + c: 1 for c in cats})
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+PY
     chown 501:501 "$VAPREF"
     chmod 600 "$VAPREF"
 fi
