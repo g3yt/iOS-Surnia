@@ -264,3 +264,30 @@ zeroed ring). Expected next: VirtualAudio's codec controls (hardware volume
 range, data sources), whose dictionary keys IOAudio2Family has ("control
 ID", "base class", "class", "scope", "start db value", "db per step",
 "selectors"); AppleEmbeddedAudio builds them on N94.
+
+### Run A5 (2026-12-18): input stream accepted; mediaserverd deadlocks
+
+With the input stream, the "input stream size of 0" and "Exception while
+creating PhysicalDevice" errors are gone; only "HALIsInitingOrExitingListener():
+CAException thrown: nort" is left (once per mediaserverd start, as in A4;
+'nort' is a common VirtualAudio error code, used at hundreds of places).
+The UI stalled after the lock screen (SpringBoard drew 9 frames all run;
+A3: 410) while the kernel kept going: mediaserverd deadlocks at startup.
+Its RPC-timeout stackshot, symbolized against the shared cache (slide
+0x12e000 that boot):
+
+- main thread: FigMediaServerStart -> FigPlayerCMSessionOneTimeInitialization
+  (pthread_once) -> waits on a CoreMedia mutex;
+- a CMSession dispatch thread: AudioToolbox -> AudioObjectSetPropertyData
+  -> VirtualAudio (+0x1227 -> +0x149b -> +0x185b -> +0x1351) -> waits on a
+  VirtualAudio mutex that no live thread is inside VirtualAudio holding;
+- VirtualAudio's own runloop thread idle.
+
+So a VirtualAudio lock is most likely left held by the path that threw
+'nort'. Every client (SpringBoard's system sounds included) then waits on
+mediaserverd until its RPC timeout kills it, and so on after each restart.
+VirtualAudio's log level is a preference (Log.cpp): domain
+com.apple.audio.virtualaudio, key "logpriority" = error, warning, note, info,
+details or minutiae (also tracepriority, trace* keys). sd_update.sh now
+writes "details" for mobile (mediaserverd's user) so A6 shows the steps
+before the throw.

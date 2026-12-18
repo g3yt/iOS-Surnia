@@ -21,6 +21,7 @@
 # VirtualAudio's error messages are otherwise seen nowhere. iOS's syslogd
 # writes syslog.conf's outputs only when started with "-bsd_out 1", so its
 # launchd plist gets those arguments (run A2's file stayed empty without),
+# and sets VirtualAudio's log level (logpriority "details"; VALOG=<level>|off),
 # and turns on backboardd's touch log, written to
 # /private/var/surnia-backboardd.txt (tools/bblog.py)
 # and sets ForceNoBuddy so SpringBoard skips the first-run Setup app
@@ -155,6 +156,20 @@ chmod 644 "$VOL/private/etc/syslog.conf"
 : > "$SYSLOG"
 chown 0:0 "$SYSLOG"
 chmod 644 "$SYSLOG"
+# VirtualAudio's own log level (its Log.cpp: domain com.apple.audio.virtualaudio,
+# key logpriority = error|warning|note|info|details|minutiae). mediaserverd
+# runs as mobile; "details" shows device creation step by step (run A5's
+# deadlock). VALOG=<level> after sudo picks another; VALOG=off removes it.
+VAPREF="$VOL/private/var/mobile/Library/Preferences/com.apple.audio.virtualaudio.plist"
+if [ "${VALOG:-details}" = off ]; then
+    rm -f "$VAPREF"
+else
+    mkdir -p "$(dirname "$VAPREF")"
+    /usr/bin/python3 -I -c 'import plistlib,sys; plistlib.dump({"logpriority": sys.argv[2]}, open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)' \
+        "$VAPREF" "${VALOG:-details}"
+    chown 501:501 "$VAPREF"
+    chmod 600 "$VAPREF"
+fi
 # Crash reports of mobile-user processes (mediaserverd, SpringBoard, ...):
 # copied, then moved aside on the card, so each run's are new (and
 # CrashReporter's per-process limit is not reached).
