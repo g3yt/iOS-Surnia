@@ -341,3 +341,29 @@ mute) from MSMAudio; (B) try an identity VirtualAudio treats more
 generically (a USB audio device: transport 'usb ', ports puso/pusi) and see
 whether the default route resolves to it. Until then, run without
 VirtualAudio (sd_update.sh --no-virtualaudio) for a usable phone.
+
+### Option A, step 1: the controls VirtualAudio builds ports from
+
+- Device_Codec_Aspen::CreatePorts (VirtualAudio +0x81780) asks the HAL device
+  AudioObjectHasProperty({'volm', 'outp', element}): element 4 makes
+  "Built-In Speaker" (pspk), element 3 "Built-In Receiver" (prec), element 2
+  (checked after {'jack','outp'}) the wired one; {'jack','inpt'} the wired
+  mic; "Built-In Microphone" (pmbi) needs sub-port 'imic' (input data
+  sources: 'imic', 'smic', 'fmic', 'beam' map to pmbi, 'emic' to pmwi,
+  'linL'/'linR' to plin). The speaker also needs a hardware volume range.
+- IOAudio2 control dictionaries (IOAudio2Family builders from 0x80733ddc;
+  every value an OSNumber, booleans as 32-bit 0/1): "control ID", "base
+  class", "class", "scope", "element", "read only", "variant", "name"; level
+  controls add "value", "range map" (array of {"start int value", "start db
+  value", "integer steps", "db per step"}) and "transfer function"; selectors
+  add "value" and "selectors" (array of {"value", "name"[, "kind"]}); toggles
+  add "value". CoreAudio also reads an optional "property selectors" list
+  (up to 6), used once by AppleEmbeddedAudio, so ordinary volume controls
+  back 'volm' by class. dB values are 32.32 fixed point (CoreAudio:
+  hi + lo * 2^-32).
+- AppleEmbeddedAudio's factory takes base classes levl, togl, slct, sldr;
+  its control list comes from the codec driver as binary data, not a plist.
+- MSMAudio now publishes: speaker volume (levl/vlme, outp, element 4) and
+  receiver volume (element 3), -60..0 dB in 1 dB steps; the input data
+  source (slct/dsrc, inpt) with one item 'imic' "Internal microphone".
+  Slot 222 (set control value) stores the value in the dictionary.

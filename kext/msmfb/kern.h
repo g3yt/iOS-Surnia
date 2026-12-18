@@ -279,6 +279,9 @@ void *IOAESAccelerator_ctor(void *self, const void *meta);
 /* OSArray, IOBufferMemoryDescriptor (kernel symbols) */
 void *OSArray_withCapacity(unsigned capacity) KSYM("_ZN7OSArray12withCapacityEj");
 int OSArray_setObject(void *self, const void *obj) KSYM("_ZN7OSArray9setObjectEPK15OSMetaClassBase");
+unsigned OSArray_getCount(const void *self) KSYM("_ZNK7OSArray8getCountEv");
+void *OSArray_getObject(const void *self, unsigned i) KSYM("_ZNK7OSArray9getObjectEj");
+void *OSString_withCString(const char *s) KSYM("_ZN8OSString11withCStringEPKc");
 void *IOBufferMemoryDescriptor_withOptions(IOOptionBits options, uint32_t capacity, uint32_t alignment)
     KSYM("_ZN24IOBufferMemoryDescriptor11withOptionsEmjj");
 void *IOBufferMemoryDescriptor_getBytesNoCopy(void *self) KSYM("_ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv");

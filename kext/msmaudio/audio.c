@@ -27,6 +27,7 @@ enum {
     VT_A2_STATUS = 210,       /* the shared status block's bytes (40, at +0x58) */
     VT_A2_SET_RATE = 220,     /* method 4: (const void *in, size 8) */
     VT_A2_SET_FORMAT = 221,   /* method 5: (stream ID, const ASBD *, size 40) */
+    VT_A2_SET_CONTROL = 222,  /* method 6: (control ID, value); the base returns 0, does nothing */
     VT_A2_STREAM_MEMORY = 224,/* clientMemoryForType 0x1xxxxxxx: (stream ID, IOOptionBits *, md **) */
     VT_A2_SLOTS = 227,
 };
@@ -57,6 +58,7 @@ struct msmaudio {
     uint8_t base[SIZEOF_IOAUDIO2DEVICE - sizeof(vfn *)];
     void *ring;                 /* IOBufferMemoryDescriptor, mapped by the HAL */
     void *inring;               /* the input's, all zeros */
+    void *controls;             /* the "controls" OSArray (retained) */
     volatile uint32_t gen;      /* bumped by start/stop IO: ends the clock thread of the run before */
     uint64_t t0;                /* host time of sample 0 */
     uint64_t period;            /* one ring, in host time units */
@@ -174,6 +176,25 @@ static IOReturn ma_stream_memory(struct msmaudio *d, uint32_t stream, IOOptionBi
     return kIOReturnSuccess;
 }
 
+/* The HAL sets a control: keep the value in its dictionary (nothing to
+ * drive yet). */
+static IOReturn ma_set_control(struct msmaudio *d, uint32_t id, uint32_t value)
+{
+    note(d, "set control", id, value);
+    unsigned n = d->controls ? OSArray_getCount(d->controls) : 0;
+    for (unsigned i = 0; i < n; i++) {
+        void *c = OSArray_getObject(d->controls, i);
+        void *cid = c ? OSDictionary_getObject(c, "control ID") : 0;
+        if (cid && OSNumber_unsigned32BitValue(cid) == id) {
+            void *v = OSDictionary_getObject(c, "value");
+            if (v)
+                OSNumber_setValue(v, value);
+            return kIOReturnSuccess;
+        }
+    }
+    return kIOReturnNotFound;
+}
+
 /* ---- properties ---- */
 
 static void set_num(void *d, const char *key, uint32_t v) { IORegistryEntry_setPropertyNum(d, key, v, 32); }
@@ -184,6 +205,98 @@ static void put(void *array_or_dict, void *obj)
         OSArray_setObject(array_or_dict, obj);
         os_release(obj);
     }
+}
+
+/*
+ * Controls, as IOAudio2 dictionaries (IOAudio2Family's builders at
+ * 0x80733ddc and on; CoreAudio's HAL_IOA2 reads them): VirtualAudio's
+ * Device_Codec_Aspen::CreatePorts makes a port per output volume control
+ * it finds, by element: 4 = Built-In Speaker, 3 = Built-In Receiver (2 is
+ * read after the headphone jack). Without ports there is no route and
+ * VirtualAudio's initial route throws 'nort' (run A7). The microphone port
+ * needs the input data source 'imic'. dB values are 32.32 fixed point.
+ */
+#define FCC(a, b, c, e) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(e))
+#define DB(x) ((uint64_t)(int64_t)(x) << 32)
+enum { CTL_SPEAKER_VOL = 1, CTL_RECEIVER_VOL, CTL_INPUT_SOURCE };
+#define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
+
+static void dnum(void *dict, const char *key, uint64_t v, unsigned bits)
+{
+    void *n = OSNumber_withNumber(v, bits);
+    if (n) {
+        OSDictionary_setObject(dict, key, n);
+        os_release(n);
+    }
+}
+
+static void dstr(void *dict, const char *key, const char *v)
+{
+    void *s = OSString_withCString(v);
+    if (s) {
+        OSDictionary_setObject(dict, key, s);
+        os_release(s);
+    }
+}
+
+static void *control(uint32_t id, uint32_t base, uint32_t cls, uint32_t scope, uint32_t element, const char *name)
+{
+    void *c = OSDictionary_withCapacity(12);
+    if (!c)
+        return 0;
+    dnum(c, "control ID", id, 32);
+    dnum(c, "base class", base, 32);
+    dnum(c, "class", cls, 32);
+    dnum(c, "scope", scope, 32);
+    dnum(c, "element", element, 32);
+    dnum(c, "read only", 0, 32);
+    dnum(c, "variant", 0, 32);
+    dstr(c, "name", name);
+    return c;
+}
+
+static void *volume_control(uint32_t id, uint32_t element, const char *name)
+{
+    void *c = control(id, FCC('l','e','v','l'), FCC('v','l','m','e'), FCC('o','u','t','p'), element, name);
+    void *range = OSDictionary_withCapacity(4);
+    void *map = OSArray_withCapacity(1);
+    if (!c || !range || !map) {
+        void *objs[] = { c, range, map };
+        for (unsigned i = 0; i < 3; i++)
+            if (objs[i])
+                os_release(objs[i]);
+        return 0;
+    }
+    dnum(range, "start int value", 0, 32);
+    dnum(range, "start db value", DB(-(int)VOL_STEPS), 64);
+    dnum(range, "integer steps", VOL_STEPS, 32);
+    dnum(range, "db per step", DB(1), 64);
+    OSArray_setObject(map, range);
+    os_release(range);
+    OSDictionary_setObject(c, "range map", map);
+    os_release(map);
+    dnum(c, "value", VOL_STEPS * 3 / 4, 32);
+    dnum(c, "transfer function", 0, 32);
+    return c;
+}
+
+static void *source_control(uint32_t id, uint32_t scope, uint32_t source, const char *name)
+{
+    void *c = control(id, FCC('s','l','c','t'), FCC('d','s','r','c'), scope, 0, "Data Source");
+    void *item = OSDictionary_withCapacity(2);
+    void *items = OSArray_withCapacity(1);
+    if (c && item && items) {
+        dnum(item, "value", source, 32);
+        dstr(item, "name", name);
+        OSArray_setObject(items, item);
+        OSDictionary_setObject(c, "selectors", items);
+        dnum(c, "value", source, 32);
+    }
+    if (item)
+        os_release(item);
+    if (items)
+        os_release(items);
+    return c;
 }
 
 static int publish(struct msmaudio *d)
@@ -215,7 +328,12 @@ static int publish(struct msmaudio *d)
         put(ins, IOAudio2_streamDict(IN_STREAM_ID, 1, TERMINAL_MIC, fmt, avail));
         IORegistryEntry_setPropertyObj(d, "output streams", outs);
         IORegistryEntry_setPropertyObj(d, "input streams", ins);
+        put(ctls, volume_control(CTL_SPEAKER_VOL, 4, "Speaker"));
+        put(ctls, volume_control(CTL_RECEIVER_VOL, 3, "Receiver"));
+        put(ctls, source_control(CTL_INPUT_SOURCE, FCC('i','n','p','t'), FCC('i','m','i','c'), "Internal microphone"));
         IORegistryEntry_setPropertyObj(d, "controls", ctls);
+        os_retain(ctls);
+        d->controls = ctls;
     }
     void *objs[] = { fmt, avail, outs, ins, ctls };
     for (unsigned i = 0; i < sizeof(objs) / sizeof(objs[0]); i++)
@@ -260,7 +378,7 @@ static int ma_start(struct msmaudio *d, void *provider)
     nanoseconds_to_absolutetime(ns, &d->period);
     /* IOAudio2Device::start: the status block, then registerService. */
     int ok = ((int (*)(void *, void *))VT_SLOTS(IOAudio2Device_vtable)[VT_START])(d, provider);
-    IOLog("MSMAudio: %s (silent; out + in; %u Hz, %u ch, ring %u frames = %u ticks)\n",
+    IOLog("MSMAudio: %s (silent; out + in, 3 controls; %u Hz, %u ch, ring %u frames = %u ticks)\n",
           ok ? "registered" : "IOAudio2Device::start failed", RATE, CHANNELS, RING_FRAMES, (uint32_t)d->period);
     void *th;
     os_retain(d);
@@ -300,6 +418,8 @@ static void ma_free(struct msmaudio *d)
         os_release(d->ring);
     if (d->inring)
         os_release(d->inring);
+    if (d->controls)
+        os_release(d->controls);
     ((void (*)(void *))VT_SLOTS(IOAudio2Device_vtable)[VT_FREE])(d);
 }
 
@@ -329,6 +449,7 @@ void audio_meta_init(void)
     ma_vt[VT_A2_STOP_IO] = (vfn)ma_stop_io;
     ma_vt[VT_A2_SET_RATE] = (vfn)ma_set_rate;
     ma_vt[VT_A2_SET_FORMAT] = (vfn)ma_set_format;
+    ma_vt[VT_A2_SET_CONTROL] = (vfn)ma_set_control;
     ma_vt[VT_A2_STREAM_MEMORY] = (vfn)ma_stream_memory;
 
     vfn *mvt = VT_SLOTS(OSMetaClass_vtable);
