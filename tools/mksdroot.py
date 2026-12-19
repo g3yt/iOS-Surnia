@@ -17,6 +17,9 @@ this overwrites the whole disk):
     diskutil list                       # find the card, e.g. /dev/disk5
     diskutil unmountDisk /dev/diskN
     sudo dd if=OUT.img of=/dev/rdiskN bs=4m
+
+The partition is only as large as ROOT.hfs; afterwards grow it to fill the
+card, keeping its contents: sudo python3 tools/sd_grow.py
 """
 import argparse
 import os
