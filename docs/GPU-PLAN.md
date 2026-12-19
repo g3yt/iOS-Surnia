@@ -104,5 +104,6 @@ goes to an IOSurface, which msmfb already scans out.
   all of RAM.
 - RBBM_AHB_ERROR_STATUS read 9c after the run. This is probably from the ID
   dump reading unimplemented dwords 3-7; watch it.
-- **G0c (pending):** the GPU writes memory, with CP_MEM_WRITE and the a3xx
-  fence (CP_EVENT_WRITE CACHE_FLUSH_TS), into the ring's own page.
+- **G0c OK:** the GPU writes memory. CP_MEM_WRITE (c0ffee01) and the a3xx
+  fence, CP_EVENT_WRITE CACHE_FLUSH_TS (c0ffee02), both landed at physical
+  addresses in the ring's page. No SMMU faults. **G0 is done.**
