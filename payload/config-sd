@@ -36,3 +36,8 @@ video_display=0
 # 0x802d1e60 idfix record ('IDFX', section 0x8c3, entry written, entry
 # replaced); 0x802d1fe0 launchd execve crumbs; 0x802d1e80 reboot syscall
 # record (rbhook); 0x802d1f00 GIC stats.
+# Two cores (run S5, 2026-12-19: "cpus 2, active 2"). The shim starts core 1
+# only (TZ's multi-cluster boot-address call, shim/src/smp.c) and hands it to
+# iOS; cores 2 and 3 stay powered off: the N94 kernel is 2-core.
+cpus=2
+smp_kernel=1
