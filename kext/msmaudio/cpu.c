@@ -126,6 +126,81 @@ static void read_regs(void)
     }
 }
 
+/*
+ * The shim's persistent log (shim/include/plog.h): two slots at 0xBFF00000
+ * (0xF8000 bytes in all, up to the SMP bring-up table), each a header and a
+ * ring. This boot's slot is the one with the higher boot count. Its "smp"
+ * lines (TZ boot-address call, cores parked, the hand-off) are only shown on
+ * screen before the jump otherwise; run S1's mailbox was empty and only these
+ * say why. Kept in smp_lines and printed with every report.
+ */
+#define PLOG_PHYS  0xBFF00000u
+#define PLOG_LEN   0xF8000u
+#define PLOG_MAGIC 0x474C5053u
+static char smp_lines[1024];
+static unsigned smp_len, plog_boot, plog_head;
+
+static void plog_smp_scan(void)
+{
+    volatile uint8_t *base = (volatile uint8_t *)ml_io_map(PLOG_PHYS, PLOG_LEN);
+    if (!base)
+        return;
+    uint32_t slot = (PLOG_LEN / 2) & ~3u;
+    volatile uint32_t *h = 0;
+    for (int i = 0; i < 2; i++) {
+        volatile uint32_t *c = (volatile uint32_t *)(base + i * slot);
+        if (c[0] == PLOG_MAGIC && c[7] == ~PLOG_MAGIC && (!h || c[2] > h[2]))
+            h = c;
+    }
+    if (!h)
+        return;
+    plog_boot = h[2];
+    uint32_t cap = h[3], head = h[4];
+    plog_head = head;
+    if (cap != slot - 32u)
+        return;
+    volatile uint8_t *d = (volatile uint8_t *)(h + 8);
+    uint32_t start = head > cap ? head - cap : 0;
+    char line[160];
+    unsigned n = 0;
+    for (uint32_t i = start; i < head; i++) {
+        char ch = (char)d[i % cap];
+        if (ch == '\n' || n == sizeof line - 1) {
+            line[n] = 0;
+            int hit = 0;
+            for (unsigned k = 0; k + 3 <= n; k++)
+                if ((line[k] == 's' && line[k + 1] == 'm' && line[k + 2] == 'p') ||
+                    (line[k] == 'c' && line[k + 1] == 'p' && line[k + 2] == 'u'))
+                    hit = 1;
+            if (hit && smp_len + n + 2 < sizeof smp_lines) {
+                for (unsigned k = 0; k < n; k++)
+                    smp_lines[smp_len++] = line[k];
+                smp_lines[smp_len++] = '\n';
+            }
+            n = 0;
+        } else if (ch >= 32 && ch < 127) {
+            line[n++] = ch;
+        }
+    }
+    smp_lines[smp_len] = 0;
+}
+
+static void plog_smp_report(void)
+{
+    IOLog("msmcpu: shim log boot %u (%u bytes), its smp/cpu lines:\n", plog_boot, plog_head);
+    char one[160];
+    unsigned n = 0;
+    for (unsigned i = 0; i < smp_len; i++) {
+        if (smp_lines[i] == '\n' || n == sizeof one - 1) {
+            one[n] = 0;
+            IOLog("msmcpu:   %s\n", one);
+            n = 0;
+        } else {
+            one[n++] = smp_lines[i];
+        }
+    }
+}
+
 static uint32_t best_mhz(void)
 {
     uint32_t best = 0;
@@ -141,6 +216,7 @@ void cpu_probe(void)
 {
     apcs = (volatile uint32_t *)ml_io_map(APCS_PHYS, 0x1000);
     pll = (volatile uint32_t *)ml_io_map(A53PLL_PHYS, 0x1000);
+    plog_smp_scan();
     pmu_on();
     r.mhz_before = best_mhz();
     r.boost = cpu_boost();
@@ -159,4 +235,5 @@ void cpu_report(void)
           "status %08x\n",
           r.mhz, r.mhz_before, r.boost, r.mux_cmd, r.mux_cfg, src, (hid + 1) / 2, (hid + 1) % 2 ? 5 : 0, r.pll_mode, r.pll_l & 0xffu,
           (r.pll_l & 0xffu) * 192u / 10u, r.pll_status);
+    plog_smp_report();
 }
