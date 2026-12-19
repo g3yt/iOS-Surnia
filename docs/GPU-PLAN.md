@@ -145,3 +145,11 @@ What this means for surnia (replaces the G1-G4 approach above):
 - Two armv7 test programs (ir3_disasm, ir3_delay_test) link against iOS 6.
 - **Every symbol Mesa needs is defined by iOS 6 or by our libraries, except the 20 drm\* calls.** Those are the libdrm stand-in, step 3.
 - Not yet tested: running anything on the phone (that needs step 2's kernel user client).
+
+## Step 2: kernel service + user client (2026-12-19, kext/msmaudio/gpusvc.c, gpuuc.c)
+
+- **Run G2a:** the MSMGPU service starts at boot.
+  - It took a 64 MB contiguous pool and kept the CP running.
+  - The kernel self-test passed: an IB submitted through the real path wrote c0ffee42 and 5eedbeef, and the fence retired in 594 us.
+  - From user space (gputest), these work: version (msm 1.7), the params (306, chip id 03000600, 128 KB GMEM), GEM_NEW, the write-combined mapping, zeroed buffers, an 8 MB buffer (30 ms), and closed handles being refused.
+  - SUBMIT failed with kIOReturnBadArgument. 10B329's copyin takes a 32-bit user address (r0), not a 64-bit user_addr_t; fixed.

@@ -118,9 +118,11 @@ uint32_t ml_io_map(uint32_t phys, uint32_t size);
 uint64_t mach_absolute_time(void);
 void nanoseconds_to_absolutetime(uint64_t ns, uint64_t *abs);     /* r0:r1, r2 */
 void absolutetime_to_nanoseconds(uint64_t abs, uint64_t *ns);     /* r0:r1, r2 */
-/* From the current task; user_addr_t is 64-bit even here (r0:r1). 0 = copied. */
-int copyin(uint64_t uaddr, void *kaddr, uint32_t len);
-int copyout(const void *kaddr, uint64_t uaddr, uint32_t len);
+/* From the current task. 0 = copied. The user address is 32-bit here (r0;
+ * 10B329's copyin: r0 user address, r1 kernel buffer, r2 length; run G2a
+ * failed every submit with the user_addr_t 64-bit prototype). */
+int copyin(uint32_t uaddr, void *kaddr, uint32_t len);
+int copyout(const void *kaddr, uint32_t uaddr, uint32_t len);
 int mach_msg_send_from_kernel_with_options_legacy(void *msg, uint32_t size,
                                                   uint32_t options, uint32_t timeout);
 void ipc_port_release_send(ipc_port_t);

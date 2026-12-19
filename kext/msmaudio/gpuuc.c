@@ -195,7 +195,8 @@ static IOReturn submit(struct guc *u, struct drm_msm_gem_submit *s)
     if ((bo_bytes && (!ubo || !bos)) || !ucmd)
         goto out;
     rc = kIOReturnBadArgument;
-    if ((bo_bytes && copyin(s->bos, ubo, bo_bytes)) || copyin(s->cmds, ucmd, cmd_bytes))
+    if ((s->bos >> 32) || (s->cmds >> 32) || (bo_bytes && copyin((uint32_t)s->bos, ubo, bo_bytes)) ||
+        copyin((uint32_t)s->cmds, ucmd, cmd_bytes))
         goto out;
 
     struct gbo *ib[MAX_CMDS];
