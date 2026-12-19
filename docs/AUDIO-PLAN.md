@@ -685,3 +685,24 @@ minute). So with the system running, the eraser kept the ring at the marker
 and the digital gain was in effect, yet the tone played loud: it comes from
 the codec/speaker path reacting to the constant input, not from ring data.
 That fits the marker (DC) explanation; the fill is 0 again (d1cca8e).
+
+### Run H1k (2026-12-19): no tone (marker 0); the HAL never confirmed the sample rate
+
+The speaker volume follows the volume buttons (45..60; master stays 1).
+IO ran twice, the ring stayed zero (uncached scans). syslog:
+
+    SynchronizePropertyData(): timed out waiting 2000 milliseconds for property data to be set for property [nsrt/glob...]
+    SetSampleRateSynchronously(): Error 'what' setting sample rate to 48000.000000 Hz on HAL device 40 with UID "Codec"
+    <SystemSoundServer> audio device's sample rate is 0; forcing to 44100
+    AQMEIO_Base::DoStartIO: timeout
+    CA_UISoundClient::StartPlaying: AddRunningClient failed (status = -66681)
+
+So no sound was ever mixed: the HAL sets the nominal rate, then waits for
+its listeners, which only a notification from the driver fires. From
+10B329: IOAudio2Device slot 213 sends one IOAudio2Notification by Mach
+message (word 0 = its r2, 1 = r1, 2 = r3, 3-7 = stack); CoreAudio's
+HAL_IOA2PhysicalDevice::ConnectionNotificationPortCallBack reads 32-byte
+entries, object ID 0 = the device, and _HandleDeviceNotification switches on
+the type: 'prop' (selector, scope, element: fires that property's
+listeners), 'conf' (re-read the configuration), 'goin' (running), 'halt'.
+set rate now accepts 48 kHz only and sends ('prop', 0, 'nsrt', 'glob', 0).

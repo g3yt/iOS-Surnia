@@ -22,6 +22,7 @@
 
 /* IOAudio2Device vtable slots (IOService's 206, then the family's 21). */
 enum {
+    VT_A2_NOTIFY = 213,       /* send the HAL one IOAudio2Notification: (type, object ID, w2, w3..w7) */
     VT_A2_START_IO = 207,     /* user-client method 0 */
     VT_A2_STOP_IO = 208,      /* method 1 */
     VT_A2_STATUS = 210,       /* the shared status block's bytes (40, at +0x58) */
@@ -34,6 +35,7 @@ enum {
     VT_A2_SLOTS = 227,
 };
 #define SIZEOF_IOAUDIO2DEVICE 0x6cu
+#define FCC(a, b, c, e) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(e))
 
 /* The one format: 48 kHz, 16-bit signed, packed, stereo. 48 kHz because
  * the hardware's clocks make it from the crystal alone (hw.c). */
@@ -260,11 +262,29 @@ static IOReturn ma_stop_io(struct msmaudio *d)
 
 /* Only 44.1 kHz exists; the request is logged (as raw words: whether the
  * HAL sends a double or 32.32 is not known yet) and accepted. */
+/* Tell the HAL a device property changed. CoreAudio's HAL_IOA2Physical-
+ * Device reads each 32-byte entry as (object ID, type, ...); object 0 is
+ * the device, and type 'prop' carries (selector, scope, element) and fires
+ * that property's listeners (_HandleDeviceNotification, 10B329). Slot 213
+ * puts its r2 in word 0, r1 in word 1, r3 in word 2, the stack in 3-7. */
+static void notify_property(struct msmaudio *d, uint32_t selector, uint32_t scope, uint32_t element)
+{
+    ((void (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))
+         VT_SLOTS(IOAudio2Device_vtable)[VT_A2_NOTIFY])(d, FCC('p','r','o','p'), 0, selector, scope, element, 0, 0, 0);
+}
+
+/* Only 48 kHz exists (the request is a 32.32 rate: 0, 0xbb80). The HAL
+ * waits up to 2 s for the nominal rate's listeners after setting it (run
+ * H1k: "SynchronizePropertyData(): timed out ... [nsrt/glob]", then "sample
+ * rate is 0" and every sound failed to start), so the change is notified. */
 static IOReturn ma_set_rate(struct msmaudio *d, const uint32_t *in, uint32_t size)
 {
     if (size != 8)
         return kIOReturnBadArgument;
     note(d, "set rate", in[0], in[1]);
+    if (in[1] != RATE)
+        return kIOReturnUnsupported;
+    notify_property(d, FCC('n','s','r','t'), FCC('g','l','o','b'), 0);
     return kIOReturnSuccess;
 }
 
@@ -392,7 +412,6 @@ static void put(void *array_or_dict, void *obj)
  * VirtualAudio's initial route throws 'nort' (run A7). The microphone port
  * needs the input data source 'imic'. dB values are 32.32 fixed point.
  */
-#define FCC(a, b, c, e) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(e))
 #define DB(x) ((uint64_t)(int64_t)(x) << 32)
 /* A control's ID is its position in the array plus 1 (run A11 set IDs 10
  * and 11, which existed only by position), so both readings agree. */
