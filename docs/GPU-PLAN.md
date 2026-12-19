@@ -107,3 +107,28 @@ goes to an IOSurface, which msmfb already scans out.
 - **G0c OK:** the GPU writes memory. CP_MEM_WRITE (c0ffee01) and the a3xx
   fence, CP_EVENT_WRITE CACHE_FLUSH_TS (c0ffee02), both landed at physical
   addresses in the ring's page. No SMMU faults. **G0 is done.**
+
+## What the references do (read 2026-12-19, before G1)
+
+| | m0xnu (iOS 9, Mali-400) | ios-xnu-combo (iOS 12, Adreno 430) | iOSOniPodNano (iOS 2-10, MBX Lite) |
+|---|---|---|---|
+| Kernel | stock kernelcache; IMGSGX's service kept, its start/user client replaced (tools/xnushim/gpu.c) | XNU built from source; own OP2GPU driver with an msm_drm-like user-client ABI | XNU built from source; own AppleMBXDevice (Shared + Context user clients) |
+| Userland layer replaced | the gld driver bundle (IOGLESBundleName), 129 gld* stubs; GL itself is hooked by writing trampolines into EAGLContextPrivate's GLIFunctionDispatch (+0x14) and swizzling EAGLContext present/IOSurface methods | the Metal plug-in (OP2Metal), on a C library (op2mtl) built from Mesa fd4 + an AIR front end | **the GL engine bundle** (OpenGLES.framework/MBXGLEngine.bundle): its own gli* entry points and GLIFunctionDispatch, slot numbers checked against **iOS 6.1.6** |
+| GL implementation | Mesa st_mesa + lima (full Mesa GL ES) | Mesa gallium fd4 + ir3 | Apple's own MBX engine, with a GLES2 -> GLES1.1 translation |
+| Memory / display | fixed work area at a physical address; zero-copy IOSurface <-> scanout tricks | BOs mapped write-combined; IOSurface import (kOP2Surface); CA renders into IOSurfaces, which the FB path swaps | IOSurface lookup in the kernel; zero-copy DSI scanout |
+| Licence | **GPLv3** (borrow the design, not the code) | APSL (XNU); userland/op2gpu MIT (from hakios) | **MIT** |
+| Result | SpringBoard, Safari, 3D apps on the GPU | home screen composited; apps partly | GPU acceleration on iOS 4-6 |
+
+What this means for surnia (replaces the G1-G4 approach above):
+
+- **The layer to replace on iOS 6 is the GL engine (gli*), not the gld driver.**
+  - m0xnu replaced gld, then still had to bypass Apple's GLEngine by patching its private dispatch, through iOS 9 struct offsets.
+  - iOSOniPodNano shows the engine level on iOS 6 itself. It gives the gli* exports (gliInitializeLibrary, gliGetVersion, gliChoosePixelFormat, gliCreateContext[WithShared], gliDestroyContext, gliAttachDrawable[WithOptions], gliSet/GetInteger, gliGet/SetAttribute, gliCopyAttributes, gliGetMemoryAnnotationList, gliBindViewES, gliPresentViewES) and the GLIFunctionDispatch slot numbers.
+  - A surnia engine bundle can fill that dispatch from Mesa's GL ES state tracker over freedreno a3xx. All of GL is then Mesa's, and IOSurface attach and present are ours.
+  - Still to check: which engine bundle iOS 6 on N94 loads (GLEngine.bundle) and its exact gli ABI in 10B329.
+- **Kernel ABI: msm_drm-like, as ios-xnu-combo/hakios.** GEM new/info/close, submit, wait-fence and get-param. Mesa's freedreno drm backend then runs over a thin libdrm stand-in (like m0xnu's drm_mali.c).
+  - ios-xnu-combo's userland/op2gpu (MIT) already speaks type-3 PM4, the same packet type as our a3xx, and has host tests against a fake GPU.
+- **Kernel side:** our own IOService and user client in a kext (G0's code grows into it).
+  - Whether Apple's IMGSGX543 service must stay alive is still open. m0xnu kept it so that userland which probes for the accelerator still finds it. That gets checked when G1 starts: who opens IOAcceleratorES or reads IOGLESBundleName once the engine is ours.
+- **Display:** CA renders into IOSurfaces, which msmfb already scans out (ios-xnu-combo G5a: no drawables, no presentDrawable).
+- **Shader compiles** cost about 0.7 s per pipeline on the 8994 (ir3). On a 1 GHz A53 that will be worse, so expect to cache compiled shaders.
