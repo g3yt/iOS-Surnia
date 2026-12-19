@@ -40,4 +40,13 @@ void gpu_meta_init(void);
 void gpu_meta_fini(void);
 void gpu_report(void);
 
+/* smmu.c: the GPU SMMU (translation for non-contiguous memory) */
+int gpu_smmu_prepare(void);
+void gpu_smmu_enable(void);
+void gpu_smmu_result(int ok, uint32_t in_target, uint32_t in_original);
+int gpu_smmu_on(void);
+int gpu_smmu_map(uint32_t va, const uint32_t *pa, uint32_t n);
+void gpu_smmu_unmap(uint32_t va, uint32_t n);
+void gpu_smmu_report(void);
+
 #endif

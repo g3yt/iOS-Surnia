@@ -223,7 +223,7 @@ $(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/
 # kext/msmfb's kern.h and link script; it imports from the kernel only.
 AUDIO_BASE := 0x80ae9000
 AUDIO_DIR  := kext/msmaudio
-AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c
+AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c
 AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
 # IOAudio2Family 1.0 (no symbol table): IOAudio2Device's gMetaClass, vtable
 # symbol and constructor, and the family's format/stream dictionary builders

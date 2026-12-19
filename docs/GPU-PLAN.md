@@ -284,3 +284,35 @@ Next:
    `sudo SURNIA_CA_GPU=off tools/sd_update.sh` reverts it).
 2. Make the copies zero-copy by importing IOSurface memory into the GPU
    (kernel).
+
+### Run C3 (2026-12-19): backboardd on the engine, and the native path
+
+The first run that drew backboardd on the GPU looked slow and flickery. Only
+4 readbacks and 19 display swaps happened in about 50 s, and copying took 2%
+of the time. Something else stalls backboardd between frames. The suspect is
+shader compilation (Mesa is built with `-Dshader-cache=disabled`; another
+port measured about 0.7 s per CoreAnimation pipeline). gpu/gli/timing.c now
+logs slow calls (draws, compiles, links, uploads, flushes) and a 5 s summary,
+and every engine log line carries seconds since start.
+
+The native, zero-copy path. All IOSurfaces live in scattered pages: the
+display surfaces are backboardd's own IOSurfaces, which msmfb copies into its
+flip buffer on each swap. The GPU SMMU therefore has to translate. The stages:
+
+- **N1, SMMU on** (kext/msmaudio/smmu.c): short-descriptor tables, identity
+  for RAM from 0x80000000 (everything that works now keeps working), and a
+  window below it for imports. It is proved at boot by the GPU itself: a
+  write to a remapped page must land in the page it is remapped to.
+  Otherwise it falls back to bypass.
+- **N2, import:** a user-client call wires an IOSurface's pages
+  (IOMemoryDescriptor::withAddressRange), maps them into the window and
+  returns a GEM handle. The engine wraps it as a Mesa resource
+  (`resource_from_handle`) and binds it with `glEGLImageTargetTexture2DOES`
+  through the frontend's get_egl_image. With that, layer textures and the
+  screen are read and drawn in place. a3xx needs a 128-byte row pitch; other
+  surfaces keep the copy.
+- **N3, sync and caches:** wait for the GPU before a surface goes to the
+  display, and clean CPU-written surfaces before a submit that reads them.
+- **N4:** CAEAGLLayer apps render straight into their layer's surface;
+  later, MDP scan-out directly from the surface (MDP SMMU), with no msmfb
+  copy.

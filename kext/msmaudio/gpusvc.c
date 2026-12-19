@@ -330,9 +330,62 @@ out:
     gpu_bo_put(dst);
 }
 
+/*
+ * The SMMU proof (smmu.c): buffer A's page is remapped to buffer B, then the
+ * GPU writes to A's address. With translation working the word lands in B
+ * and A stays zero; in bypass it lands in A (harmless either way). A hang
+ * (the walk failing for the ring itself): translation off and a GPU reset.
+ */
+#define SMMU_W 0x600DCAFEu
+
+static void smmu_selftest(void)
+{
+    if (gpu_smmu_prepare())
+        return;
+    struct gbo *ibo = gpu_bo_new(PAGE, MSM_BO_WC), *a = gpu_bo_new(PAGE, MSM_BO_WC),
+               *b = gpu_bo_new(PAGE, MSM_BO_WC);
+    if (!ibo || !a || !b || gpu_smmu_map(a->phys, &b->phys, 1)) {
+        gpu_smmu_result(0, 0, 0);
+        goto out;
+    }
+    uint32_t *ib = (uint32_t *)ibo->va, n = 0;
+    ib[n++] = 0xC0000000u | (1u << 16) | (CP_MEM_WRITE << 8);
+    ib[n++] = a->phys;
+    ib[n++] = SMMU_W;
+    flush_dcache((uint32_t)(uintptr_t)ib, n * 4u, 0);
+    __asm__ volatile("dsb sy" ::: "memory");
+    gpu_smmu_enable();
+
+    uint32_t off = 0, bytes = n * 4u;
+    struct gbo *bos[3] = { ibo, a, b };
+    uint64_t t0 = gpu_now_ns();
+    gpu_lock();
+    uint32_t seq = gpu_submit_locked(&ibo, &off, &bytes, 1, bos, 3);
+    gpu_unlock();
+    int done = seq && gpu_wait(seq, t0 + 500000000ull) == kIOReturnSuccess;
+    volatile uint32_t *wa = (volatile uint32_t *)a->va, *wb = (volatile uint32_t *)b->va;
+    flush_dcache((uint32_t)(uintptr_t)wa, 32, 0);
+    flush_dcache((uint32_t)(uintptr_t)wb, 32, 0);
+    int ok = done && wb[0] == SMMU_W && wa[0] == 0;
+    if (!done)
+        LOG("smmu: the test submit %u did not finish", seq);
+    gpu_smmu_result(ok, wb[0], wa[0]);
+    if (!done) {
+        gpu_hw_dump("smmu test");
+        gpu_hw_recover();
+    } else if (ok) {
+        gpu_smmu_unmap(a->phys, 1);
+    }
+out:
+    gpu_bo_put(ibo);
+    gpu_bo_put(a);
+    gpu_bo_put(b);
+}
+
 void gpu_report(void)
 {
     gpu_hw_report();
+    gpu_smmu_report();
     LOG("pool %u MB at %08x, %u of %u pages used (peak %u); self-test %d (%u us; %08x %08x)",
         g.pages * PAGE >> 20, g.phys, g.used, g.pages, g.peak, g.selftest, g.selftest_us, g.w0, g.w1);
 }
@@ -359,6 +412,8 @@ static int gsvc_start(struct gsvc *s, void *provider)
     }
     g.ready = 1;
     selftest();
+    if (g.selftest == 1)
+        smmu_selftest();
     gpu_report();
     IOService_registerService(s, 0);
     return 1;

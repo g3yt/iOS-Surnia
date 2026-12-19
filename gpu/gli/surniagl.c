@@ -52,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -158,13 +159,20 @@ void gli_log(const char *fmt, ...)
         if (file)
             fseek(file, 0, SEEK_END);
     }
+    /* seconds since the first line: gaps show where a process stalls */
+    static struct timeval t0;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    if (!t0.tv_sec)
+        t0 = tv;
+    double secs = (double)(tv.tv_sec - t0.tv_sec) + (tv.tv_usec - t0.tv_usec) / 1e6;
     FILE *to[2] = { stderr, file };
     for (int i = 0; i < 2; i++) {
         if (!to[i])
             continue;
         va_list ap;
         va_start(ap, fmt);
-        fputs("surniagl: ", to[i]);
+        fprintf(to[i], "surniagl: [%8.3f] ", secs);
         vfprintf(to[i], fmt, ap);
         fputc('\n', to[i]);
         fflush(to[i]);
@@ -498,9 +506,11 @@ EXPORT int gliCreateContextWithShared(GLIContext *out, struct gli_pixel_format *
     pthread_mutex_unlock(&lock);
     gli_fill_dispatch(dispatch);
     gli_iosurface_fill(dispatch);
+    gli_timing_fill(dispatch);
     if (dispatch2) {
         gli_fill_dispatch(dispatch2);
         gli_iosurface_fill(dispatch2);
+        gli_timing_fill(dispatch2);
     }
     gli_log("context %p: GL ES %s", (void *)c, api == GLI_API_ES2 ? "2.0" : "1.1");
     *out = c;

@@ -43,4 +43,7 @@ int gli_iosurface_attach(GLIContext c, const GLint *v);
 int gli_iosurface_invert(GLIContext c, const GLint *v);
 void gli_iosurface_fill(void **dispatch);
 
+/* timing.c: where the time goes (installed after the other hooks) */
+void gli_timing_fill(void **dispatch);
+
 #endif
