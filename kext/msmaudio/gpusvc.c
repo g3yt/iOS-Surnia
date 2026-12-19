@@ -16,8 +16,8 @@
  * (reaped on every allocation and submit).
  *
  * Fences are polled (no GPU interrupt yet): a short spin, then 1 ms sleeps.
- * A wait that passes 2 s logs the CP state once (gpu_hw_dump) and resets the
- * GPU (gpu_hw_recover): the hung work is lost, everything after it runs.
+ * A wait that passes 2 s logs the CP state once (gpu_hw_dump); at 6 s it resets
+ * the GPU (gpu_hw_recover): the hung work is lost, everything after it runs.
  *
  * At start a self-test runs a command buffer through the real submit path:
  * two CP_MEM_WRITEs into a second buffer, then the fence.
@@ -48,7 +48,7 @@ static struct {
     int ready;
     int selftest;           /* 1 OK; < 0 the step that failed */
     uint32_t selftest_us, w0, w1;
-    uint32_t dumped_seq;
+    uint32_t dumped_seq, reset_seq;
 } g;
 
 void gpu_lock(void) { lck_mtx_lock(g.lock); }
@@ -216,6 +216,25 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
         iova[i] = ib[i]->phys + off[i];
         ndw[i] = bytes[i] / 4u;
     }
+    /* Every buffer of the submit cleaned from the data cache to RAM (by the
+     * pool's kernel alias; the caches are physically tagged), in case user
+     * space's mappings are cached despite kIOMapWriteCombineCache: the first
+     * GL submit of a process hung the GPU (G5b-G5d) as if the GPU read stale
+     * commands or shaders. Timed, to see what it costs. */
+    static uint32_t flushes;
+    uint64_t f0 = gpu_now_ns();
+    uint32_t fbytes = 0;
+    for (unsigned i = 0; i < n; i++) {
+        flush_dcache((uint32_t)(uintptr_t)ib[i]->va, ib[i]->size, 0);
+        fbytes += ib[i]->size;
+    }
+    for (unsigned i = 0; i < nbos; i++) {
+        flush_dcache((uint32_t)(uintptr_t)bos[i]->va, bos[i]->size, 0);
+        fbytes += bos[i]->size;
+    }
+    if (++flushes <= 3 || flushes % 1000 == 0)
+        LOG("submit flush %u: %u buffers, %u KB in %u us", flushes, n + nbos, fbytes / 1024u,
+            (uint32_t)((gpu_now_ns() - f0) / 1000u));
     reap();
     uint32_t seq = gpu_hw_submit(iova, ndw, n);
     if (!seq)
@@ -247,7 +266,11 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
         if (now - start > 2000000000ull && g.dumped_seq != seq) {
             g.dumped_seq = seq;
             gpu_hw_dump("fence not retired after 2 s");
-            /* A hang: reset the GPU (gpu_hw_recover retires every fence). */
+        }
+        /* A hang: reset the GPU (gpu_hw_recover retires every fence), 4 s
+         * after the report, so surniamon (every 3 s) has saved it first. */
+        if (now - start > 6000000000ull && g.reset_seq != seq) {
+            g.reset_seq = seq;
             gpu_lock();
             if (!gpu_retired(seq))
                 gpu_hw_recover();
