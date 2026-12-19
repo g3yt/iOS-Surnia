@@ -35,15 +35,20 @@ enum {
 };
 #define SIZEOF_IOAUDIO2DEVICE 0x6cu
 
-/* The one format: 44.1 kHz, 16-bit signed, packed, stereo. */
-#define RATE            44100u
+/* The one format: 48 kHz, 16-bit signed, packed, stereo. 48 kHz because
+ * the hardware's clocks make it from the crystal alone (hw.c). */
+#define RATE            48000u
 #define CHANNELS        2u
 #define BYTES_PER_FRAME (2u * CHANNELS)
 #define FMT_LPCM        0x6c70636du   /* 'lpcm' */
 #define FMT_FLAGS       12u           /* kAudioFormatFlagIsSignedInteger | IsPacked */
 #define RATE_32_32      ((uint64_t)RATE << 32)   /* how IOAudio2 dictionaries hold a rate */
 
-/* The ring: 8192 frames (186 ms); one zero timestamp per wrap. */
+/* The ring: 8192 frames (171 ms); one zero timestamp per wrap. The output
+ * ring is what the LPAIF DMA plays (hw.c): physically contiguous and
+ * write-combined, for the DMA engine and the HAL's writes to agree without
+ * cache maintenance. The kernel clock and the I2S clock come from the same
+ * crystal, so the computed timestamps stay locked to the DMA. */
 #define RING_FRAMES     8192u
 #define RING_BYTES      (RING_FRAMES * BYTES_PER_FRAME)
 #define IO_FRAMES       512u          /* "io buffer frame size" */
@@ -69,6 +74,8 @@ struct msmaudio {
     uint32_t nstarts;           /* start IO calls */
     volatile uint32_t wraps;    /* ring wraps the clock has timed, all runs */
     const char *uid;            /* "Codec", or "Voice" for the msm-voice personality */
+    uint32_t ring_phys;         /* the output ring's physical address (0: not contiguous) */
+    int hw;                     /* this device drives the speaker (the Codec, once hw_init succeeded) */
 };
 
 /* The status block's first 16 bytes, as AppleARMDMAAudioDevice writes them. */
@@ -128,6 +135,8 @@ static IOReturn ma_start_io(struct msmaudio *d)
     if (rc || !ts)
         return rc ? rc : kIOReturnNoMemory;
     d->gen++;
+    if (d->hw)
+        hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
     d->t0 = mach_absolute_time();
     ts->sample_time = 0;
     ts->host_time = d->t0;
@@ -145,7 +154,9 @@ static IOReturn ma_start_io(struct msmaudio *d)
 static IOReturn ma_stop_io(struct msmaudio *d)
 {
     d->gen++;
-    note(d, "stop IO", 0, 0);
+    if (d->hw)
+        hw_stop();
+    note(d, "stop IO", 0, hw_position());
     return ((IOReturn(*)(void *))VT_SLOTS(IOAudio2Device_vtable)[VT_A2_STOP_IO])(d);
 }
 
@@ -173,7 +184,7 @@ static IOReturn ma_stream_memory(struct msmaudio *d, uint32_t stream, IOOptionBi
     void *ring = stream == STREAM_ID ? d->ring : stream == IN_STREAM_ID ? d->inring : 0;
     if (!ring)
         return kIOReturnNotFound;
-    *options = 1;   /* as AppleARMDMAAudioDevice: kIOMapAnywhere, default cache */
+    *options = 1 | kIOMapWriteCombineCache;   /* kIOMapAnywhere; uncached, as the DMA reads it */
     os_retain(ring);
     *md = ring;
     return kIOReturnSuccess;
@@ -441,18 +452,41 @@ static void status_thread(void *arg, int wait_result)
     for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
         IOSleep((at[i] - t) * 1000);
         t = at[i];
-        IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u\n", d->uid, t, d->ncalls, d->nstarts,
-              d->wraps, d->base[0x54 - sizeof(vfn *)] & 1);
+        IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u, DMA at %d\n", d->uid, t,
+              d->ncalls, d->nstarts, d->wraps, d->base[0x54 - sizeof(vfn *)] & 1, d->hw ? hw_position() : -1);
     }
+    os_release(d);
+    thread_terminate(current_thread());
+}
+
+/* The speaker, brought up a few seconds after the device starts (the
+ * display kext's SPMI driver must be running), with a test tone. */
+static void hw_thread(void *arg, int wait_result)
+{
+    struct msmaudio *d = arg;
+    IOSleep(3000);
+    int16_t *ring = IOBufferMemoryDescriptor_getBytesNoCopy(d->ring);
+    if (hw_init(ring, d->ring_phys, RING_FRAMES) == 0)
+        d->hw = 1;
+    IOLog("MSMAudio %s: speaker %s\n", d->uid, d->hw ? "ready" : "not available (silent device)");
     os_release(d);
     thread_terminate(current_thread());
 }
 
 static int ma_start(struct msmaudio *d, void *provider)
 {
-    d->ring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
+    /* contiguous below 4 GiB, page aligned, write-combined */
+    d->ring = IOBufferMemoryDescriptor_inTaskWithPhysicalMask(
+        kernel_task, kIOMemoryKernelUserShared | kIODirectionInOut | kIOMapWriteCombineCache, RING_BYTES,
+        0xfffff000ull);
     d->inring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
     d->uid = "Codec";
+    if (d->ring) {
+        uint32_t len = 0;
+        d->ring_phys = IOGeneralMemoryDescriptor_getPhysicalSegment(d->ring, 0, &len, kIOMemoryMapperNone);
+        if (len < RING_BYTES)
+            d->ring_phys = 0;
+    }
     if (!d->ring || !d->inring || !publish(d)) {
         IOLog("MSMAudio: no memory\n");
         return 0;
@@ -471,6 +505,14 @@ static int ma_start(struct msmaudio *d, void *provider)
         thread_deallocate(th);
     else
         os_release(d);
+    IOLog("MSMAudio %s: output ring at %08x\n", d->uid, d->ring_phys);
+    if (ok && d->ring_phys && !IORegistryEntry_getProperty(d, "msm-voice")) {
+        os_retain(d);
+        if (kernel_thread_start(hw_thread, d, &th) == 0)
+            thread_deallocate(th);
+        else
+            os_release(d);
+    }
     return ok;
 }
 

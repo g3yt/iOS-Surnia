@@ -187,7 +187,7 @@ $(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/
 # kext/msmfb's kern.h and link script; it imports from the kernel only.
 AUDIO_BASE := 0x80ae9000
 AUDIO_DIR  := kext/msmaudio
-AUDIO_C    := kmod.c audio.c
+AUDIO_C    := kmod.c audio.c hw.c
 AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
 # IOAudio2Family 1.0 (no symbol table): IOAudio2Device's gMetaClass, vtable
 # symbol and constructor, and the family's format/stream dictionary builders
@@ -199,11 +199,16 @@ $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
 	$(CC) $(KEXT_CFLAGS) -Os -I$(AUDIO_DIR) -c $< -o $@
-$(OUT)/audio/imports.ld: $(AUDIO_OBJS) $(N94)/kernelcache.patched tools/kimports.py
+# The audio kext calls the display kext's SPMI driver (one arbiter lock for
+# both) by address: both kexts are prelinked at fixed addresses.
+AUDIO_FB_SYMS := spmi_read spmi_write
+$(OUT)/audio/imports.ld: $(AUDIO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf tools/fbsyms.py
 	$(NM) -u $(AUDIO_OBJS) > $(OUT)/audio/undefined.txt
 	$(NM) --defined-only $(AUDIO_OBJS) > $(OUT)/audio/defined.txt
+	$(NM) $(OUT)/msmfb.elf > $(OUT)/audio/fbsyms.txt
+	$(PYTHON) -I tools/fbsyms.py $(OUT)/audio/fbsyms.txt $(AUDIO_FB_SYMS) > $(OUT)/audio/fbsyms.args
 	$(PYTHON) -I tools/kimports.py $(N94)/kernelcache.patched $(OUT)/audio/undefined.txt \
-	    $(OUT)/audio/defined.txt $@ $(AUDIO_EXTRA)
+	    $(OUT)/audio/defined.txt $@ $(AUDIO_EXTRA) `cat $(OUT)/audio/fbsyms.args`
 $(OUT)/msmaudio.elf: $(AUDIO_OBJS) $(OUT)/audio/imports.ld $(KEXT_DIR)/kext.ld
 	$(CC) $(KEXT_CFLAGS) -static -Wl,--defsym=KEXT_BASE=$(AUDIO_BASE) -T $(KEXT_DIR)/kext.ld \
 	    -Wl,--no-warn-rwx-segments -Wl,--no-enum-size-warning -Wl,-Map=$(OUT)/msmaudio.map $(AUDIO_OBJS) \

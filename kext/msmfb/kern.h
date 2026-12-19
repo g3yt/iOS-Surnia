@@ -284,6 +284,15 @@ void *OSArray_getObject(const void *self, unsigned i) KSYM("_ZNK7OSArray9getObje
 void *OSString_withCString(const char *s) KSYM("_ZN8OSString11withCStringEPKc");
 void *IOBufferMemoryDescriptor_withOptions(IOOptionBits options, uint32_t capacity, uint32_t alignment)
     KSYM("_ZN24IOBufferMemoryDescriptor11withOptionsEmjj");
+/* Physically contiguous below the mask (audio DMA), and a segment's physical address. */
+extern void *kernel_task;
+void *IOBufferMemoryDescriptor_inTaskWithPhysicalMask(void *task, IOOptionBits options, uint64_t capacity,
+                                                      uint64_t mask)
+    KSYM("_ZN24IOBufferMemoryDescriptor22inTaskWithPhysicalMaskEP4taskmyy");
+uint32_t IOGeneralMemoryDescriptor_getPhysicalSegment(void *self, uint32_t offset, uint32_t *length,
+                                                      IOOptionBits options)
+    KSYM("_ZN25IOGeneralMemoryDescriptor18getPhysicalSegmentEmPmm");
+#define kIOMemoryMapperNone 0x800u
 void *IOBufferMemoryDescriptor_getBytesNoCopy(void *self) KSYM("_ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv");
 #define kIOMemoryKernelUserShared 0x00010000u
 

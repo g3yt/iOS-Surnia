@@ -475,3 +475,38 @@ aside like the mobile ones.
 
 **Step 1 (the iOS side) is done.** Next is step 2: real output, LPASS +
 the PM8916 codec, feeding the speaker from MSMAudio's ring.
+
+## Step 3: the speaker (2026-12-19, built for run H1)
+
+kext/msmaudio/hw.c drives the speaker path from the CPU, as mainline Linux
+does without the DSP (sources: lpass-apq8016/-cpu/-platform.c,
+msm8916-wcd-digital/-analog.c, gcc-msm8916.c; speaker routing as in
+postmarketOS's MSM8916 UCM):
+
+    ring -> LPAIF RDMA 0 (0x7708000 + 0x8400) -> primary MI2S (0x1000),
+    16-bit stereo 48 kHz -> digital codec (0x771c000): RX3 = RX1 + RX2
+    -> PDM, GPIO 63-68 -> PM8916 analog codec (SPMI USID 1, 0xf000/0xf100):
+    SPK DAC -> class-D PA
+
+From the stock DT (0231000.dtb): msm-codec-type internal, no external PA,
+codec MCLK 9.6 MHz, PDM pins 63-68 (function 1, 8 mA, no pull); supplies L5
+and S4 (1.8 V, on) and L13 (mic bias only).
+
+- GCC (0x181c000): ultaudio AHB RCG 0x1c010 = GPLL0/8 (100 MHz; Linux asks
+  131 MHz, the table tops out at 100), branches 0x1c028 (ixfabric), 0x1c000
+  and 0x1c004 (PCNOC mport/sway); pri I2S RCG 0x1c054 = XO * 2/25 =
+  1.536 MHz (M/N/D 2/~23/~25, dual edge), branch 0x1c068; codec MCLK RCG
+  0x1c09c = XO/2, branch 0x1c0b0. LPASS registers are touched only after
+  every branch reports on.
+- 48 kHz, because the crystal alone makes its bit clock (44.1 kHz needs
+  GPLL1). MSMAudio's format moved to 48 kHz.
+- The output ring is now physically contiguous and write-combined
+  (inTaskWithPhysicalMask; the HAL maps it write-combined too), so the DMA
+  and the HAL agree without cache maintenance. The DMA plays it from start
+  IO to stop IO; the timestamps stay computed from the kernel clock, which
+  shares the crystal with the I2S clock.
+- The analog codec is written through the display kext's spmi_read/write
+  (linked by address, tools/fbsyms.py) to share its arbiter lock.
+- 3 s after the device starts: bring-up, then a 0.5 s 750 Hz tone at
+  -12 dBFS, with the DMA position read twice (does the DMA run?). Kernel log
+  lines start "MSMAudio hw:".
