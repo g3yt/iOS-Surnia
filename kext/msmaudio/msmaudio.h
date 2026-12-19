@@ -17,7 +17,8 @@ void hw_gain(int db, int mute);
 
 /* cpu.c: the CPU clock, read and measured */
 struct cpu_report {
-    uint32_t mux_cmd, mux_cfg, pll_mode, pll_l, pll_status, mhz, done;
+    uint32_t mux_cmd, mux_cfg, pll_mode, pll_l, pll_status, mhz, mhz_before, done;
+    int boost;              /* cpu_boost(): 0 on the A53 PLL, else the step that failed */
 };
 void cpu_probe(void);
 void cpu_report(void);

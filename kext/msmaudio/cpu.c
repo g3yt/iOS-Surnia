@@ -12,6 +12,14 @@
  * The rate actually running is measured with the cycle counter (PMCCNTR)
  * against mach time, so the answer does not depend on reading those
  * registers right.
+ *
+ * Run C1 (2026-12-19): 800 MHz from GPLL0 (src 4, div 1), the A53 PLL off
+ * with L 52 already set. cpu_boost() starts the A53 PLL at 998.4 MHz the way
+ * Linux's clk_pll_sr2_enable does and switches the mux to it as
+ * mux_div_set_src_div does: mainline runs this SoC at 998.4 MHz with no
+ * voltage change (its OPP table has no voltages; above that needs CPR, not
+ * done here). If the PLL does not lock, it is turned off again and the CPU
+ * stays on GPLL0.
  */
 #include "kern.h"
 #include "msmaudio.h"
@@ -20,6 +28,53 @@
 #define A53PLL_PHYS 0x0b016000u
 
 static struct cpu_report r;
+static volatile uint32_t *apcs, *pll;
+
+#define PLL_OUTCTRL  (1u << 0)
+#define PLL_BYPASSNL (1u << 1)
+#define PLL_RESET_N  (1u << 2)
+#define PLL_LOCK     (1u << 16)          /* STATUS */
+#define MUX_SRC_A53PLL 5u
+#define A53PLL_L_998   52u               /* 19.2 MHz * 52 = 998.4 MHz */
+
+/* Returns 0 with the CPU on the A53 PLL, or a step number that failed. */
+static int cpu_boost(void)
+{
+    if (!apcs || !pll)
+        return 1;
+    if (((apcs[0x54 / 4] >> 8) & 7u) == MUX_SRC_A53PLL)
+        return 0;                                     /* already */
+    if (pll[0x00 / 4] & (PLL_OUTCTRL | PLL_RESET_N | PLL_BYPASSNL))
+        return 2;                                     /* in use by someone else: leave it */
+    pll[0x04 / 4] = (pll[0x04 / 4] & ~0x3ffu) | A53PLL_L_998;
+    pll[0x08 / 4] = pll[0x08 / 4] & ~0x7ffffu;        /* M 0 */
+    pll[0x0c / 4] = (pll[0x0c / 4] & ~0x7ffffu) | 1u; /* N 1 */
+    pll[0x00 / 4] |= PLL_BYPASSNL;
+    IODelay(10);
+    pll[0x00 / 4] |= PLL_RESET_N;
+    int locked = 0;
+    for (int i = 0; i < 1000 && !locked; i++) {
+        if (pll[0x1c / 4] & PLL_LOCK)
+            locked = 1;
+        else
+            IODelay(1);
+    }
+    if (!locked) {
+        pll[0x00 / 4] &= ~(PLL_OUTCTRL | PLL_RESET_N | PLL_BYPASSNL);
+        return 3;
+    }
+    pll[0x00 / 4] |= PLL_OUTCTRL;
+    IODelay(10);
+    /* the mux: source 5, divider kept (1 = divide by 1) */
+    apcs[0x54 / 4] = (apcs[0x54 / 4] & ~(7u << 8)) | (MUX_SRC_A53PLL << 8);
+    apcs[0x50 / 4] |= 1u;                             /* UPDATE */
+    for (int i = 0; i < 500; i++) {
+        if (!(apcs[0x50 / 4] & 1u))
+            return 0;
+        IODelay(1);
+    }
+    return 4;                                         /* the mux did not take it */
+}
 
 static inline uint32_t pmccntr(void)
 {
@@ -58,10 +113,8 @@ static uint32_t measure_mhz(void)
     return ns ? (uint32_t)((uint64_t)(c1 - c0) * 1000u / ns) : 0;
 }
 
-void cpu_probe(void)
+static void read_regs(void)
 {
-    volatile uint32_t *apcs = (volatile uint32_t *)ml_io_map(APCS_PHYS, 0x1000);
-    volatile uint32_t *pll = (volatile uint32_t *)ml_io_map(A53PLL_PHYS, 0x1000);
     if (apcs) {
         r.mux_cmd = apcs[0x50 / 4];
         r.mux_cfg = apcs[0x54 / 4];
@@ -71,12 +124,28 @@ void cpu_probe(void)
         r.pll_l = pll[0x04 / 4];
         r.pll_status = pll[0x1c / 4];
     }
-    pmu_on();
+}
+
+static uint32_t best_mhz(void)
+{
+    uint32_t best = 0;
     for (int i = 0; i < 5; i++) {
         uint32_t m = measure_mhz();
-        if (m > r.mhz)
-            r.mhz = m;
+        if (m > best)
+            best = m;
     }
+    return best;
+}
+
+void cpu_probe(void)
+{
+    apcs = (volatile uint32_t *)ml_io_map(APCS_PHYS, 0x1000);
+    pll = (volatile uint32_t *)ml_io_map(A53PLL_PHYS, 0x1000);
+    pmu_on();
+    r.mhz_before = best_mhz();
+    r.boost = cpu_boost();
+    read_regs();
+    r.mhz = best_mhz();
     r.done = 1;
     cpu_report();
 }
@@ -86,8 +155,8 @@ void cpu_report(void)
     if (!r.done)
         return;
     uint32_t src = (r.mux_cfg >> 8) & 7u, hid = r.mux_cfg & 0x1fu;
-    IOLog("msmcpu: %u MHz measured; mux cmd %08x cfg %08x (src %u, div %u.%u), a53pll mode %08x L %u (%u MHz) "
+    IOLog("msmcpu: %u MHz measured (was %u, boost %d); mux cmd %08x cfg %08x (src %u, div %u.%u), a53pll mode %08x L %u (%u MHz) "
           "status %08x\n",
-          r.mhz, r.mux_cmd, r.mux_cfg, src, (hid + 1) / 2, (hid + 1) % 2 ? 5 : 0, r.pll_mode, r.pll_l & 0xffu,
+          r.mhz, r.mhz_before, r.boost, r.mux_cmd, r.mux_cfg, src, (hid + 1) / 2, (hid + 1) % 2 ? 5 : 0, r.pll_mode, r.pll_l & 0xffu,
           (r.pll_l & 0xffu) * 192u / 10u, r.pll_status);
 }
