@@ -298,8 +298,10 @@ static void apply_gain(struct msmaudio *d)
 {
     if (!d->hw)
         return;
-    int db = GAIN_CAP_DB + (int)vol_steps(d, ID_MASTER) - (int)VOL_STEPS + (int)vol_steps(d, ID_SPEAKER) -
-             (int)VOL_STEPS;
+    /* Speaker volume only: the HAL set master to 1 (of 60) in run H1h,
+     * which would be inaudible; master is logged until it is known which
+     * control follows the volume buttons. */
+    int db = GAIN_CAP_DB + (int)vol_steps(d, ID_SPEAKER) - (int)VOL_STEPS;
     if (db > GAIN_CAP_DB)
         db = GAIN_CAP_DB;
     hw_gain(db, control_value(d, ID_MUTE4, 0) != 0);

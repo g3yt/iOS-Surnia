@@ -623,3 +623,18 @@ marker, eraser and scans (and plays nothing if that mapping fails); each
 volume is clamped to its range and the sum to the cap; mute follows the
 speaker element only (element 0's is logged, not applied); every
 volume/mute set is logged, and the status lines show the values.
+
+### Run H1h (2026-12-19): every control value was setValue's address
+
+    MSMAudio Codec: volume master 2149769777 speaker 2149769777, mute master 0 speaker 2149769777
+
+2149769777 = 0x8022e231 = OSNumber::setValue. Apple's ARMv7 ABI passes a
+64-bit argument in the next free registers (r1:r2 after `this`); GCC's
+AAPCS skips to an even pair (r2:r3). setValue(this, uint64_t) read r1, which
+held its own address. So every control the HAL set (volumes, mutes) stored
+garbage, and the speaker mute read "on". kern.h now declares setValue with
+the halves as two words (the display kext's backlight property used it
+too); every other import has its 64-bit arguments at r0 or r2, where the
+two ABIs agree. With real values the HAL set master volume 1 of 60, so the
+gain now follows the speaker volume only, under the cap, until it is known
+which control tracks the volume buttons.

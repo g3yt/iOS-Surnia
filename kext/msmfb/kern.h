@@ -156,7 +156,17 @@ void cxa_pure_virtual(void) KSYM("__cxa_pure_virtual");
 /* OSNumber */
 uint32_t OSNumber_unsigned32BitValue(const void *self) KSYM("_ZNK8OSNumber18unsigned32BitValueEv");
 void *OSNumber_withNumber(uint64_t v, unsigned bits) KSYM("_ZN8OSNumber10withNumberEyj");
-void OSNumber_setValue(void *self, uint64_t v) KSYM("_ZN8OSNumber8setValueEy");
+/* Apple's ARMv7 ABI passes a 64-bit argument in the next free registers
+ * (here r1:r2); GCC's AAPCS skips to an even pair (r2:r3). So setValue is
+ * declared with the halves as two words (run H1h: through a uint64_t
+ * prototype every control value read back as setValue's own address, from
+ * r1). Every other import here has its 64-bit arguments at r0 or r2, where
+ * the two agree; a new one must keep to that or split them likewise. */
+void OSNumber_setValue_words(void *self, uint32_t lo, uint32_t hi) KSYM("_ZN8OSNumber8setValueEy");
+static inline void OSNumber_setValue(void *self, uint64_t v)
+{
+    OSNumber_setValue_words(self, (uint32_t)v, (uint32_t)(v >> 32));
+}
 /* OSDictionary */
 void *OSDictionary_withCapacity(unsigned capacity) KSYM("_ZN12OSDictionary12withCapacityEj");
 int OSDictionary_setObject(void *self, const char *key, const void *obj)
