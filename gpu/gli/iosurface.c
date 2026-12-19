@@ -84,6 +84,8 @@ static unsigned ntab;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned uploads, readbacks;
 static double upload_ms, readback_ms;     /* totals since the last log line */
+static double sum_t0, sum_up_ms, sum_rb_ms; /* the 5 s summary */
+static unsigned sum_up, sum_rb, sum_rb_delete;
 
 static double now_ms(void)
 {
@@ -98,6 +100,7 @@ static void (*o_delete_textures)(GLIContext, GLsizei, const GLuint *);
 static void (*o_finish)(GLIContext);
 static void (*o_flush)(GLIContext);
 static void (*o_bind_framebuffer)(GLIContext, GLenum, GLuint);
+static void (*o_delete_framebuffers)(GLIContext, GLsizei, const GLuint *);
 static void (*o_fb_texture2d)(GLIContext, GLenum, GLenum, GLenum, GLuint, GLint);
 static void (*o_fb_renderbuffer)(GLIContext, GLenum, GLenum, GLenum, GLuint);
 
@@ -166,6 +169,8 @@ static void upload(struct stex *t)
     free(flip);
     t->seed = IOSurfaceGetSeed(t->s);
     upload_ms += now_ms() - t0;
+    sum_up_ms += now_ms() - t0;
+    sum_up++;
     if (uploads++ < 8 || uploads % 500 == 0) {
         gli_log("iosurface: upload %u: %s %u, %dx%d, format %#x/%#x, seed %u; %.1f ms in uploads since the last", uploads,
                 t->target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", t->name, t->w, t->h, t->fmt, t->type, t->seed,
@@ -203,6 +208,8 @@ static void readback(struct stex *t)
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, align);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
     readback_ms += now_ms() - t0;
+    sum_rb_ms += now_ms() - t0;
+    sum_rb++;
     if (readbacks++ < 8 || readbacks % 300 == 0) {
         gli_log("iosurface: readback %u: framebuffer %u -> %dx%d surface, seed %u; %.1f ms in readbacks since the last",
                 readbacks, t->fbo, t->w, t->h, t->seed, readback_ms);
@@ -316,11 +323,17 @@ static void h_bind_texture(GLIContext c, GLenum target, GLuint name)
 static void h_delete_textures(GLIContext c, GLsizei n, const GLuint *names)
 {
     if (ntab && names) {
+        gli_enter(c);
         pthread_mutex_lock(&lock);
         for (GLsizei i = 0; i < n; i++) {
             struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, names[i]);
-            if (t)
-                drop(t);
+            if (!t)
+                continue;
+            if (t->dirty && t->fb_ctx == c) {
+                readback(t);    /* drawn, not flushed yet: deliver it before it goes */
+                sum_rb_delete++;
+            }
+            drop(t);
         }
         pthread_mutex_unlock(&lock);
     }
@@ -366,6 +379,29 @@ static void h_fb_renderbuffer(GLIContext c, GLenum fb_target, GLenum attachment,
         note_attachment(c, fb_target, attachment, GL_RENDERBUFFER_, rb);
 }
 
+static void h_delete_framebuffers(GLIContext c, GLsizei n, const GLuint *names)
+{
+    if (ntab && names) {
+        gli_enter(c);
+        pthread_mutex_lock(&lock);
+        for (GLsizei i = 0; i < n; i++)
+            for (unsigned k = 0; k < ntab; k++) {
+                struct stex *t = &tab[k];
+                if (!t->s || t->fb_ctx != c || t->fbo != names[i] || !names[i])
+                    continue;
+                if (t->dirty) {
+                    readback(t);
+                    sum_rb_delete++;
+                }
+                t->fb_ctx = NULL;
+                t->fbo = 0;
+                t->dirty = 0;
+            }
+        pthread_mutex_unlock(&lock);
+    }
+    o_delete_framebuffers(c, n, names);
+}
+
 static void h_bind_framebuffer(GLIContext c, GLenum target, GLuint fbo)
 {
     o_bind_framebuffer(c, target, fbo);
@@ -383,6 +419,7 @@ static void write_back(GLIContext c)
 {
     if (!ntab)
         return;
+    gli_enter(c);
     pthread_mutex_lock(&lock);
     GLuint draw = 0;
     int got_draw = 0;
@@ -396,6 +433,19 @@ static void write_back(GLIContext c)
         }
         readback(t);
         t->dirty = draw == t->fbo;      /* still the draw target: more may come */
+    }
+    double now = now_ms();
+    if (!sum_t0)
+        sum_t0 = now;
+    else if (now - sum_t0 >= 5000) {
+        double s = (now - sum_t0) / 1e3;
+        gli_log("iosurface: last %.1f s: %u readbacks (%.1f/s, %.1f ms each, %u at a delete), %u uploads (%.1f ms each); "
+                "%.0f%% of the time copying",
+                s, sum_rb, sum_rb / s, sum_rb ? sum_rb_ms / sum_rb : 0.0, sum_rb_delete, sum_up,
+                sum_up ? sum_up_ms / sum_up : 0.0, (sum_rb_ms + sum_up_ms) / (now - sum_t0) * 100);
+        sum_t0 = now;
+        sum_rb = sum_up = sum_rb_delete = 0;
+        sum_rb_ms = sum_up_ms = 0;
     }
     pthread_mutex_unlock(&lock);
 }
@@ -426,6 +476,7 @@ void gli_iosurface_fill(void **d)
     HOOK(89, o_finish, h_finish);
     HOOK(90, o_flush, h_flush);
     HOOK(672, o_bind_framebuffer, h_bind_framebuffer);
+    HOOK(673, o_delete_framebuffers, h_delete_framebuffers);
     HOOK(677, o_fb_texture2d, h_fb_texture2d);
     HOOK(679, o_fb_renderbuffer, h_fb_renderbuffer);
 #undef HOOK
