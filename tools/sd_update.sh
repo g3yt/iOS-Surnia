@@ -82,7 +82,15 @@ install -o 0 -g 0 -m 644 "$KBPLIST" "$VOL/System/Library/LaunchDaemons/org.surni
 install -o 0 -g 0 -m 755 "$HID" "$VOL/usr/libexec/surnia_hidd"
 install -o 0 -g 0 -m 644 "$HIDPLIST" "$VOL/System/Library/LaunchDaemons/org.surnia.hidd.plist"
 # The GPU tests, each run once per boot by launchd when built (gpu/test).
+# gputri and glestest (Mesa, both passed: G3d, G5a) only with
+# SURNIA_GPU_TESTS=on: at boot they compete for the GPU with the apps being
+# tried (a glestest hang left GL Demo black, 2026-12-19); off removes their
+# launchd plists, the programs stay.
 for t in gputest gputri glestest; do
+    if [ "$t" != gputest ] && [ "${SURNIA_GPU_TESTS:-off}" != on ]; then
+        rm -f "$VOL/System/Library/LaunchDaemons/org.surnia.$t.plist"
+        continue
+    fi
     if [ -f "$HERE/out/surnia_$t" ]; then
         install -o 0 -g 0 -m 755 "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t"
         install -o 0 -g 0 -m 644 "$HERE/gpu/test/org.surnia.$t.plist" "$VOL/System/Library/LaunchDaemons/org.surnia.$t.plist"
@@ -112,8 +120,12 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         /usr/bin/python3 -I "$HERE/tools/addapp.py" "$VOL" /Applications/GLDemo.app
         printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
         chmod 644 "$VOL/private/var/surnia-gl-allow"
-        : > "$VOL/private/var/surnia-gldemo.txt"
-        : > "$VOL/private/var/surnia-gl-GLDemo.txt"
+        # Created when missing, never emptied here: the run's logs are copied
+        # to out/card-logs further down (the app rewrites its own log; the
+        # engine's grows).
+        for f in surnia-gldemo.txt surnia-gl-GLDemo.txt; do
+            [ -f "$VOL/private/var/$f" ] || touch "$VOL/private/var/$f"
+        done
         chown 501:501 "$VOL/private/var/surnia-gldemo.txt" "$VOL/private/var/surnia-gl-GLDemo.txt"
     fi
 fi

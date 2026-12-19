@@ -31,6 +31,7 @@ uint32_t gpu_hw_retired(void);
 uint32_t gpu_hw_freq(void);
 uint32_t gpu_hw_submitted(void);
 void gpu_hw_dump(const char *why);
+int gpu_hw_recover(void);
 void gpu_hw_report(void);
 
 /* gpusvc.c: the MSMGPU service (and gpuuc.c, its user client) */

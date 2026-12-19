@@ -16,7 +16,8 @@
  * (reaped on every allocation and submit).
  *
  * Fences are polled (no GPU interrupt yet): a short spin, then 1 ms sleeps.
- * A wait that passes 2 s logs the CP state once (gpu_hw_dump).
+ * A wait that passes 2 s logs the CP state once (gpu_hw_dump) and resets the
+ * GPU (gpu_hw_recover): the hung work is lost, everything after it runs.
  *
  * At start a self-test runs a command buffer through the real submit path:
  * two CP_MEM_WRITEs into a second buffer, then the fence.
@@ -238,6 +239,12 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
         if (now - start > 2000000000ull && g.dumped_seq != seq) {
             g.dumped_seq = seq;
             gpu_hw_dump("fence not retired after 2 s");
+            /* A hang: reset the GPU (gpu_hw_recover retires every fence). */
+            gpu_lock();
+            if (!gpu_retired(seq))
+                gpu_hw_recover();
+            gpu_unlock();
+            continue;
         }
         IOSleep(1);
     }

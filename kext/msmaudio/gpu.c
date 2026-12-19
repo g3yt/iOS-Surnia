@@ -110,6 +110,11 @@ static const uint32_t branches[] = { 0x59028 /* ahb */, 0x59020 /* gfx3d */, 0x5
 #define CP_EVENT_WRITE         0x46u
 #define CACHE_FLUSH_TS         0x04u
 #define HLSQ_FLUSH             0x07u
+#define CP_SET_CONSTANT        0x2du
+/* CP_REG(HLSQ_CL_KERNEL_GROUP_X_REG 0x2215): Linux's a3xx "dummy set-constant
+ * to trigger context rollover" after every submit (adreno_submit). */
+#define CP_REG_HLSQ_CL_GROUP_X ((0x4u << 16) | (0x2215u - 0x2000u))
+#define RBBM_SW_RESET_CMD      0x0018
 
 /* The ring: 32 KB (8192 dwords). CP_RB_CNTL BUFSZ = log2(bytes / 8). */
 #define RING_BYTES             32768u
@@ -117,7 +122,7 @@ static const uint32_t branches[] = { 0x59028 /* ahb */, 0x59020 /* gfx3d */, 0x5
 #define RB_CNTL_BUFSZ          12u
 #define RB_CNTL_BLKSZ          2u         /* log2(32 / 8) */
 #define RB_CNTL_NO_UPDATE      (1u << 27)
-#define SUBMIT_TAIL_DW         14u        /* the fence sequence after the IBs */
+#define SUBMIT_TAIL_DW         17u        /* the fence sequence after the IBs */
 
 static struct {
     volatile uint32_t *gcc, *gpu;
@@ -130,6 +135,7 @@ static struct {
     uint32_t hw_version, me_init_us;
     int stage;                      /* gpu_hw_start's progress, for the report */
     int up;
+    unsigned resets;                /* gpu_hw_recover's */
 } h;
 
 #define R(off) (*(volatile uint32_t *)((volatile uint8_t *)h.gcc + (off)))
@@ -231,6 +237,8 @@ static void ring_kick(uint32_t from)
     h.gpu[CP_RB_WPTR] = h.wptr;
 }
 
+static int cp_start(void);
+
 int gpu_hw_start(void)
 {
     if (h.up)
@@ -256,6 +264,20 @@ int gpu_hw_start(void)
     flush_dcache((uint32_t)(uintptr_t)fpage, 4096, 0);
     h.fence = fpage;
     h.fence_phys = fphys;
+    int st = cp_start();
+    if (st)
+        return h.stage = st;
+    h.up = 1;
+    h.stage = 1;
+    return 0;
+}
+
+/* a3xx_hw_init's registers, the microcode, the ring (emptied) and CP_ME_INIT:
+ * at start-up and again after a reset. 0, or -5 when ME_INIT never retires. */
+static int cp_start(void)
+{
+    bzero(h.ring, RING_BYTES);
+    flush_dcache((uint32_t)(uintptr_t)h.ring, RING_BYTES, 0);
 
     /* a3xx_hw_init, the A306 branches */
     h.gpu[VBIF_RR_QOS_ARB] = 0x0003;
@@ -304,11 +326,36 @@ int gpu_hw_start(void)
     h.me_init_us = wait_rptr(h.wptr);
     if (h.me_init_us == ~0u) {
         h.gpu[CP_ME_CNTL] = CP_ME_HALT;
-        return h.stage = -5;
+        return -5;
     }
-    h.up = 1;
-    h.stage = 1;
     return 0;
+}
+
+/*
+ * A hung GPU (a fence 2 s late): halt the CP, soft-reset the core, start the
+ * CP again on an empty ring and mark every submitted fence retired, so the
+ * waiters wake (their frames are lost) and later submits run. The caller
+ * holds gpusvc's lock. 0, or cp_start's error (the GPU is then left down).
+ */
+int gpu_hw_recover(void)
+{
+    if (!h.up)
+        return -1;
+    h.gpu[CP_ME_CNTL] = CP_ME_HALT;
+    h.gpu[RBBM_SW_RESET_CMD] = 1;
+    (void)h.gpu[RBBM_SW_RESET_CMD];
+    IODelay(100);
+    h.gpu[RBBM_SW_RESET_CMD] = 0;
+    IODelay(100);
+    h.resets++;
+    int rc = cp_start();
+    h.fence[0] = h.seqno;
+    flush_dcache((uint32_t)(uintptr_t)h.fence, 32, 0);
+    if (rc)
+        h.up = 0;
+    IOLog("msmgpu: reset %u: %s; fences up to %u marked retired\n", h.resets, rc ? "CP did not start" : "CP running",
+          h.seqno);
+    return rc;
 }
 
 int gpu_hw_up(void)
@@ -374,6 +421,9 @@ uint32_t gpu_hw_submit(const uint32_t *iova, const uint32_t *ndw, unsigned n)
     ring_put(CACHE_FLUSH_TS);
     ring_put(h.fence_phys);
     ring_put(seq);
+    ring_put(PKT3(CP_SET_CONSTANT, 2u));
+    ring_put(CP_REG_HLSQ_CL_GROUP_X);
+    ring_put(0);
     ring_kick(from);
     h.seqno = seq;
     return seq;
@@ -395,6 +445,7 @@ void gpu_hw_dump(const char *why)
 void gpu_hw_report(void)
 {
     IOLog("msmgpu: hw stage %d, %u MHz, RBBM_HW_VERSION %08x, ring %08x (32 KB), fence %08x, ME_INIT %d us, "
-          "submitted %u retired %u\n",
-          h.stage, gpu_hz / 1000000u, h.hw_version, h.ring_phys, h.fence_phys, (int)h.me_init_us, h.seqno, gpu_hw_retired());
+          "submitted %u retired %u, resets %u\n",
+          h.stage, gpu_hz / 1000000u, h.hw_version, h.ring_phys, h.fence_phys, (int)h.me_init_us, h.seqno, gpu_hw_retired(),
+          h.resets);
 }
