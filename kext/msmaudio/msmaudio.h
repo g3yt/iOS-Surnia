@@ -15,4 +15,11 @@ int32_t hw_position(void);
 void hw_report(uint32_t ring_phys, uint32_t ring_len);
 void hw_gain(int db, int mute);
 
+/* cpu.c: the CPU clock, read and measured */
+struct cpu_report {
+    uint32_t mux_cmd, mux_cfg, pll_mode, pll_l, pll_status, mhz, done;
+};
+void cpu_probe(void);
+void cpu_report(void);
+
 #endif
