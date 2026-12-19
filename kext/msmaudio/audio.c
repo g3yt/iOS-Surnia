@@ -710,6 +710,7 @@ static void status_thread(void *arg, int wait_result)
             hw_report(d->ring_phys, d->ring_len);
             log_gain(d);
             cpu_report();
+            gpu_report();
         }
     }
     os_release(d);
@@ -723,6 +724,7 @@ static void hw_thread(void *arg, int wait_result)
     struct msmaudio *d = arg;
     IOSleep(3000);
     cpu_probe();
+    gpu_probe();
     if (hw_init(d->ring_va, d->ring_phys, RING_FRAMES) == 0) {
         d->hw = 1;
         apply_gain(d);

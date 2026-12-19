@@ -23,4 +23,8 @@ struct cpu_report {
 void cpu_probe(void);
 void cpu_report(void);
 
+/* gpu.c: GPU stage G0a (power up, read the id, power down) */
+void gpu_probe(void);
+void gpu_report(void);
+
 #endif
