@@ -7,8 +7,8 @@
 #
 # Mesa itself is never committed: the tarball and tree live in out/mesa. Our
 # patches (gpu/mesa/patches, in order) are applied to a fresh tree whenever
-# they change. Needs: zig, meson, ninja, llvm (Homebrew) and out/gpu-venv
-# (mako, PyYAML). See gpu/mesa/README.md.
+# they change. Needs: ninja and bison (Homebrew), out/gpu-venv (meson, mako, PyYAML) and
+# the prebuilt zig in out/zig/current (its headers). See gpu/mesa/README.md.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 VER=25.0.7
@@ -18,7 +18,8 @@ SRC=$B/mesa-$VER
 BUILD=$B/build
 TC=$ROOT/gpu/toolchain
 VENV=$ROOT/out/gpu-venv
-LLVM_BIN=$(brew --prefix llvm)/bin
+# bison 3 (Homebrew, keg-only): macOS ships 2.3, too old for Mesa's grammars.
+export PATH="$VENV/bin:$(brew --prefix bison)/bin:$PATH"
 
 [ "${1:-}" = clean ] && rm -rf "$SRC" "$BUILD"
 mkdir -p "$B"
@@ -39,6 +40,16 @@ if [ ! -d "$SRC" ] || [ "$(cat "$SRC/.surnia-patches" 2>/dev/null)" != "$PATCHES
     echo "$PATCHES" > "$SRC/.surnia-patches"
 fi
 
+# libatomic (gpu/toolchain/atomic): iOS 6 has none, and armv7 64-bit atomics are libcalls.
+mkdir -p "$ROOT/out/gpu-lib"
+"$TC/ios6-cc" -O2 -fno-builtin -c "$TC/atomic/atomic.c" -o "$ROOT/out/gpu-lib/atomic.o"
+rm -f "$ROOT/out/gpu-lib/libatomic.a"
+"$(xcrun -f ar)" rcs "$ROOT/out/gpu-lib/libatomic.a" "$ROOT/out/gpu-lib/atomic.o"
+# libios6compat (gpu/toolchain/compat): what iOS 6's libSystem lacks (clock_gettime, ...).
+"$TC/ios6-cc" -O2 -fno-builtin -c "$TC/compat/compat.c" -o "$ROOT/out/gpu-lib/compat.o"
+rm -f "$ROOT/out/gpu-lib/libios6compat.a"
+"$(xcrun -f ar)" rcs "$ROOT/out/gpu-lib/libios6compat.a" "$ROOT/out/gpu-lib/compat.o"
+
 # The cross file, with this checkout's absolute paths.
 CROSS=$B/ios6-armv7.cross
 cat > "$CROSS" <<EOF
@@ -46,8 +57,8 @@ cat > "$CROSS" <<EOF
 c = '$TC/ios6-cc'
 cpp = '$TC/ios6-c++'
 objc = '$TC/ios6-cc'
-ar = '$LLVM_BIN/llvm-ar'
-strip = '$LLVM_BIN/llvm-strip'
+ar = '$(xcrun -f ar)'
+strip = '$(xcrun -f strip)'
 pkg-config = 'false'
 
 [built-in options]
@@ -73,4 +84,13 @@ if [ ! -f "$BUILD/build.ninja" ]; then
         -Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
         -Dbuild-tests=false -Dtools= -Dperfetto=false -Dvideo-codecs= -Dteflon=false
 fi
-PATH="$VENV/bin:$PATH" ninja -C "$BUILD"
+# Default targets, plus the libraries only Mesa's own drivers (dri, EGL) pull
+# in: the GL ES state tracker, GLSL, gallium aux, freedreno's kernel interface.
+# Our GLEngine bundle (GPU plan step 4) links them all.
+ninja -C "$BUILD" all \
+    src/mesa/libmesa.a src/compiler/glsl/libglsl.a src/compiler/glsl/glcpp/libglcpp.a \
+    src/compiler/spirv/libvtn.a src/gallium/auxiliary/libgallium.a \
+    src/freedreno/drm/libfreedreno_drm.a src/freedreno/ir2/libfreedreno_ir2.a \
+    src/freedreno/perfcntrs/libfreedreno_perfcntrs.a \
+    src/gallium/winsys/freedreno/drm/libfreedrenowinsys.a src/loader/libloader.a \
+    src/util/libxmlconfig.a

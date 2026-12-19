@@ -132,3 +132,16 @@ What this means for surnia (replaces the G1-G4 approach above):
   - Whether Apple's IMGSGX543 service must stay alive is still open. m0xnu kept it so that userland which probes for the accelerator still finds it. That gets checked when G1 starts: who opens IOAcceleratorES or reads IOGLESBundleName once the engine is ours.
 - **Display:** CA renders into IOSurfaces, which msmfb already scans out (ios-xnu-combo G5a: no drawables, no presentDrawable).
 - **Shader compiles** cost about 0.7 s per pipeline on the 8994 (ir3). On a 1 GHz A53 that will be worse, so expect to cache compiled shaders.
+
+## Step 1 done: Mesa builds for iOS 6 (2026-12-19, gpu/)
+
+- Mesa 25.0.7 cross-builds for armv7 iOS 6 with `bash gpu/mesa/build.sh` (about 1 min).
+  - Gallium freedreno (a2xx-a5xx), ir3, NIR, GLSL, and the GL ES 1/2 state tracker (libmesa).
+  - Gallium aux, freedreno's msm kernel interface, and glapi; all static libraries.
+  - Four small patches (gpu/mesa/patches), documented in gpu/mesa/README.md.
+- Toolchain (gpu/toolchain): the Mac's clang plus prebuilt zig headers, stubs generated from the phone's own 10B329 libraries, and small runtime libraries.
+  - libatomic: 64-bit atomics.
+  - libios6compat: clock_gettime, emulated TLS, open_memstream, fmemopen, and the iOS 7 libm entries clang emits.
+- Two armv7 test programs (ir3_disasm, ir3_delay_test) link against iOS 6.
+- **Every symbol Mesa needs is defined by iOS 6 or by our libraries, except the 20 drm\* calls.** Those are the libdrm stand-in, step 3.
+- Not yet tested: running anything on the phone (that needs step 2's kernel user client).

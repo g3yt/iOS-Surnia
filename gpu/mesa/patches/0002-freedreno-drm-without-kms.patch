@@ -1,0 +1,48 @@
+--- a/src/freedreno/meson.build
++++ b/src/freedreno/meson.build
+@@ -8,8 +8,8 @@
+ rnn_install_path = get_option('datadir') + '/freedreno/registers'
+ rnn_path = rnn_src_path + ':' + get_option('prefix') + '/' + rnn_install_path
+ 
+-dep_libarchive = dependency('libarchive', allow_fallback: true, required: false)
+-dep_libxml2 = dependency('libxml-2.0', allow_fallback: true, required: false)
++dep_libarchive = dependency('libarchive', allow_fallback: false, required: false)
++dep_libxml2 = dependency('libxml-2.0', allow_fallback: false, required: false)
+ prog_gzip = find_program('gzip', required: false)
+ 
+ install_fd_decode_tools = dep_libxml2.found() and prog_gzip.found() and \
+@@ -22,7 +22,9 @@
+ subdir('ir3')
+ subdir('fdl')
+ 
+-if system_has_kms_drm
++# surnia: iOS has no KMS/DRM, but freedreno's msm backend talks to our
++# kernel's user client through a libdrm stand-in (gpu/toolchain/drm).
++if system_has_kms_drm or with_gallium_freedreno
+   subdir('drm')
+ endif
+ 
+--- a/src/freedreno/drm/meson.build
++++ b/src/freedreno/drm/meson.build
+@@ -73,7 +73,8 @@
+   gnu_symbol_visibility : 'hidden',
+   dependencies : libfreedreno_drm_deps,
+   # TODO
+-  link_with : [libvdrm],
++  # surnia: libvdrm only with the virtio backend (we build msm only)
++  link_with : freedreno_kmds.contains('virtio') ? [libvdrm] : [],
+   build_by_default : false,
+ )
+ 
+--- a/src/gallium/auxiliary/meson.build
++++ b/src/gallium/auxiliary/meson.build
+@@ -288,7 +288,8 @@
+   'nir/nir_draw_helpers.h',
+ )
+ 
+-if dep_libdrm.found()
++# surnia: freedreno uses renderonly; on iOS our libdrm stand-in serves it.
++if dep_libdrm.found() or with_gallium_freedreno
+   files_libgallium += files(
+     'renderonly/renderonly.c',
+     'renderonly/renderonly.h',

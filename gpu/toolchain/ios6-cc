@@ -5,9 +5,9 @@
     ios6-c++ [clang arguments]     (C++; a symlink to this file)
 
 No Apple iOS SDK is needed (none ships for armv7 any more):
-- headers: zig's bundled Darwin libc headers and its libc++ headers, with
-  our own __config_site (gpu/toolchain/include) for the libc++ that iOS 6
-  ships (/usr/lib/libc++.1.dylib, ABI v1, namespace std::__1);
+- headers: zig's bundled Darwin libc headers, and Apple's libc++ headers
+  from the Mac's SDK (the libc++ lineage of iOS 6's /usr/lib/libc++.1.dylib,
+  ABI v1, namespace std::__1);
 - linking: Apple's ld (xcrun ld -arch armv7, as surniamon and hidd are
   linked) against stub libraries (gpu/toolchain/stubs, .tbd), so dyld binds
   the device's own iOS 6 dylibs at run time.
@@ -20,12 +20,19 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TARGET = "armv7-apple-ios6.0"
-ARCH = ["--target=" + TARGET, "-arch", "armv7", "-mfpu=neon", "-mthumb", "-mios-version-min=6.0"]
+# zig: the official prebuilt release unpacked in out/zig/current (Homebrew's
+# needs LLVM built from source on this macOS); only its headers are used.
+ZIG = os.path.join(os.path.dirname(os.path.dirname(HERE)), "out", "zig", "current", "zig")
+# Compiled as iOS 9 only because Apple's clang refuses __thread below it; with
+# -femulated-tls no thread-local-variable support is needed from dyld
+# (compat.c serves __emutls_get_address). Links stay iOS 6, against the iOS 6
+# stubs, so anything newer than iOS 6 still fails at link time.
+TARGET = "armv7-apple-ios9.0"
+ARCH = ["--target=" + TARGET, "-arch", "armv7", "-mfpu=neon", "-mthumb", "-femulated-tls"]
 
 
 def zig_lib_dir():
-    out = subprocess.check_output(["zig", "env"], text=True)
+    out = subprocess.check_output([ZIG, "env"], text=True)
     try:
         import json
         return json.loads(out)["lib_dir"]
@@ -59,8 +66,13 @@ def main():
     zlib = zig_lib_dir()
     inc = ["-nostdinc"]
     if cxx:
+        # Apple's libc++ headers from the Mac's SDK: the same libc++ lineage as
+        # iOS 6's libc++.1.dylib (std::__1), matched to this clang; their
+        # availability markings reject what needs a newer dylib than iOS 6's.
+        # (zig 0.17's libc++ headers need AppleClang 26.)
+        sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
         inc += ["-nostdinc++", "-isystem", os.path.join(HERE, "include"),
-                "-isystem", os.path.join(zlib, "libcxx", "include")]
+                "-isystem", os.path.join(sdk, "usr", "include", "c++", "v1")]
     inc += ["-isystem", os.path.join(res, "include"), "-isystem", darwin_libc_include(zlib),
             "-isystem", os.path.join(HERE, "drm", "include")]
     common = [*ARCH, "-fno-stack-protector", "-Wno-incompatible-sysroot", "-Wno-unused-command-line-argument"]
@@ -68,10 +80,15 @@ def main():
         sys.exit(subprocess.call([compiler, *common, *inc, *args]))
     # A link: clang drives Apple's ld; the stubs stand in for the iOS 6 libraries.
     stubs = os.path.join(HERE, "stubs")
-    link = [*common, "-fuse-ld=ld", "-nostdlib", "-L" + stubs, "-Wl,-platform_version,ios,6.0,6.0",
+    # out/gpu-lib: our own real libraries (libatomic, gpu/toolchain/atomic).
+    gpulib = os.path.join(os.path.dirname(os.path.dirname(HERE)), "out", "gpu-lib")
+    link = [*common, "-fuse-ld=ld", "-nostdlib", "-L" + stubs, "-L" + gpulib, "-Wl,-platform_version,ios,6.0,6.0",
             os.path.join(stubs, "libSystem.tbd")]
+    compat = os.path.join(gpulib, "libios6compat.a")
+    if os.path.exists(compat):
+        link.append(compat)
     if cxx:
-        link.append(os.path.join(stubs, "libc++.tbd"))
+        link += [os.path.join(stubs, "libc++.tbd"), os.path.join(stubs, "libc++abi.tbd")]
     sys.exit(subprocess.call([compiler, *link, *args]))
 
 

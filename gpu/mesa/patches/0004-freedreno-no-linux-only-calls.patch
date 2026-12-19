@@ -1,0 +1,60 @@
+--- a/src/gallium/drivers/freedreno/freedreno_util.h
++++ b/src/gallium/drivers/freedreno/freedreno_util.h
+@@ -17,6 +17,7 @@
+ #include "util/format/u_formats.h"
+ #include "pipe/p_state.h"
+ #include "util/compiler.h"
++#include "util/detect_os.h"
+ #include "util/half_float.h"
+ #include "util/log.h"
+ #ifndef __cplusplus  // TODO fix cpu_trace.h to be c++ friendly
+@@ -95,12 +96,17 @@
+ 
+ #include <unistd.h>
+ #include <sys/types.h>
++#if DETECT_OS_LINUX
+ #include <sys/syscall.h>
++#define FD_DBG_TID() ((pid_t)syscall(SYS_gettid))
++#else
++#define FD_DBG_TID() getpid() /* surnia: no gettid off Linux */
++#endif
+ 
+ #define DBG(fmt, ...)                                                          \
+    do {                                                                        \
+       if (FD_DBG(MSGS))                                                        \
+-         mesa_logi("%5d: %s:%d: " fmt, ((pid_t)syscall(SYS_gettid)),           \
++         mesa_logi("%5d: %s:%d: " fmt, FD_DBG_TID(),                           \
+                                         __func__, __LINE__,                    \
+                                         ##__VA_ARGS__);                        \
+    } while (0)
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -12,6 +12,7 @@
+ 
+ #include "util/format/u_format.h"
+ #include "util/format/u_format_s3tc.h"
++#include "util/os_misc.h"
+ #include "util/u_debug.h"
+ #include "util/u_inlines.h"
+ #include "util/u_memory.h"
+@@ -25,7 +26,6 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include "drm-uapi/drm_fourcc.h"
+-#include <sys/sysinfo.h>
+ 
+ #include "freedreno_fence.h"
+ #include "freedreno_perfetto.h"
+@@ -1004,9 +1004,9 @@
+    screen->driconf.dual_color_blend_by_location =
+          driQueryOptionb(config->options, "dual_color_blend_by_location");
+ 
+-   struct sysinfo si;
+-   sysinfo(&si);
+-   screen->ram_size = si.totalram;
++   uint64_t total_ram = 0; /* surnia: portable, no sysinfo() off Linux */
++   os_get_total_physical_memory(&total_ram);
++   screen->ram_size = total_ram;
+ 
+    DBG("Pipe Info:");
+    DBG(" GPU-id:          %s", fd_dev_name(screen->dev_id));
