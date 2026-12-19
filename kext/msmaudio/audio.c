@@ -229,8 +229,8 @@ static void put(void *array_or_dict, void *obj)
  */
 #define FCC(a, b, c, e) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(e))
 #define DB(x) ((uint64_t)(int64_t)(x) << 32)
-enum { CTL_SPEAKER_VOL = 1, CTL_RECEIVER_VOL, CTL_INPUT_SOURCE, CTL_MUTE0 /* .. CTL_MUTE0 + 4 */,
-       CTL_SWITCH0 = 16 /* the toggles below */ };
+/* A control's ID is its position in the array plus 1 (run A11 set IDs 10
+ * and 11, which existed only by position), so both readings agree. */
 #define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
 
 static void dnum(void *dict, const char *key, uint64_t v, unsigned bits)
@@ -267,9 +267,9 @@ static void *control(uint32_t id, uint32_t base, uint32_t cls, uint32_t scope, u
     return c;
 }
 
-static void *volume_control(uint32_t id, uint32_t element, const char *name)
+static void *volume_control(uint32_t id, uint32_t scope, uint32_t element, const char *name)
 {
-    void *c = control(id, FCC('l','e','v','l'), FCC('v','l','m','e'), FCC('o','u','t','p'), element, name);
+    void *c = control(id, FCC('l','e','v','l'), FCC('v','l','m','e'), scope, element, name);
     void *range = OSDictionary_withCapacity(4);
     void *map = OSArray_withCapacity(1);
     if (!c || !range || !map) {
@@ -372,13 +372,19 @@ static int publish(struct msmaudio *d)
         put(ins, IOAudio2_streamDict(IN_STREAM_ID, 1, TERMINAL_MIC, fmt, avail));
         IORegistryEntry_setPropertyObj(d, "output streams", outs);
         IORegistryEntry_setPropertyObj(d, "input streams", ins);
-        put(ctls, volume_control(CTL_SPEAKER_VOL, 4, "Speaker"));
-        put(ctls, volume_control(CTL_RECEIVER_VOL, 3, "Receiver"));
+#define NEXT_ID (OSArray_getCount(ctls) + 1)
+        const uint32_t outp = FCC('o','u','t','p'), inpt = FCC('i','n','p','t');
+        /* Master volumes (element 0): routing reads [vold/outp/0] (run A11). */
+        put(ctls, volume_control(NEXT_ID, outp, 0, "Master"));
+        put(ctls, volume_control(NEXT_ID, inpt, 0, "Input"));
+        put(ctls, volume_control(NEXT_ID, outp, 4, "Speaker"));
+        put(ctls, volume_control(NEXT_ID, outp, 3, "Receiver"));
         for (uint32_t e = 0; e <= 4; e++)
-            put(ctls, mute_control(CTL_MUTE0 + e, e));
+            put(ctls, mute_control(NEXT_ID, e));
         for (uint32_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++)
-            put(ctls, switch_control(CTL_SWITCH0 + i, switches[i].cls, switches[i].scope));
-        put(ctls, source_control(CTL_INPUT_SOURCE, FCC('i','n','p','t'), FCC('i','m','i','c'), "Internal microphone"));
+            put(ctls, switch_control(NEXT_ID, switches[i].cls, switches[i].scope));
+        put(ctls, source_control(NEXT_ID, inpt, FCC('i','m','i','c'), "Internal microphone"));
+#undef NEXT_ID
         IORegistryEntry_setPropertyObj(d, "controls", ctls);
         os_retain(ctls);
         d->controls = ctls;
@@ -426,7 +432,7 @@ static int ma_start(struct msmaudio *d, void *provider)
     nanoseconds_to_absolutetime(ns, &d->period);
     /* IOAudio2Device::start: the status block, then registerService. */
     int ok = ((int (*)(void *, void *))VT_SLOTS(IOAudio2Device_vtable)[VT_START])(d, provider);
-    IOLog("MSMAudio: %s (silent; out + in, 12 controls; %u Hz, %u ch, ring %u frames = %u ticks)\n",
+    IOLog("MSMAudio: %s (silent; out + in, 14 controls; %u Hz, %u ch, ring %u frames = %u ticks)\n",
           ok ? "registered" : "IOAudio2Device::start failed", RATE, CHANNELS, RING_FRAMES, (uint32_t)d->period);
     void *th;
     os_retain(d);

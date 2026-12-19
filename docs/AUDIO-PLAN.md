@@ -408,3 +408,14 @@ builds them as toggles (with Eanb, 6wnf, STem, Eanc, bb2v, STen, w2ba, trrb,
 dmut, trrc). MSMAudio now publishes toggles bb2w, w2bb, fm2r (ptru, element
 0) and dmut (outp, element 0), all 0. (This run also left a
 surnia-kmsg.prev.txt: an earlier boot, same results.)
+
+### Run A11 (2026-12-18): switches accepted; master volume read
+
+Sets 5-8 (value 1) and 10, 11 (value 0) arrived; 10 and 11 were no control
+ID of ours (the switches were 16-19) but are positions 10 and 11 in the
+array, so control IDs are now position + 1. VirtualAudio then stopped at
+
+    Device_Codec_Aspen.cpp[456]: GetPropertyData(): Property [vold/outp/0] is not supported.
+
+(the master output volume in dB). MSMAudio now publishes master volumes on
+element 0 for output and input (-60..0 dB) ahead of the per-port ones.
