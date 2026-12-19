@@ -54,6 +54,7 @@ enum {
 #define RING_FRAMES     8192u
 #define RING_BYTES      (RING_FRAMES * BYTES_PER_FRAME)
 #define IO_FRAMES       512u          /* "io buffer frame size" */
+#define SAFETY_FRAMES   2048u         /* "output safety offset": a quarter of the ring */
 #define STREAM_ID       1u            /* output */
 #define IN_STREAM_ID    2u            /* input: silence. VirtualAudio refuses a "Codec" device
                                        * with no input stream (run A4: "The HAL returned input
@@ -582,6 +583,14 @@ static int publish(struct msmaudio *d)
          * 'nsrt' from this key (GetFixed64RegistryProperty "sample rate",
          * 32.32). Without it the rate read 0 and every sound failed (H1k/H1l). */
         IORegistryEntry_setPropertyNum(d, "sample rate", RATE_32_32, 64);
+        /* How far ahead of the hardware the HAL writes (frames). Unset, it
+         * was 0: the HAL kept about 650 frames written ahead, and on one slow
+         * CPU its writes often came after the DMA had passed, so they were
+         * erased unplayed (run H1m: choppy, distorted). A quarter ring. */
+        set_num(d, "output safety offset", SAFETY_FRAMES);
+        set_num(d, "input safety offset", SAFETY_FRAMES);
+        set_num(d, "output latency", 0);
+        set_num(d, "input latency", 0);
         IORegistryEntry_setPropertyObj(d, "output streams", outs);
         IORegistryEntry_setPropertyObj(d, "input streams", ins);
 #define NEXT_ID (OSArray_getCount(ctls) + 1)

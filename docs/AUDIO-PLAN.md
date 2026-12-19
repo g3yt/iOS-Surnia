@@ -717,3 +717,15 @@ with GetFixed64RegistryProperty(service, "sample rate") (the CFString at
 never set (the rate was only inside the stream formats). So it read 0 and
 never matched 48000. MSMAudio now sets "sample rate" = 48000 << 32 on the
 device; the notification stays.
+
+### Run H1m (2026-12-19): iOS SOUND PLAYS, choppy and distorted
+
+With the device "sample rate" published, the rate set succeeds and the HAL
+mixes: ring peaks up to 19219 (about -5 dBFS), heard through the speaker.
+But the HAL kept only about 1304 samples (650 frames, 14 ms) written ahead
+of the DMA. Its device safety offset and latency are read from the device
+keys "output safety offset" / "output latency" (and input ones; UInt32,
+from _GetDevicePropertyData, 'saft'/'ltnc'), which MSMAudio did not set:
+0. On the one slow CPU the HAL's writes then often land after the DMA has
+passed, and the eraser clears them unplayed. MSMAudio now publishes a
+safety offset of 2048 frames (a quarter ring, 43 ms) and latency 0.
