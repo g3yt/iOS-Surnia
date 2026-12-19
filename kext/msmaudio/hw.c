@@ -41,6 +41,25 @@ static volatile uint32_t *gcc, *lpaif, *cdc, *tlmm;
 static int ready;
 static uint32_t spmi_errors;
 
+/* The bring-up's result, repeated by hw_report() in the status lines: the
+ * kernel log wraps before it is saved (run H1 lost every early line). */
+static struct {
+    uint32_t stage;         /* the last step reached (enum below) */
+    uint32_t bad_reg;       /* the GCC register that failed, if any */
+    uint32_t bad_val;
+    uint32_t rev;           /* PM8916 codec REVISION1 << 8 | PERPH_SUBTYPE */
+    uint32_t spk;           /* SPKR DRV << 16 | PWRSTG << 8 | DAC */
+    int32_t pos0, pos1;     /* the test tone's DMA positions */
+} rep;
+enum { ST_NONE, ST_STARTED, ST_MAPPED, ST_CLOCKS, ST_DIGITAL, ST_ANALOG, ST_READY, ST_TONE };
+
+void hw_report(uint32_t ring_phys, uint32_t ring_len)
+{
+    IOLog("MSMAudio hw: ring %08x+%x, stage %u, GCC %x=%08x, codec %04x, SPMI errors %u, spk %06x, tone DMA %d -> %d\n",
+          ring_phys, ring_len, rep.stage, rep.bad_reg, rep.bad_val, rep.rev, spmi_errors, rep.spk, rep.pos0,
+          rep.pos1);
+}
+
 #define R32(base, off) ((base)[(off) / 4])
 
 /* ---- GCC (gcc-msm8916.c) ---- */
@@ -64,8 +83,13 @@ static int branch_on(uint32_t cbcr)
     volatile uint32_t *r = ua(cbcr);
     *r |= 1u;
     int rc = poll_clear(r, CBCR_OFF);
-    if (rc)
+    if (rc) {
         IOLog("MSMAudio hw: GCC branch %x stays off (%08x)\n", cbcr, *r);
+        if (!rep.bad_reg) {
+            rep.bad_reg = cbcr;
+            rep.bad_val = *r;
+        }
+    }
     return rc;
 }
 
@@ -84,8 +108,13 @@ static int rcg_set(uint32_t cmd, uint32_t src, uint32_t hid, uint32_t m, uint32_
     r[1] = (src << 8) | hid | (n ? (2u << 12) : 0);   /* dual-edge mode with M/N */
     r[0] |= CMD_UPDATE;
     int rc = poll_clear(r, CMD_UPDATE);
-    if (rc)
+    if (rc) {
         IOLog("MSMAudio hw: RCG %x did not update (%08x %08x)\n", cmd, r[0], r[1]);
+        if (!rep.bad_reg) {
+            rep.bad_reg = cmd;
+            rep.bad_val = r[0];
+        }
+    }
     return rc;
 }
 
@@ -164,6 +193,7 @@ static int analog_on(void)
 {
     uint8_t rev = ar(0xf000), sub = ar(0xf005);     /* CDC_D_REVISION1, PERPH_SUBTYPE */
     IOLog("MSMAudio hw: PM8916 codec rev %u subtype %u\n", rev, sub);
+    rep.rev = (uint32_t)rev << 8 | sub;
     if (spmi_errors)
         return -1;
     aw(0xf0db, 0x01);                               /* CDC_D_PERPH_RESET_CTL4 */
@@ -186,8 +216,8 @@ static int analog_on(void)
     abits(0xf1b2, 0x40, 0x40);
     abits(0xf1b2, 0xef, 0xef);                      /* SPKR_DRV_CTL: the driver's defaults */
     abits(0xf1b2, 0x80, 0x80);                      /*   class-D PA on */
-    IOLog("MSMAudio hw: speaker DRV %02x PWRSTG %02x DAC %02x, %u SPMI errors\n", ar(0xf1b2), ar(0xf1b5),
-          ar(0xf1b0), spmi_errors);
+    rep.spk = (uint32_t)ar(0xf1b2) << 16 | (uint32_t)ar(0xf1b5) << 8 | ar(0xf1b0);
+    IOLog("MSMAudio hw: speaker %06x, %u SPMI errors\n", rep.spk, spmi_errors);
     return spmi_errors ? -1 : 0;
 }
 
@@ -241,6 +271,7 @@ static const int16_t sine64[64] = {
 /* Bring the path up; then, if ring is given, a half-second tone through it. */
 int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
 {
+    rep.stage = ST_STARTED;
     gcc = (volatile uint32_t *)ml_io_map(GCC_UA_PHYS, 0x1000);
     lpaif = (volatile uint32_t *)ml_io_map(LPAIF_PHYS, LPAIF_SIZE);
     cdc = (volatile uint32_t *)ml_io_map(CDC_DIG_PHYS, 0x1000);
@@ -249,12 +280,15 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
         IOLog("MSMAudio hw: no mappings\n");
         return -1;
     }
+    rep.stage = ST_MAPPED;
     if (clocks_on()) {
         IOLog("MSMAudio hw: clocks failed, LPASS left alone\n");
         return -1;
     }
+    rep.stage = ST_CLOCKS;
     pins_on();
     digital_on();
+    rep.stage = ST_DIGITAL;
     IOLog("MSMAudio hw: clocks on; digital codec RX_I2S %02x PDM %02x RX3 conn %02x\n", R32(cdc, 0x00c),
           R32(cdc, 0x028), R32(cdc, 0x198));
     R32(lpaif, RDMA0) = 0;
@@ -263,6 +297,7 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
         IOLog("MSMAudio hw: analog codec failed\n");
         return -1;
     }
+    rep.stage = ST_READY;
     ready = 1;
     if (!ring || !phys)
         return 0;
@@ -276,6 +311,9 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
     IOSleep(500);
     int32_t p1 = hw_position();
     hw_stop();
+    rep.pos0 = p0;
+    rep.pos1 = p1;
+    rep.stage = ST_TONE;
     for (uint32_t i = 0; i < frames * 2; i++)
         ring[i] = 0;
     flush_dcache((uint32_t)ring, frames * 4, 0);

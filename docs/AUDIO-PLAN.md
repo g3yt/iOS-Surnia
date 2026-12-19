@@ -510,3 +510,14 @@ and S4 (1.8 V, on) and L13 (mic bias only).
 - 3 s after the device starts: bring-up, then a 0.5 s 750 Hz tone at
   -12 dBFS, with the DMA position read twice (does the DMA run?). Kernel log
   lines start "MSMAudio hw:".
+
+### Run H1 (2026-12-19): no tone; the bring-up's log lines were lost
+
+The Codec device ran at 48 kHz without complaint (set rate 0xbb80, start
+IO, 153 ring wraps), but every status line read "DMA at -1": the hardware
+never became ready, and every early line ("output ring at", "MSMAudio hw:")
+had rolled out of the kernel log before surniamon saved it (the syslog
+starts later too). hw.c now keeps the bring-up's result (stage reached,
+failing GCC register, codec revision, SPMI errors, speaker registers, the
+tone's DMA positions) and the Codec repeats it, with the ring's physical
+address and segment length, in its 30/90/180 s status lines.

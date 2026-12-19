@@ -12,5 +12,6 @@ int hw_ready(void);
 void hw_play(uint32_t phys, uint32_t bytes, uint32_t period_bytes);
 void hw_stop(void);
 int32_t hw_position(void);
+void hw_report(uint32_t ring_phys, uint32_t ring_len);
 
 #endif

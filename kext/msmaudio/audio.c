@@ -75,6 +75,7 @@ struct msmaudio {
     volatile uint32_t wraps;    /* ring wraps the clock has timed, all runs */
     const char *uid;            /* "Codec", or "Voice" for the msm-voice personality */
     uint32_t ring_phys;         /* the output ring's physical address (0: not contiguous) */
+    uint32_t ring_len;          /* the length of its first physical segment */
     int hw;                     /* this device drives the speaker (the Codec, once hw_init succeeded) */
 };
 
@@ -454,6 +455,8 @@ static void status_thread(void *arg, int wait_result)
         t = at[i];
         IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u, DMA at %d\n", d->uid, t,
               d->ncalls, d->nstarts, d->wraps, d->base[0x54 - sizeof(vfn *)] & 1, d->hw ? hw_position() : -1);
+        if (!IORegistryEntry_getProperty(d, "msm-voice"))
+            hw_report(d->ring_phys, d->ring_len);
     }
     os_release(d);
     thread_terminate(current_thread());
@@ -484,6 +487,7 @@ static int ma_start(struct msmaudio *d, void *provider)
     if (d->ring) {
         uint32_t len = 0;
         d->ring_phys = IOGeneralMemoryDescriptor_getPhysicalSegment(d->ring, 0, &len, kIOMemoryMapperNone);
+        d->ring_len = len;
         if (len < RING_BYTES)
             d->ring_phys = 0;
     }
