@@ -25,12 +25,23 @@
  *    engine, so the wrappers (gli_dispatch.c) make the Mesa context
  *    current when it differs.
  *
- * Only processes with SURNIA_GL=1 in the environment get a usable engine;
- * the rest see what they saw with no GPU driver (no EAGLContext), so the
- * system keeps its software paths until GL is ready for it.
+ *  - Drawables: renderbufferStorage:fromDrawable: calls
+ *    gliBindViewES(ctx, [layer nativeWindow], retainedBacking, format)
+ *    (nonzero: success); presentRenderbuffer: calls gliPresentViewES(ctx).
+ *    The native window is QuartzCore's _EAGLNativeWindowObject (version 3):
+ *    attach(win, fourcc, callbacks), detach, begin_iosurface (the image
+ *    queue's buffer to draw into), swap(win, flags) (queue it, commit the
+ *    layer), collect, begin_properties (bit 2: rotated). The view's
+ *    renderbuffer gets the surface's size; present reads it back into the
+ *    surface (glReadPixels, BGRA) and swaps. A copy per frame for now: the
+ *    GPU cannot reach IOSurface memory (not physically contiguous).
  *
- * Not yet: drawables (renderbufferStorage:fromDrawable:, presentRenderbuffer:,
- * IOSurface textures). Offscreen FBO rendering works through the dispatch.
+ * Only processes with SURNIA_GL=1 in the environment, or named in
+ * /private/var/surnia-gl-allow (one program name a line), get a usable
+ * engine; the rest see what they saw with no GPU driver (no EAGLContext),
+ * so the system keeps its software paths until GL is ready for it.
+ *
+ * Not yet: IOSurface textures, zero-copy present.
  */
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -41,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "gli_priv.h"
@@ -68,11 +80,50 @@ struct gli_share {
     struct gli_context *any;           /* a live context of the group, for sharing */
 };
 
+typedef struct __IOSurface *IOSurfaceRef;
+size_t IOSurfaceGetWidth(IOSurfaceRef s);
+size_t IOSurfaceGetHeight(IOSurfaceRef s);
+size_t IOSurfaceGetBytesPerRow(IOSurfaceRef s);
+void *IOSurfaceGetBaseAddress(IOSurfaceRef s);
+int IOSurfaceLock(IOSurfaceRef s, uint32_t options, uint32_t *seed);
+int IOSurfaceUnlock(IOSurfaceRef s, uint32_t options, uint32_t *seed);
+
+/* QuartzCore's native window (10B329: -[CAEAGLLayer nativeWindow]). */
+struct eagl_window;
+struct eagl_window_callbacks {
+    void *data;
+    int (*create_buffer)(void *data, IOSurfaceRef s);
+    void (*destroy_buffer)(void *data, IOSurfaceRef s);
+    int (*preflight)(void *data, int a, int b, int c);
+};
+struct eagl_window {
+    int version;                                            /* 3 */
+    int (*attach)(struct eagl_window *w, uint32_t fourcc, const struct eagl_window_callbacks *cb);
+    void (*detach)(struct eagl_window *w);
+    IOSurfaceRef (*begin_iosurface)(struct eagl_window *w);
+    int (*swap)(struct eagl_window *w, unsigned flags);
+    void (*collect)(struct eagl_window *w);
+    unsigned (*begin_properties)(struct eagl_window *w);
+};
+#define FOURCC_BGRA 0x42475241u
+
+struct gli_view {
+    struct eagl_window *win;
+    struct eagl_window_callbacks cb;
+    GLuint rb, read_fb;
+    int w, h;
+    unsigned frames;
+    double copy_ms;
+};
+
 struct gli_context {
     struct st_context *st;
     struct gli_share *share;
     int api;
+    struct gli_view view;
 };
+
+static void view_detach(struct gli_view *v);
 
 /* The pixel-format record OpenGLES copies (0x34 bytes). */
 struct gli_pixel_format {
@@ -88,22 +139,55 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pipe_frontend_screen *fscreen;
 static __thread struct gli_context *current;
 
+/* stderr, and /private/var/surnia-gl-<program>.txt when that file exists
+ * and is writable (an app's stderr goes nowhere; sd_update makes the file). */
 void gli_log(const char *fmt, ...)
 {
-    va_list ap;
-    va_start(ap, fmt);
-    fputs("surniagl: ", stderr);
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
-    fflush(stderr);
-    va_end(ap);
+    static FILE *file;
+    static int tried;
+    if (!tried) {
+        char path[160];
+        tried = 1;
+        snprintf(path, sizeof path, "/private/var/surnia-gl-%s.txt", getprogname());
+        file = fopen(path, "r+");
+        if (file)
+            fseek(file, 0, SEEK_END);
+    }
+    FILE *to[2] = { stderr, file };
+    for (int i = 0; i < 2; i++) {
+        if (!to[i])
+            continue;
+        va_list ap;
+        va_start(ap, fmt);
+        fputs("surniagl: ", to[i]);
+        vfprintf(to[i], fmt, ap);
+        fputc('\n', to[i]);
+        fflush(to[i]);
+        va_end(ap);
+    }
+}
+
+static int allowed_by_name(void)
+{
+    FILE *f = fopen("/private/var/surnia-gl-allow", "r");
+    if (!f)
+        return 0;
+    const char *me = getprogname();
+    char line[128];
+    int ok = 0;
+    while (!ok && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        ok = me && line[0] && !strcmp(line, me);
+    }
+    fclose(f);
+    return ok;
 }
 
 static int is_enabled(void)
 {
     if (enabled < 0) {
         const char *e = getenv("SURNIA_GL");
-        enabled = e && e[0] == '1';
+        enabled = (e && e[0] == '1') || allowed_by_name();
     }
     return enabled;
 }
@@ -406,6 +490,7 @@ EXPORT int gliDestroyContext(GLIContext c)
 {
     if (!c)
         return GLI_OK;
+    view_detach(&c->view);
     pthread_mutex_lock(&lock);
     if (current == c || current == (struct gli_context *)-1) {
         st_api_make_current(NULL, NULL, NULL);
@@ -469,18 +554,133 @@ EXPORT int gliCopyAttributes(GLIContext src, GLIContext dst, GLint mask)
     return GLI_OK;
 }
 
-EXPORT int gliBindViewES(GLIContext c, void *a, void *b)
+/* ---- drawables: CAEAGLLayer's native window ---- */
+
+#define GL_RENDERBUFFER_BINDING_ 0x8CA7
+#define GL_READ_FRAMEBUFFER_ 0x8CA8
+#define GL_READ_FRAMEBUFFER_BINDING_ 0x8CAA
+#define GL_PACK_ROW_LENGTH_ 0x0D02
+#define GL_BGRA_EXT_ 0x80E1
+#define GL_RGBA8_OES_ 0x8058
+
+static _glapi_proc P(const char *name)
 {
-    (void)c; (void)a; (void)b;
-    gli_log("gliBindViewES: not implemented yet");
-    return GLI_BAD_PIXEL_FORMAT;
+    return gli_proc(_mesa_glapi_get_proc_offset(name));
 }
 
-EXPORT int gliPresentViewES(GLIContext c, void *a, void *b)
+static int cb_create(void *data, IOSurfaceRef s)
 {
-    (void)c; (void)a; (void)b;
-    gli_log("gliPresentViewES: not implemented yet");
-    return GLI_BAD_PIXEL_FORMAT;
+    (void)data; (void)s;
+    return 1;
+}
+
+static void cb_destroy(void *data, IOSurfaceRef s)
+{
+    (void)data; (void)s;
+}
+
+static int cb_preflight(void *data, int a, int b, int c)
+{
+    (void)data; (void)b; (void)c;
+    return a;
+}
+
+static double ms_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+static void view_detach(struct gli_view *v)
+{
+    if (v->win)
+        v->win->detach(v->win);
+    v->win = NULL;
+}
+
+/* Binds the current GL_RENDERBUFFER to the layer: storage of the size of
+ * the layer's IOSurfaces. Nonzero is success (OpenGLES's test). */
+EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GLenum format)
+{
+    (void)retained;
+    if (!c)
+        return 0;
+    gli_enter(c);
+    struct gli_view *v = &c->view;
+    if (v->win && v->win != win)
+        view_detach(v);
+    if (!win)
+        return 1;
+    if (win->version < 3) {
+        gli_log("native window version %d (want 3)", win->version);
+        return 0;
+    }
+    v->cb = (struct eagl_window_callbacks){ c, cb_create, cb_destroy, cb_preflight };
+    if (v->win != win && win->attach(win, FOURCC_BGRA, &v->cb) != 1) {
+        gli_log("native window attach refused");
+        return 0;
+    }
+    v->win = win;
+    unsigned props = win->begin_properties(win);
+    IOSurfaceRef s = win->begin_iosurface(win);
+    if (!s) {
+        gli_log("native window has no surface");
+        view_detach(v);
+        return 0;
+    }
+    v->w = (int)IOSurfaceGetWidth(s);
+    v->h = (int)IOSurfaceGetHeight(s);
+    GLint rb = 0;
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_RENDERBUFFER_BINDING_, &rb);
+    v->rb = (GLuint)rb;
+    ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(
+        GL_RENDERBUFFER, GL_RGBA8_OES_, v->w, v->h);
+    gli_log("view: renderbuffer %u bound to a %dx%d layer (format %#x, properties %#x, %zu bytes a row)", v->rb,
+            v->w, v->h, format, props, IOSurfaceGetBytesPerRow(s));
+    return 1;
+}
+
+/* The frame: the view renderbuffer read back into the image queue's
+ * buffer, which then goes to the layer. */
+EXPORT int gliPresentViewES(GLIContext c)
+{
+    if (!c || !c->view.win)
+        return 0;
+    gli_enter(c);
+    struct gli_view *v = &c->view;
+    double t0 = ms_now();
+    IOSurfaceRef s = v->win->begin_iosurface(v->win);
+    if (!s)
+        return 0;
+    if (!v->read_fb)
+        ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenFramebuffers"))(1, &v->read_fb);
+    GLint prev = 0, prev_row = 0, prev_align = 4;
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_READ_FRAMEBUFFER_BINDING_, &prev);
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_PACK_ROW_LENGTH_, &prev_row);
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_PACK_ALIGNMENT, &prev_align);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, v->read_fb);
+    ((void (GLAPIENTRYP)(GLenum, GLenum, GLenum, GLuint))P("glFramebufferRenderbuffer"))(
+        GL_READ_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, v->rb);
+    IOSurfaceLock(s, 0, NULL);
+    size_t bpr = IOSurfaceGetBytesPerRow(s);
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, (GLint)(bpr / 4));
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, 4);
+    ((void (GLAPIENTRYP)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, GLvoid *))P("glReadPixels"))(
+        0, 0, v->w, v->h, GL_BGRA_EXT_, GL_UNSIGNED_BYTE, IOSurfaceGetBaseAddress(s));
+    IOSurfaceUnlock(s, 0, NULL);
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, prev_row);
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, prev_align);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
+    /* 1: the rows are GL's, bottom first (as Apple's engine renders them). */
+    int ok = v->win->swap(v->win, 1);
+    v->copy_ms += ms_now() - t0;
+    if (++v->frames % 300 == 1)
+        gli_log("present: frame %u, %.1f ms a frame on average to read back and queue", v->frames,
+                v->copy_ms / (v->frames % 300 ? v->frames % 300 : 300));
+    if (v->frames % 300 == 0)
+        v->copy_ms = 0;
+    return ok == 1;
 }
 
 EXPORT int gliSwapBuffers(GLIContext c)

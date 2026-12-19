@@ -103,6 +103,19 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
     install -o 0 -g 0 -m 755 "$HERE/out/gli/SurniaGL" "$ENGINE_DIR/SurniaGL"
     cmp -s "$HERE/out/gli/SurniaGL" "$ENGINE_DIR/SurniaGL" || { echo "SurniaGL copy did not verify" >&2; exit 1; }
     /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" apply
+    # GL Demo (gpu/test/gldemo.c), a Home Screen app drawing into a CAEAGLLayer;
+    # the engine serves the programs named in surnia-gl-allow.
+    if [ -f "$HERE/out/GLDemo" ]; then
+        mkdir -p "$VOL/Applications/GLDemo.app"
+        install -o 0 -g 0 -m 755 "$HERE/out/GLDemo" "$VOL/Applications/GLDemo.app/GLDemo"
+        install -o 0 -g 0 -m 644 "$HERE/gpu/test/GLDemo-Info.plist" "$VOL/Applications/GLDemo.app/Info.plist"
+        /usr/bin/python3 -I "$HERE/tools/addapp.py" "$VOL" /Applications/GLDemo.app
+        printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
+        chmod 644 "$VOL/private/var/surnia-gl-allow"
+        : > "$VOL/private/var/surnia-gldemo.txt"
+        : > "$VOL/private/var/surnia-gl-GLDemo.txt"
+        chown 501:501 "$VOL/private/var/surnia-gldemo.txt" "$VOL/private/var/surnia-gl-GLDemo.txt"
+    fi
 fi
 for f in usr/libexec/surniamon usr/libexec/surnia_keybag System/Library/LaunchDaemons/org.surnia.keybag.plist \
          usr/libexec/surnia_hidd System/Library/LaunchDaemons/org.surnia.hidd.plist; do

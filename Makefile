@@ -42,7 +42,7 @@ SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c 
           macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c
 SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
 
-.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri gli glestest FORCE gpufw
+.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri gli glestest gldemo FORCE gpufw
 
 # Host LZSS compressor for payload entries (shim/include/lzss.h).
 $(OUT)/lzss: tools/host/lzss.c $(SRC)/lzss.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
@@ -144,6 +144,11 @@ gli: $(OUT)/gli/SurniaGL
 $(OUT)/gli/SurniaGL: gpu/gli/surniagl.c gpu/gli/apple_ext.c gpu/gli/gli_priv.h gpu/gli/slots.txt tools/gligen.py \
                      gpu/gli/build.sh FORCE
 	bash gpu/gli/build.sh
+gldemo: $(OUT)/GLDemo
+$(OUT)/GLDemo: gpu/test/gldemo.c
+	gpu/toolchain/ios6-cc -O2 -Wall -Werror -std=c11 -I out/mesa/mesa-25.0.7/include $< \
+	    $(addprefix gpu/toolchain/stubs/,OpenGLES.tbd libobjc.tbd UIKit.tbd Foundation.tbd CoreFoundation.tbd \
+	    QuartzCore.tbd) -o $@
 glestest: $(OUT)/surnia_glestest
 $(OUT)/surnia_glestest: gpu/test/glestest.c gpu/toolchain/stubs/OpenGLES.tbd
 	gpu/toolchain/ios6-cc -O2 -Wall -Werror -std=c11 -I out/mesa/mesa-25.0.7/include $< \

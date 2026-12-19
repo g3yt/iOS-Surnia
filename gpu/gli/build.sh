@@ -50,6 +50,6 @@ LIBS=""
 for l in $L; do LIBS="$LIBS $B/$l"; done
 "$TC/ios6-c++" -dynamiclib -install_name /System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle/SurniaGL \
     "$O/surniagl.o" "$O/apple_ext.o" "$O/gli_dispatch.o" $LIBS "$ROOT/out/gpu-lib/libdrm_surnia.a" \
-    "$ROOT/out/gpu-lib/libatomic.a" "$TC/stubs/IOKit.tbd" "$TC/stubs/CoreFoundation.tbd" "$TC/stubs/libz.tbd" \
+    "$ROOT/out/gpu-lib/libatomic.a" "$TC/stubs/IOKit.tbd" "$TC/stubs/IOSurface.tbd" "$TC/stubs/CoreFoundation.tbd" "$TC/stubs/libz.tbd" \
     -Wl,-dead_strip -o "$O/SurniaGL" 2>&1 | grep -v "built for newer iOS version\|two min versions" || true
 test -f "$O/SurniaGL"
