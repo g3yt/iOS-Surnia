@@ -87,3 +87,22 @@ goes to an IOSurface, which msmfb already scans out.
   GPU), whether it replaces the GL bundle (gld* ABI) or the kernel
   accelerator side, and whether any of it applies to iOS 6 GLES on Adreno
   306 (iOS 6 has no Metal; Metal starts at iOS 8 on A7, 64-bit).
+
+## G0 results (2026-12-19, kext/msmaudio/gpu.c)
+
+- **G0a:** OXILI_GDSC on (GDSCR a0282000) and the five branches running,
+  with gfx3d_clk_src on XO (19.2 MHz). RBBM_HW_VERSION reads 00060000;
+  unimplemented registers read deafbead.
+- **G0b:** the CP runs. PM4/PFP microcode from linux-firmware (a300_*.fw,
+  fetched by `make gpufw` into fw/gpu, embedded via out/audio/gpufw.h, never
+  committed). A 4 KB ring at its physical address: CP_ME_INIT fetched in
+  10 us, and a type-0 write of CP_SCRATCH_REG2 = 600df00d landed.
+- **The GPU SMMU is in bypass.** TZ leaves both context banks (GFX3D_USER
+  0x01f09000, GFX3D_PRIV 0x01f0a000) with SCTLR 30000000, M = 0, so the GPU
+  uses physical addresses. No SCM call was needed. Real translation is still
+  worth having before untrusted GL work, because in bypass the GPU can reach
+  all of RAM.
+- RBBM_AHB_ERROR_STATUS read 9c after the run. This is probably from the ID
+  dump reading unimplemented dwords 3-7; watch it.
+- **G0c (pending):** the GPU writes memory, with CP_MEM_WRITE and the a3xx
+  fence (CP_EVENT_WRITE CACHE_FLUSH_TS), into the ring's own page.

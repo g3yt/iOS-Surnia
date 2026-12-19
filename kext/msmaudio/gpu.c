@@ -29,6 +29,14 @@
  * Interrupts stay masked (no handler); every wait has a timeout; the CP is
  * halted and the GPU powered down at the end.
  *
+ * Run G0b (2026-12-19): stage 8. ME_INIT fetched in 10 us, the fence
+ * register written; both SMMU context banks have SCTLR 30000000 (M = 0:
+ * bypass, the GPU uses physical addresses).
+ *
+ * G0c: the GPU writes memory, at the end of the ring's own page: a
+ * CP_MEM_WRITE, then the fence a3xx uses (CP_EVENT_WRITE CACHE_FLUSH_TS,
+ * without its IRQ bit). Stage 9 = both words arrived.
+ *
  * The GPU's SMMU (0x01f08000; context banks GFX3D_USER +0x1000 and
  * GFX3D_PRIV +0x2000, non-secure pages) is read first, with its clocks voted
  * on (GCC+0x4500c bits 12 cfg and 2 tcu): SCTLR bit 0 says whether TZ left
@@ -99,6 +107,12 @@ static const uint32_t branches[] = { 0x59028 /* ahb */, 0x59020 /* gfx3d */, 0x5
 #define PKT0(reg, n)           ((((n) - 1u) << 16) | (reg))
 #define PKT3(op, n)            (0xC0000000u | (((n) - 1u) << 16) | ((op) << 8))
 #define FENCE_VALUE            0x600DF00Du
+#define CP_MEM_WRITE           0x3du
+#define CP_EVENT_WRITE         0x46u
+#define CACHE_FLUSH_TS         0x04u
+#define MEMW_VALUE             0xC0FFEE01u
+#define TS_VALUE               0xC0FFEE02u
+#define MEMW_WORD              0x3F0u      /* dword index in the ring page; the ring itself ends long before */
 #define RING_BYTES             4096u
 #define RB_CNTL_BUFSZ          9u         /* log2(4096 / 8) */
 #define RB_CNTL_BLKSZ          2u         /* log2(32 / 8) */
@@ -117,6 +131,7 @@ static struct {
     uint32_t smmu_halt[2], cb[2][3];      /* per context bank: SCTLR, FSR, FAR */
     uint32_t cb_after[2][3];
     uint32_t ring_phys, wptr1, rptr1, us1, wptr2, rptr2, us2, scratch;
+    uint32_t wptr3, rptr3, us3, memw, ts;
     uint32_t cp_stat, me_status, rbbm_status, hw_fault, protect_status, int0, ahb_err;
     int stage;      /* 1 mapped, 2 GDSC on, 3 clocks on, 4 GPU read, 5 SMMU read, 6 microcode in,
                        7 ME_INIT fetched, 8 fence written; +10 = powered down again after */
@@ -201,6 +216,15 @@ static void cp_run(volatile uint32_t *gpu, volatile uint32_t *gcc_unused)
     /* Step 2: the fence, a register write. */
     ring[n++] = PKT0(CP_SCRATCH_REG2, 1u);
     ring[n++] = FENCE_VALUE;
+    unsigned step2 = n;
+    /* Step 3: memory writes into this page. */
+    ring[n++] = PKT3(CP_MEM_WRITE, 2u);
+    ring[n++] = phys + MEMW_WORD * 4u;
+    ring[n++] = MEMW_VALUE;
+    ring[n++] = PKT3(CP_EVENT_WRITE, 3u);
+    ring[n++] = CACHE_FLUSH_TS;
+    ring[n++] = phys + (MEMW_WORD + 1u) * 4u;
+    ring[n++] = TS_VALUE;
     flush_dcache((uint32_t)(uintptr_t)ring, RING_BYTES, 0);
     __asm__ volatile("dsb sy" ::: "memory");
 
@@ -211,15 +235,33 @@ static void cp_run(volatile uint32_t *gpu, volatile uint32_t *gcc_unused)
     g.rptr1 = gpu[CP_RB_RPTR];
     if (g.us1 != ~0u) {
         g.stage = 7;
-        gpu[CP_RB_WPTR] = n;
-        g.wptr2 = n;
-        g.us2 = wait_rptr(gpu, n);
+        gpu[CP_RB_WPTR] = step2;
+        g.wptr2 = step2;
+        g.us2 = wait_rptr(gpu, step2);
         g.rptr2 = gpu[CP_RB_RPTR];
         for (int i = 0; i < 1000 && gpu[CP_SCRATCH_REG2] != FENCE_VALUE; i++)
             IODelay(10);
         g.scratch = gpu[CP_SCRATCH_REG2];
-        if (g.scratch == FENCE_VALUE)
+        if (g.scratch == FENCE_VALUE) {
             g.stage = 8;
+            gpu[CP_RB_WPTR] = n;
+            g.wptr3 = n;
+            g.us3 = wait_rptr(gpu, n);
+            g.rptr3 = gpu[CP_RB_RPTR];
+            volatile uint32_t *w = (volatile uint32_t *)&ring[MEMW_WORD];
+            for (int i = 0; i < 1000; i++) {
+                /* Clean + invalidate: the line is clean (nothing written since
+                 * the flush above), so this only drops the stale copy. */
+                flush_dcache((uint32_t)(uintptr_t)w, 32, 0);
+                if (w[0] == MEMW_VALUE && w[1] == TS_VALUE)
+                    break;
+                IODelay(10);
+            }
+            g.memw = w[0];
+            g.ts = w[1];
+            if (g.memw == MEMW_VALUE && g.ts == TS_VALUE)
+                g.stage = 9;
+        }
     }
     g.cp_stat = gpu[CP_STAT];
     g.me_status = gpu[CP_ME_STATUS];
@@ -335,6 +377,9 @@ void gpu_report(void)
     if (st >= 6)
         IOLog("msmgpu: ring %08x: me_init wptr %u rptr %u (%d us), fence wptr %u rptr %u (%d us), scratch %08x\n",
               g.ring_phys, g.wptr1, g.rptr1, (int)g.us1, g.wptr2, g.rptr2, (int)g.us2, g.scratch);
+    if (st >= 8)
+        IOLog("msmgpu: memory writes: wptr %u rptr %u (%d us): mem_write %08x, cache_flush_ts %08x\n", g.wptr3,
+              g.rptr3, (int)g.us3, g.memw, g.ts);
     if (st >= 6)
         IOLog("msmgpu: cp_stat %08x me_status %08x rbbm_status %08x hw_fault %08x protect %08x int0 %08x ahb_err %08x; "
               "after: user fsr %08x far %08x priv fsr %08x far %08x\n",
