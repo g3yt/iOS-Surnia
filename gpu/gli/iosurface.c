@@ -1,0 +1,414 @@
+/*
+ * IOSurface-backed textures and renderbuffers for surnia's GL engine (GPU
+ * plan step 5: CoreAnimation on the GPU).
+ *
+ * OpenGLES's -[EAGLContext texImageIOSurface:target:internalFormat:width:
+ * height:format:type:plane:invert:] (and attachImage:toCoreSurface:, which
+ * CoreAnimation uses for layer contents and for the screen it renders into)
+ * comes to the engine as two gliSetInteger calls (OpenGLES 10B329):
+ *
+ *   0x38e  {surface id, target, internal format, width, height, format,
+ *           type, plane, 0}: back the texture (or renderbuffer) bound to
+ *           target with the IOSurface; nonzero return = failure
+ *   0x399  {target, invert}
+ *
+ * Apple's GPU samples and renders the surface's memory itself. Here, for
+ * now, it is copies (the GPU cannot reach IOSurface memory yet):
+ *
+ *   - attach: the texture gets the surface's size and contents;
+ *   - glBindTexture of a surface texture uploads it again when the surface
+ *     changed since (IOSurfaceGetSeed);
+ *   - a framebuffer with a surface texture or renderbuffer as colour
+ *     attachment 0 that was bound for drawing is read back into the surface
+ *     at the next glFlush / glFinish (CoreAnimation flushes once a frame,
+ *     then hands the surface to the display).
+ *
+ * Rows: a surface's first row is the texture's row 0 (t = 0), as on Apple's
+ * GPUs; "invert" flips that. Formats: 'BGRA' and the single-plane formats
+ * OpenGLES maps (luminance, alpha, 565, ...); planar (YUV) not yet.
+ */
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gli_priv.h"
+
+typedef struct __IOSurface *IOSurfaceRef;
+IOSurfaceRef IOSurfaceLookup(uint32_t id);
+size_t IOSurfaceGetWidth(IOSurfaceRef s);
+size_t IOSurfaceGetHeight(IOSurfaceRef s);
+size_t IOSurfaceGetBytesPerRow(IOSurfaceRef s);
+size_t IOSurfaceGetBytesPerElement(IOSurfaceRef s);
+uint32_t IOSurfaceGetPixelFormat(IOSurfaceRef s);
+uint32_t IOSurfaceGetSeed(IOSurfaceRef s);
+void *IOSurfaceGetBaseAddress(IOSurfaceRef s);
+int IOSurfaceLock(IOSurfaceRef s, uint32_t options, uint32_t *seed);
+int IOSurfaceUnlock(IOSurfaceRef s, uint32_t options, uint32_t *seed);
+void CFRelease(const void *cf);
+#define kIOSurfaceLockReadOnly 1u
+
+#define GL_TEXTURE_BINDING_2D_      0x8069
+#define GL_RENDERBUFFER_            0x8D41
+#define GL_RENDERBUFFER_BINDING_    0x8CA7
+#define GL_FRAMEBUFFER_             0x8D40
+#define GL_READ_FRAMEBUFFER_        0x8CA8
+#define GL_DRAW_FRAMEBUFFER_        0x8CA9
+#define GL_FRAMEBUFFER_BINDING_     0x8CA6
+#define GL_READ_FRAMEBUFFER_BINDING_ 0x8CAA
+#define GL_COLOR_ATTACHMENT0_       0x8CE0
+#define GL_BGRA_EXT_                0x80E1
+#define GL_RGBA8_OES_               0x8058
+#define GL_UNPACK_ROW_LENGTH_       0x0CF2
+#define GL_PACK_ROW_LENGTH_         0x0D02
+#define GL_UNSIGNED_INT_8_8_8_8_REV_ 0x8367
+
+struct stex {
+    void *share;                /* textures and renderbuffers live in the share group */
+    GLenum target;              /* GL_TEXTURE_2D or GL_RENDERBUFFER */
+    GLuint name;
+    IOSurfaceRef s;
+    uint32_t seed;              /* the surface's seed our texture matches */
+    int w, h, bpe, invert, made;
+    GLenum ifmt, fmt, type;     /* what glTexImage2D gets */
+    /* as a render target: the framebuffer it is attached to, in which context */
+    GLIContext fb_ctx;
+    GLuint fbo;
+    int dirty;
+};
+
+#define MAXSTEX 256
+static struct stex tab[MAXSTEX];
+static unsigned ntab;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned uploads, readbacks;
+
+/* The engine's own entries of the slots it hooks, filled by gli_iosurface_fill. */
+static void (*o_bind_texture)(GLIContext, GLenum, GLuint);
+static void (*o_delete_textures)(GLIContext, GLsizei, const GLuint *);
+static void (*o_finish)(GLIContext);
+static void (*o_flush)(GLIContext);
+static void (*o_bind_framebuffer)(GLIContext, GLenum, GLuint);
+static void (*o_fb_texture2d)(GLIContext, GLenum, GLenum, GLenum, GLuint, GLint);
+static void (*o_fb_renderbuffer)(GLIContext, GLenum, GLenum, GLenum, GLuint);
+
+static _glapi_proc P(const char *name)
+{
+    return gli_proc(_mesa_glapi_get_proc_offset(name));
+}
+
+static GLint get_int(GLenum pname)
+{
+    GLint v = 0;
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(pname, &v);
+    return v;
+}
+
+static struct stex *find(void *share, GLenum target, GLuint name)
+{
+    for (unsigned i = 0; i < ntab; i++)
+        if (tab[i].s && tab[i].share == share && tab[i].name == name &&
+            (tab[i].target == GL_RENDERBUFFER_) == (target == GL_RENDERBUFFER_))
+            return &tab[i];
+    return NULL;
+}
+
+static void drop(struct stex *t)
+{
+    if (t->s)
+        CFRelease(t->s);
+    memset(t, 0, sizeof(*t));
+}
+
+/* The surface's pixels into the texture bound to t->target (rows flipped when
+ * t->invert). The caller holds lock and has the texture bound. */
+static void upload(struct stex *t)
+{
+    if (IOSurfaceLock(t->s, kIOSurfaceLockReadOnly, NULL) != 0)
+        return;
+    const uint8_t *base = IOSurfaceGetBaseAddress(t->s);
+    size_t bpr = IOSurfaceGetBytesPerRow(t->s);
+    uint8_t *flip = NULL;
+    if (t->invert) {
+        size_t row = (size_t)t->w * (size_t)t->bpe;
+        flip = malloc(row * (size_t)t->h);
+        if (flip) {
+            for (int y = 0; y < t->h; y++)
+                memcpy(flip + (size_t)y * row, base + (size_t)(t->h - 1 - y) * bpr, row);
+            base = flip;
+            bpr = row;
+        }
+    }
+    GLint row_len = get_int(GL_UNPACK_ROW_LENGTH_), align = get_int(GL_UNPACK_ALIGNMENT);
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_UNPACK_ROW_LENGTH_, (GLint)(bpr / (size_t)t->bpe));
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_UNPACK_ALIGNMENT, 1);
+    if (!t->made) {
+        ((void (GLAPIENTRYP)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *))P(
+            "glTexImage2D"))(GL_TEXTURE_2D, 0, (GLint)t->ifmt, t->w, t->h, 0, t->fmt, t->type, base);
+        t->made = 1;
+    } else {
+        ((void (GLAPIENTRYP)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *))P(
+            "glTexSubImage2D"))(GL_TEXTURE_2D, 0, 0, 0, t->w, t->h, t->fmt, t->type, base);
+    }
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_UNPACK_ROW_LENGTH_, row_len);
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_UNPACK_ALIGNMENT, align);
+    IOSurfaceUnlock(t->s, kIOSurfaceLockReadOnly, NULL);
+    free(flip);
+    t->seed = IOSurfaceGetSeed(t->s);
+    if (uploads++ < 8 || uploads % 500 == 0)
+        gli_log("iosurface: upload %u: %s %u, %dx%d, format %#x/%#x, seed %u", uploads,
+                t->target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", t->name, t->w, t->h, t->fmt, t->type, t->seed);
+}
+
+/* The framebuffer's colour into the surface (current context = t->fb_ctx). */
+static void readback(struct stex *t)
+{
+    GLint prev = get_int(GL_READ_FRAMEBUFFER_BINDING_), row_len = get_int(GL_PACK_ROW_LENGTH_),
+          align = get_int(GL_PACK_ALIGNMENT);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, t->fbo);
+    if (IOSurfaceLock(t->s, 0, NULL) == 0) {
+        uint8_t *base = IOSurfaceGetBaseAddress(t->s);
+        size_t bpr = IOSurfaceGetBytesPerRow(t->s), row = (size_t)t->w * (size_t)t->bpe;
+        uint8_t *tmp = t->invert ? malloc(row * (size_t)t->h) : NULL;
+        ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_,
+                                                              tmp ? t->w : (GLint)(bpr / (size_t)t->bpe));
+        ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, 1);
+        GLenum fmt = t->fmt, type = t->type;
+        ((void (GLAPIENTRYP)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))P("glReadPixels"))(
+            0, 0, t->w, t->h, fmt, type, tmp ? tmp : base);
+        if (tmp) {
+            for (int y = 0; y < t->h; y++)
+                memcpy(base + (size_t)y * bpr, tmp + (size_t)(t->h - 1 - y) * row, row);
+            free(tmp);
+        }
+        IOSurfaceUnlock(t->s, 0, NULL);
+        t->seed = IOSurfaceGetSeed(t->s);      /* our own write: no upload for it */
+    }
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, row_len);
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, align);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
+    if (readbacks++ < 8 || readbacks % 500 == 0)
+        gli_log("iosurface: readback %u: framebuffer %u -> %dx%d surface, seed %u", readbacks, t->fbo, t->w, t->h,
+                t->seed);
+}
+
+/* gliSetInteger 0x38e. 0 = done (OpenGLES's test is "nonzero failed"). */
+int gli_iosurface_attach(GLIContext c, const GLint *v)
+{
+    uint32_t id = (uint32_t)v[0];
+    GLenum target = (GLenum)v[1], ifmt = (GLenum)v[2], fmt = (GLenum)v[5], type = (GLenum)v[6];
+    int w = v[3], h = v[4], plane = v[7];
+    gli_enter(c);
+    if (plane != 0) {
+        gli_log("iosurface: surface %u plane %d: planar surfaces not yet", id, plane);
+        return 1;
+    }
+    if (target != GL_TEXTURE_2D && target != GL_RENDERBUFFER_) {
+        gli_log("iosurface: surface %u: target %#x not yet", id, target);
+        return 1;
+    }
+    IOSurfaceRef s = IOSurfaceLookup(id);
+    if (!s) {
+        gli_log("iosurface: no surface %u", id);
+        return 1;
+    }
+    GLuint name = (GLuint)get_int(target == GL_RENDERBUFFER_ ? GL_RENDERBUFFER_BINDING_ : GL_TEXTURE_BINDING_2D_);
+    void *share = gli_share_of(c);
+    pthread_mutex_lock(&lock);
+    struct stex *t = find(share, target, name);
+    if (t)
+        drop(t);
+    else {
+        for (unsigned i = 0; i < ntab && !t; i++)
+            if (!tab[i].s)
+                t = &tab[i];
+        if (!t && ntab < MAXSTEX)
+            t = &tab[ntab++];
+    }
+    if (!t) {
+        pthread_mutex_unlock(&lock);
+        CFRelease(s);
+        gli_log("iosurface: table full (%u)", MAXSTEX);
+        return 1;
+    }
+    t->share = share;
+    t->target = target;
+    t->name = name;
+    t->s = s;
+    t->w = w;
+    t->h = h;
+    t->bpe = (int)IOSurfaceGetBytesPerElement(s);
+    if (fmt == GL_BGRA_EXT_) {
+        /* 'BGRA' (OpenGLES: RGBA or RGBA8, BGRA, 8888_REV): Mesa's ES BGRA8888. */
+        t->ifmt = GL_BGRA_EXT_;
+        t->fmt = GL_BGRA_EXT_;
+        t->type = GL_UNSIGNED_BYTE;
+    } else {
+        t->ifmt = fmt;          /* ES: unsized internal format = format */
+        t->fmt = fmt;
+        t->type = type;
+    }
+    if (target == GL_RENDERBUFFER_) {
+        ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(
+            GL_RENDERBUFFER_, fmt == GL_BGRA_EXT_ ? GL_RGBA8_OES_ : ifmt, w, h);
+        t->made = 1;
+        t->seed = IOSurfaceGetSeed(s);
+    } else {
+        upload(t);
+    }
+    pthread_mutex_unlock(&lock);
+    gli_log("iosurface: surface %u ('%c%c%c%c', %dx%d, %zu bytes a row) backs %s %u (gl %#x/%#x/%#x)", id,
+            (char)(IOSurfaceGetPixelFormat(s) >> 24), (char)(IOSurfaceGetPixelFormat(s) >> 16),
+            (char)(IOSurfaceGetPixelFormat(s) >> 8), (char)IOSurfaceGetPixelFormat(s), w, h,
+            IOSurfaceGetBytesPerRow(s), target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", name, ifmt, fmt, type);
+    return 0;
+}
+
+/* gliSetInteger 0x399 {target, invert}: for what target has bound. */
+int gli_iosurface_invert(GLIContext c, const GLint *v)
+{
+    GLenum target = (GLenum)v[0];
+    gli_enter(c);
+    GLuint name = (GLuint)get_int(target == GL_RENDERBUFFER_ ? GL_RENDERBUFFER_BINDING_ : GL_TEXTURE_BINDING_2D_);
+    pthread_mutex_lock(&lock);
+    struct stex *t = find(gli_share_of(c), target, name);
+    if (t && t->invert != (v[1] != 0)) {
+        t->invert = v[1] != 0;
+        if (target != GL_RENDERBUFFER_)
+            upload(t);
+    }
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+
+/* ---- the hooked dispatch entries ---- */
+
+static void h_bind_texture(GLIContext c, GLenum target, GLuint name)
+{
+    o_bind_texture(c, target, name);
+    if (target != GL_TEXTURE_2D || !name || !ntab)
+        return;
+    pthread_mutex_lock(&lock);
+    struct stex *t = find(gli_share_of(c), target, name);
+    if (t && IOSurfaceGetSeed(t->s) != t->seed)
+        upload(t);
+    pthread_mutex_unlock(&lock);
+}
+
+static void h_delete_textures(GLIContext c, GLsizei n, const GLuint *names)
+{
+    if (ntab && names) {
+        pthread_mutex_lock(&lock);
+        for (GLsizei i = 0; i < n; i++) {
+            struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, names[i]);
+            if (t)
+                drop(t);
+        }
+        pthread_mutex_unlock(&lock);
+    }
+    o_delete_textures(c, n, names);
+}
+
+/* Colour attachment 0 of the framebuffer bound to target is now name
+ * (texture or renderbuffer): remember it when that is a surface. */
+static void note_attachment(GLIContext c, GLenum fb_target, GLenum attachment, GLenum target, GLuint name)
+{
+    if (attachment != GL_COLOR_ATTACHMENT0_)
+        return;
+    GLuint fbo = (GLuint)get_int(fb_target == GL_READ_FRAMEBUFFER_ ? GL_READ_FRAMEBUFFER_BINDING_
+                                                                   : GL_FRAMEBUFFER_BINDING_);
+    pthread_mutex_lock(&lock);
+    for (unsigned i = 0; i < ntab; i++)
+        if (tab[i].s && tab[i].fb_ctx == c && tab[i].fbo == fbo) {
+            tab[i].fb_ctx = NULL;
+            tab[i].fbo = 0;
+            tab[i].dirty = 0;
+        }
+    struct stex *t = name ? find(gli_share_of(c), target, name) : NULL;
+    if (t) {
+        t->fb_ctx = c;
+        t->fbo = fbo;
+        t->dirty = 1;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+static void h_fb_texture2d(GLIContext c, GLenum fb_target, GLenum attachment, GLenum textarget, GLuint tex,
+                           GLint level)
+{
+    o_fb_texture2d(c, fb_target, attachment, textarget, tex, level);
+    if (ntab)
+        note_attachment(c, fb_target, attachment, GL_TEXTURE_2D, tex);
+}
+
+static void h_fb_renderbuffer(GLIContext c, GLenum fb_target, GLenum attachment, GLenum rb_target, GLuint rb)
+{
+    o_fb_renderbuffer(c, fb_target, attachment, rb_target, rb);
+    if (ntab)
+        note_attachment(c, fb_target, attachment, GL_RENDERBUFFER_, rb);
+}
+
+static void h_bind_framebuffer(GLIContext c, GLenum target, GLuint fbo)
+{
+    o_bind_framebuffer(c, target, fbo);
+    if (!fbo || !ntab || target == GL_READ_FRAMEBUFFER_)
+        return;
+    pthread_mutex_lock(&lock);
+    for (unsigned i = 0; i < ntab; i++)
+        if (tab[i].s && tab[i].fb_ctx == c && tab[i].fbo == fbo)
+            tab[i].dirty = 1;
+    pthread_mutex_unlock(&lock);
+}
+
+/* Drawn-to surfaces of context c back into their memory. */
+static void write_back(GLIContext c)
+{
+    if (!ntab)
+        return;
+    pthread_mutex_lock(&lock);
+    GLuint draw = 0;
+    int got_draw = 0;
+    for (unsigned i = 0; i < ntab; i++) {
+        struct stex *t = &tab[i];
+        if (!t->s || t->fb_ctx != c || !t->dirty)
+            continue;
+        if (!got_draw) {
+            draw = (GLuint)get_int(GL_FRAMEBUFFER_BINDING_);
+            got_draw = 1;
+        }
+        readback(t);
+        t->dirty = draw == t->fbo;      /* still the draw target: more may come */
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+static void h_flush(GLIContext c)
+{
+    write_back(c);
+    o_flush(c);
+}
+
+static void h_finish(GLIContext c)
+{
+    write_back(c);
+    o_finish(c);
+}
+
+/* Called by gli_fill_dispatch's caller after the dispatch is filled. */
+void gli_iosurface_fill(void **d)
+{
+#define HOOK(slot, orig, hook)                                                                                         \
+    do {                                                                                                               \
+        if (!orig)                                                                                                     \
+            orig = (__typeof__(orig))d[slot];                                                                          \
+        d[slot] = (void *)hook;                                                                                        \
+    } while (0)
+    HOOK(5, o_bind_texture, h_bind_texture);
+    HOOK(59, o_delete_textures, h_delete_textures);
+    HOOK(89, o_finish, h_finish);
+    HOOK(90, o_flush, h_flush);
+    HOOK(672, o_bind_framebuffer, h_bind_framebuffer);
+    HOOK(677, o_fb_texture2d, h_fb_texture2d);
+    HOOK(679, o_fb_renderbuffer, h_fb_renderbuffer);
+#undef HOOK
+}

@@ -497,8 +497,11 @@ EXPORT int gliCreateContextWithShared(GLIContext *out, struct gli_pixel_format *
     }
     pthread_mutex_unlock(&lock);
     gli_fill_dispatch(dispatch);
-    if (dispatch2)
+    gli_iosurface_fill(dispatch);
+    if (dispatch2) {
         gli_fill_dispatch(dispatch2);
+        gli_iosurface_fill(dispatch2);
+    }
     gli_log("context %p: GL ES %s", (void *)c, api == GLI_API_ES2 ? "2.0" : "1.1");
     *out = c;
     return GLI_OK;
@@ -544,10 +547,31 @@ EXPORT int gliAttachDrawableWithOptions(GLIContext c, int type, void *drawable, 
     return gliAttachDrawable(c, type, drawable);
 }
 
+/*
+ * 0x38e and 0x399 are OpenGLES's IOSurface calls (texImageIOSurface:...,
+ * attachImage:toCoreSurface:invertedRender:): iosurface.c. The rest (the
+ * linked-on-older-SDK switches 0x3a0, 0x3a1, 0x3e3, ...) are accepted.
+ */
 EXPORT int gliSetInteger(GLIContext c, GLint pname, const GLint *value)
 {
-    (void)c; (void)pname; (void)value;
-    return GLI_OK;
+    static unsigned others;
+    if (!c || !value)
+        return pname == 0x38e ? 1 : GLI_OK;
+    switch (pname) {
+    case 0x38e:
+        return gli_iosurface_attach(c, value);
+    case 0x399:
+        return gli_iosurface_invert(c, value);
+    default:
+        if (others++ < 16)
+            gli_log("gliSetInteger %#x (%d): ignored", pname, value[0]);
+        return GLI_OK;
+    }
+}
+
+void *gli_share_of(GLIContext c)
+{
+    return c ? (c->share ? (void *)c->share : (void *)c) : NULL;
 }
 
 EXPORT int gliGetInteger(GLIContext c, GLint pname, GLint *value)

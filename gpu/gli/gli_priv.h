@@ -35,4 +35,12 @@ _glapi_proc gli_proc(int off);
 /* apple_ext.c */
 void gli_apple_fill(void **dispatch);
 
+/* surniagl.c: the context's share group (textures are per group) */
+void *gli_share_of(GLIContext c);
+
+/* iosurface.c: IOSurface-backed textures (gliSetInteger 0x38e, 0x399) */
+int gli_iosurface_attach(GLIContext c, const GLint *v);
+int gli_iosurface_invert(GLIContext c, const GLint *v);
+void gli_iosurface_fill(void **dispatch);
+
 #endif

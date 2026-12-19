@@ -180,6 +180,9 @@ class Dis:
         code = self.c.b[self.c.off(start):self.c.off(start) + (end - start)]
         for i in self.md.disasm(code, start):
             note = ''
+            if i.id == 0:   # skipdata bytes: no operands
+                out.append('  %08x  %-8s %-27s' % (i.address, i.mnemonic, i.op_str))
+                continue
             ops = i.operands
             mn = i.mnemonic
             if mn.startswith('movw') and len(ops) == 2 and ops[1].type == A.ARM_OP_IMM:

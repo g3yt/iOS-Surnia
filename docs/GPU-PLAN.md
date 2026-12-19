@@ -239,3 +239,48 @@ Speed, G5h (ms a frame):
 The GL side could run at about 60 fps. **The ~3 fps is backboardd's software compositor** (CA::OGL::SWContext on the CPU), which takes ~300 ms to show each frame. That is step 5's job: CoreAnimation on the GPU.
 
 backboardd crashed once in G5h. Its display thread loaded the engine through OpenGLES, which unloaded it again because backboardd is not on the allow list, and Mesa's C++ static destructors crashed. The engine now pins itself with RTLD_NODELETE.
+
+## Step 5: CoreAnimation on the GPU (started 2026-12-19)
+
+What backboardd does (QuartzCore 10B329):
+
+- `CA::WindowServer::EAGLServer`'s constructor reads `CA_ENABLE_OGL` (default
+  1) into `enable_ogl`. `EAGLServer::renderer()` then makes an EAGLContext
+  (`_CAEAGLContextCreate`: Accelerated, Sharegroup, ClientRetainRelease) and,
+  if the API is 1 or 2, a `CA::OGL::GLESContext` and a Renderer. Without a
+  context it keeps the CPU renderer (`SWContext`), which is what surnia had
+  until now: about 300 ms a frame for GL Demo (G5h).
+- The OGL renderer calls GL through the context's dispatch slots, never
+  through gl* imports.
+- The screen and layer contents are IOSurfaces bound as textures:
+  `GLESContext::make_buffer_current` does glBindTexture,
+  glTexParameteri ×4, `_CAEAGLContextAttachImage`
+  (`-[EAGLContext attachImage:toCoreSurface:invertedRender:]`),
+  glGenFramebuffers, glBindFramebuffer, glFramebufferTexture2D.
+- OpenGLES turns that into two `gliSetInteger` calls on the engine (plugin+0x28):
+  `0x38e {surface id, target, internal format, w, h, format, type, plane, 0}`
+  (nonzero means failure, "Failed to create IOSurface image (texture)") and
+  `0x399 {target, invert}`.
+
+The engine's side, `gpu/gli/iosurface.c`. These are copies for now, because the GPU
+can't reach IOSurface memory yet:
+
+- 0x38e uploads the surface into the bound texture, or for a renderbuffer
+  makes storage of that size;
+- glBindTexture uploads again when `IOSurfaceGetSeed` changed;
+- a framebuffer whose colour attachment 0 is a surface texture or
+  renderbuffer is read back into the surface on glFlush/glFinish.
+
+The test is `gpu/test/iosurftest.c` (`make iosurftest`, org.surnia.iosurftest at
+boot, log /private/var/surnia-iosurftest.txt):
+
+- surface A is sampled into surface B, and B must equal A;
+- after a CPU change to A, B must follow;
+- then it times 20 frames at 640x1136.
+
+Next:
+
+1. Let backboardd use the engine (an entry in `/private/var/surnia-gl-allow`);
+   the revert is to remove it.
+2. Make the copies zero-copy by importing IOSurface memory into the GPU
+   (kernel).

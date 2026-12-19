@@ -86,8 +86,8 @@ install -o 0 -g 0 -m 644 "$HIDPLIST" "$VOL/System/Library/LaunchDaemons/org.surn
 # SURNIA_GPU_TESTS=on: at boot they compete for the GPU with the apps being
 # tried (a glestest hang left GL Demo black, 2026-12-19); off removes their
 # launchd plists, the programs stay.
-for t in gputest gputri glestest; do
-    if [ "$t" != gputest ] && [ "${SURNIA_GPU_TESTS:-off}" != on ]; then
+for t in gputest gputri glestest iosurftest; do
+    if { [ "$t" = gputri ] || [ "$t" = glestest ]; } && [ "${SURNIA_GPU_TESTS:-off}" != on ]; then
         rm -f "$VOL/System/Library/LaunchDaemons/org.surnia.$t.plist"
         continue
     fi
