@@ -34,8 +34,10 @@ for t in a:
 print(' '.join(shlex.quote(t) for t in out))
 PY
 )
+# The build's stamp, in the engine's first log line: which engine a log is from.
+STAMP="$(date +%Y%m%d-%H%M%S) $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)$(git -C "$ROOT" diff --quiet 2>/dev/null || echo +)"
 for f in "$ROOT/gpu/gli/surniagl.c" "$ROOT/gpu/gli/apple_ext.c" "$O/gli_dispatch.c"; do
-    eval "\"$TC/ios6-cc\" $FLAGS -I\"$ROOT/gpu/gli\" -I\"$TC/drm/include\" \
+    eval "\"$TC/ios6-cc\" $FLAGS -DSURNIAGL_BUILD='\"$STAMP\"' -I\"$ROOT/gpu/gli\" -I\"$TC/drm/include\" \
         -I\"$SRC/src/gallium/winsys/freedreno/drm\" -Wno-unused-parameter -Wno-missing-prototypes -c \"$f\" -o \"$O/$(basename "${f%.c}").o\""
 done
 L="src/mesa/libmesa.a src/mapi/shared-glapi/libglapi.a src/compiler/glsl/libglsl.a src/compiler/glsl/glcpp/libglcpp.a

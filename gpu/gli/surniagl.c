@@ -375,7 +375,11 @@ EXPORT int gliInitializeLibrary(void *services, void *flags, int count, int x, u
     if (!is_enabled())
         return GLI_NO_RENDERER;
     int n = hook_opengles();
-    gli_log("initialized (pid %d); %d OpenGLES pointers into libGFXShared rebound", getpid(), n);
+#ifndef SURNIAGL_BUILD
+#define SURNIAGL_BUILD "?"
+#endif
+    gli_log("initialized (pid %d, engine " SURNIAGL_BUILD "); %d OpenGLES pointers into libGFXShared rebound",
+            getpid(), n);
     if (n < 3)
         enabled = 0;
     return enabled ? GLI_OK : GLI_NO_RENDERER;
