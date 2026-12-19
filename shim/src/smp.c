@@ -66,6 +66,9 @@ int smp_probe(unsigned ncpus)
     for (unsigned c = 0; c < 4; c++)
         mb_write(SMP_MB_WAIT_US + 4u * c, SMP_NOT_TRIED);
     mb_write(SMP_MB_SCM_SMCCC, SMP_NOT_TRIED);
+    mb_write(SMP_MB_SCM_LEGACY, SMP_NOT_TRIED);
+    for (unsigned c = 0; c < 4; c++)
+        mb_write(SMP_MB_PSCI_ON + 4u * c, SMP_NOT_TRIED);
     __asm__ volatile("dsb sy" ::: "memory");
 
     uint32_t flags = 0, want = 0;
@@ -73,25 +76,40 @@ int smp_probe(unsigned ncpus)
         flags |= smp_cold_flag(c);
         want |= 1u << c;
     }
-    static volatile uint32_t context_id;
-    uint32_t rl = smc_call4(smp_scm_legacy_id(1, 1, 2), (uint32_t)(uintptr_t)&context_id, flags, SMP_PEN_PHYS);
-    mb_write(SMP_MB_SCM_LEGACY, rl);
-    uint32_t rs = SMP_NOT_TRIED;
-    if (rl) {
-        rs = smc_call4(0x82000101u, 2u, flags, SMP_PEN_PHYS);
-        mb_write(SMP_MB_SCM_SMCCC, rs);
+    uint32_t pv = smc_call4(PSCI_VERSION_FN, 0, 0, 0);
+    mb_write(SMP_MB_PSCI_VERSION, pv);
+    int use_psci = pv != 0xFFFFFFFFu && pv >= 2u && (pv >> 16) <= 1u;
+    klog(CON_NORMAL, "smp: PSCI version %08x: %s\n", pv, use_psci ? "CPU_ON" : "none, the SCM boot address");
+    if (!use_psci) {
+        static volatile uint32_t context_id;
+        uint32_t rl = smc_call4(smp_scm_legacy_id(1, 1, 2), (uint32_t)(uintptr_t)&context_id, flags, SMP_PEN_PHYS);
+        mb_write(SMP_MB_SCM_LEGACY, rl);
+        uint32_t rs = SMP_NOT_TRIED;
+        if (rl) {
+            rs = smc_call4(0x82000101u, 2u, flags, SMP_PEN_PHYS);
+            mb_write(SMP_MB_SCM_SMCCC, rs);
     }
     klog(rl && rs ? CON_BAD : CON_NORMAL, "smp: TZ boot address %08x for cores %x: legacy %d%s%d\n",
          SMP_PEN_PHYS, want, (int)rl, rs == SMP_NOT_TRIED ? "" : ", smccc ", rs == SMP_NOT_TRIED ? 0 : (int)rs);
     if (rl && rs)
         return 0;   /* TZ would not start them where we want: leave them off */
+    }
 
     mb_write(SMP_MB_REQUESTED, want);
     mb_write(SMP_MB_MAGIC, SMP_MAGIC);
     int alive = 0;
     for (unsigned c = 1; c < ncpus; c++) {
         uint64_t t0 = timer_us();
-        power_up(c);
+        if (use_psci) {
+            uint32_t on = smc_call4(PSCI_CPU_ON_FN, c, SMP_PEN_PHYS, 0);
+            mb_write(SMP_MB_PSCI_ON + 4u * c, on);
+            if (on) {
+                klog(CON_BAD, "smp: cpu%u PSCI CPU_ON %d\n", c, (int)on);
+                continue;
+            }
+        } else {
+            power_up(c);
+        }
         uint32_t ok = SMP_ALIVE | c;
         while (mb_read(SMP_MB_ALIVE + 4u * c) != ok && timer_us() - t0 < 50000u)
             ;

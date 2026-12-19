@@ -82,6 +82,17 @@
 #define SMP_MB_PWR_CTL 0x70u               /* APCS_CPU_PWR_CTL read back after the sequence */
 #define SMP_MB_ENTRY 0x80u                 /* where 'Core' releases a core (physBase), 0 = no hand-off */
 #define SMP_MB_TTB 0x84u                   /* bring-up L1 table for the kernel patch, 0 = none */
+#define SMP_MB_PSCI_VERSION 0x88u          /* PSCI_VERSION's r0 (0x10000 = 1.0, -1 = none) */
+#define SMP_MB_PSCI_ON 0x90u               /* CPU_ON's r0 for cpu n at +4n, or SMP_NOT_TRIED */
+
+/*
+ * PSCI (run S2, 2026-12-19): this TZ refuses the legacy SCM boot-address
+ * call (-1) and its SMCCC form (-5). Mainline's msm8916.dtsi starts the
+ * cores with PSCI ("arm,psci-1.0", method smc; MPIDR = cpu number), where TZ
+ * powers the core itself, so the shim's ACC sequence is skipped for them.
+ */
+#define PSCI_VERSION_FN 0x84000000u
+#define PSCI_CPU_ON_FN  0x84000003u
 
 /*
  * The bring-up translation table: 16 KiB aligned, outside the kernel's
