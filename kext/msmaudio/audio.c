@@ -79,6 +79,7 @@ struct msmaudio {
     int16_t *ring_va;           /* the kernel's (cached) view of it */
     uint32_t peak;              /* the loudest output sample the HAL has written, all runs */
     uint32_t loud_scans;        /* ring scans that found any sound */
+    uint32_t written;           /* the most ring samples the HAL had overwritten (marker gone) in a scan */
     int hw;                     /* this device drives the speaker (the Codec, once hw_init succeeded) */
 };
 
@@ -108,6 +109,11 @@ static struct zero_ts *status_block(struct msmaudio *d)
  * n-th wrap. The timestamps are computed, not measured: with no hardware
  * the kernel clock is the sample clock.
  */
+/* At start IO the ring is filled with this (inaudible: one LSB), so a scan
+ * tells "the HAL wrote silence" (marker gone, zeros) from "the HAL's writes
+ * do not reach the ring" (marker still there). */
+#define RING_MARKER 1
+
 /* Does the HAL put sound in the output ring? The kernel only reads it
  * (never writes while IO runs), so invalidating its cached view first is
  * safe and shows what is in RAM, which is what the DMA plays. */
@@ -116,13 +122,17 @@ static void scan_ring(struct msmaudio *d)
     if (!d->ring_va)
         return;
     flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
-    uint32_t peak = 0;
+    uint32_t peak = 0, written = 0;
     for (uint32_t i = 0; i < RING_FRAMES * CHANNELS; i++) {
         int32_t v = d->ring_va[i];
+        if (v != RING_MARKER)
+            written++;
         uint32_t a = (uint32_t)(v < 0 ? -v : v);
-        if (a > peak)
+        if (a > peak && v != RING_MARKER)
             peak = a;
     }
+    if (written > d->written)
+        d->written = written;
     if (peak)
         d->loud_scans++;
     if (peak > d->peak)
@@ -163,6 +173,11 @@ static IOReturn ma_start_io(struct msmaudio *d)
     if (rc || !ts)
         return rc ? rc : kIOReturnNoMemory;
     d->gen++;
+    if (d->ring_va) {
+        for (uint32_t i = 0; i < RING_FRAMES * CHANNELS; i++)
+            d->ring_va[i] = RING_MARKER;
+        flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
+    }
     if (d->hw)
         hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
     d->t0 = mach_absolute_time();
@@ -480,9 +495,9 @@ static void status_thread(void *arg, int wait_result)
     for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
         IOSleep((at[i] - t) * 1000);
         t = at[i];
-        IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u, DMA at %d, peak %u in %u scans\n",
-              d->uid, t, d->ncalls, d->nstarts, d->wraps, d->base[0x54 - sizeof(vfn *)] & 1,
-              d->hw ? hw_position() : -1, d->peak, d->loud_scans);
+        IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u, DMA at %d, peak %u in %u scans, "
+              "%u of %u samples written\n", d->uid, t, d->ncalls, d->nstarts, d->wraps, d->base[0x54 - sizeof(vfn *)] & 1,
+              d->hw ? hw_position() : -1, d->peak, d->loud_scans, d->written, RING_FRAMES * CHANNELS);
         if (!IORegistryEntry_getProperty(d, "msm-voice"))
             hw_report(d->ring_phys, d->ring_len);
     }

@@ -218,6 +218,13 @@ fi
 FREE_AFTER=$(df -k "$VOL" | awk 'NR==2 {print $4}')
 FREE="card free space: $((FREE_BEFORE / 1024)) MB before, $((FREE_AFTER / 1024)) MB after clearing crash reports"
 echo "$FREE" >> "$LOGS/card-state.txt"
+# What fills the card (run H1e: 7 MB free with the crash reports gone): the
+# largest folders, two levels into /private/var and one into the rest.
+{
+    echo; echo "largest folders (MB):"
+    du -xmd 2 "$VOL/private/var" 2>/dev/null | sort -rn | head -15
+    du -xmd 1 "$VOL" 2>/dev/null | sort -rn | head -10
+} >> "$LOGS/card-state.txt"
 # backboardd appends to its log every boot: start the next run's empty.
 BBLOG="$VOL/private/var/surnia-backboardd.txt"
 [ -f "$BBLOG" ] && : > "$BBLOG"

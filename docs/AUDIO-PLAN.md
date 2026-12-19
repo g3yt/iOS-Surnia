@@ -573,3 +573,17 @@ crash reports that sd_update.sh moved to *.surnia-seen folders on the card
 each crash is saved). sd_update.sh now archives reports on the Mac
 (out/crash-archive/<time>), deletes them and the old .surnia-seen folders
 from the card, and records the card's free space before and after.
+
+### Run H1e retry (2026-12-19): IO ran, the ring stayed all zero
+
+    MSMAudio Codec: 300s: 42 calls, 1 IO starts, 268 ring wraps, running 0, DMA at 28272, peak 0 in 0 scans
+
+Settings sound previews, keyboard clicks and lock/unlock: one IO start of
+about 2 minutes, the DMA playing the ring, but every scan read silence.
+Either the HAL writes zeros (sounds muted upstream: ringer/silent state) or
+its writes never reach the ring's physical pages. start IO now fills the
+ring with a one-LSB marker, and the status lines count samples no longer
+equal to it ("N of 16384 samples written"): 0 means the HAL's writes do not
+land, near 16384 with peak 0 means it writes silence.
+Card: 7 MB free before clearing crash reports, 9 MB after; sd_update.sh now
+lists the largest folders in card-state.txt.
