@@ -115,10 +115,14 @@ static struct zero_ts *status_block(struct msmaudio *d)
  * n-th wrap. The timestamps are computed, not measured: with no hardware
  * the kernel clock is the sample clock.
  */
-/* At start IO the ring is filled with this (inaudible: one LSB), so a scan
- * tells "the HAL wrote silence" (marker gone, zeros) from "the HAL's writes
- * do not reach the ring" (marker still there). */
-#define RING_MARKER 1
+/* What the ring is filled with at start IO and what the eraser writes:
+ * true silence. It was 1 (one LSB, to tell the HAL's zeros from no writes)
+ * in runs H1f-H1j, and every run with it and the speaker unmuted (H1f, H1i,
+ * H1j) froze the phone with a loud tone that ignored the digital gain;
+ * with 0 (H1d, H1e) or muted (H1g, H1h) none did. A constant offset into
+ * the PM8916 speaker path is the suspect. "written" now counts non-zero
+ * samples. */
+#define RING_MARKER 0
 
 /* Does the HAL put sound in the output ring? The kernel only reads it
  * (never writes while IO runs), so invalidating its cached view first is

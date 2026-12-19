@@ -659,3 +659,21 @@ work), so it keeps running beside a real-time HAL thread and keeps the ring
 silent; it logs "MSMAudio io <t>s: calls, DMA, written, peak" every 2 s of
 IO, which the shim's post-mortem recovers after a power-key warm reset if
 user space stalls. The cap is now -18 dB.
+
+### Run H1j (2026-12-19): the same freeze and tone, louder, despite the real-time eraser
+
+The log ends at "set rate" again (surniamon's last round 151 s). The
+real-time eraser did not stop the tone, and it was loud at -18 dB: the CPU
+as a whole stopped, and the tone does not come through the digital gain.
+The runs line up with the ring's fill value, not with what the HAL did:
+
+| runs | ring filled with | speaker | result |
+|---|---|---|---|
+| H1d, H1e (x2) | 0 | unmuted | IO for minutes, no freeze |
+| H1g, H1h | 1 (marker) | muted | IO for minutes, no freeze |
+| H1f, H1i, H1j | 1 (marker) | unmuted | freeze + loud tone at the first IO |
+
+H1e and H1f had the same garbage controls (the HAL behaved the same); the
+only change between them was the marker. So the marker is 0 again. A
+constant offset into the PM8916 speaker path (DC into the class-D) is the
+suspect; the electrical mechanism is not known.
