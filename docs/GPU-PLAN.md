@@ -169,3 +169,11 @@ What this means for surnia (replaces the G1-G4 approach above):
   - Clear + draw + flush, fence signalled after 53.9 ms (GPU at 19.2 MHz XO).
   - Readback: corner ffff0000 (blue), center ff0000ff (red); 1352 red pixels (the triangle's area is about 1310), 0 of any other colour. The apex is at the bottom, as expected for gallium's top-left origin without GL's flip.
 - Next: step 4, the GLEngine bundle (gli\* over Mesa's GL state tracker), and raising the GPU clock (CX vote).
+
+## GPU at 400 MHz (2026-12-19, run G4a)
+
+- gpu.c's clock_up: RPM votes MX (ldoa3) and CX (smpa1) to corner 6 (SUPER_TURBO) in the active set, then gfx3d CFG 0x303 (GPLL0 / 2). msmfb's rpm_vote serves the votes.
+- **Run G4a: works.** The kernel reports 400 MHz. The self-test fence dropped from 575 us to 46 us. gputest and gputri both pass ALL OK, and the triangle is unchanged.
+- **gputri speed test:** 60 frames of 640x1136 (clear + one triangle), flushed each frame, took 779 ms: 13.0 ms a frame, 77 fps. That figure includes Mesa's per-frame CPU cost on the 998 MHz A53.
+- The first small draw still takes 53 ms. That is CPU time (Mesa builds shader variants at the first draw), not GPU time.
+- Not done: a BIMC (DDR bus) vote. The stock kernel votes up to 4.26 GB/s for 400 MHz. Worth adding if GPU work turns out to be memory-bound.
