@@ -706,3 +706,14 @@ entries, object ID 0 = the device, and _HandleDeviceNotification switches on
 the type: 'prop' (selector, scope, element: fires that property's
 listeners), 'conf' (re-read the configuration), 'goin' (running), 'halt'.
 set rate now accepts 48 kHz only and sends ('prop', 0, 'nsrt', 'glob', 0).
+
+### Run H1l (2026-12-19): the same timeout; the HAL reads the rate from "sample rate"
+
+The 'prop' nsrt notification did not help: syslog still has the 2 s
+timeout and "audio device's sample rate is 0". The rate is read, not just
+notified: HAL_IOA2PhysicalDevice::_GetDevicePropertyData answers 'nsrt'
+with GetFixed64RegistryProperty(service, "sample rate") (the CFString at
+0x394afc20 in the 10B329 cache), a device-level registry key that MSMAudio
+never set (the rate was only inside the stream formats). So it read 0 and
+never matched 48000. MSMAudio now sets "sample rate" = 48000 << 32 on the
+device; the notification stays.

@@ -578,6 +578,10 @@ static int publish(struct msmaudio *d)
         OSArray_setObject(avail, ranged);
         put(outs, IOAudio2_streamDict(STREAM_ID, 1, TERMINAL_SPEAKER, fmt, avail));
         put(ins, IOAudio2_streamDict(IN_STREAM_ID, 1, TERMINAL_MIC, fmt, avail));
+        /* The device's nominal rate: CoreAudio's HAL_IOA2PhysicalDevice reads
+         * 'nsrt' from this key (GetFixed64RegistryProperty "sample rate",
+         * 32.32). Without it the rate read 0 and every sound failed (H1k/H1l). */
+        IORegistryEntry_setPropertyNum(d, "sample rate", RATE_32_32, 64);
         IORegistryEntry_setPropertyObj(d, "output streams", outs);
         IORegistryEntry_setPropertyObj(d, "input streams", ins);
 #define NEXT_ID (OSArray_getCount(ctls) + 1)
