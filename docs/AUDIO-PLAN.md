@@ -677,3 +677,11 @@ H1e and H1f had the same garbage controls (the HAL behaved the same); the
 only change between them was the marker. So the marker is 0 again. A
 constant offset into the PM8916 speaker path (DC into the class-D) is the
 suspect; the electrical mechanism is not known.
+
+Correction (the user, after H1j): the phone did not freeze. It unlocked and
+reached the home screen with the tone playing; the logs end early only
+because the phone was turned off before surniamon's next save (about once a
+minute). So with the system running, the eraser kept the ring at the marker
+and the digital gain was in effect, yet the tone played loud: it comes from
+the codec/speaker path reacting to the constant input, not from ring data.
+That fits the marker (DC) explanation; the fill is 0 again (d1cca8e).
