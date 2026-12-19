@@ -82,11 +82,11 @@ goes to an IOSurface, which msmfb already scans out.
 
 ## Leads to evaluate at G0
 
-- https://github.com/UniXNU/NativeMetal (suggested by the user 2026-12-19,
-  not yet read). Check: what it targets (iOS version, 32/64-bit, which
-  GPU), whether it replaces the GL bundle (gld* ABI) or the kernel
-  accelerator side, and whether any of it applies to iOS 6 GLES on Adreno
-  306 (iOS 6 has no Metal; Metal starts at iOS 8 on A7, 64-bit).
+- https://github.com/UniXNU/NativeMetal (suggested by the user 2026-12-19; README read the
+  same day). **Not applicable.** It is a Metal driver for the Adreno 740/750 on macOS/iOS 27,
+  arm64e (AIR -> NIR -> IR3, a7xx PM4, Rust + C++ + ObjC), with no OpenGL ES, iOS 6, armv7 or
+  a3xx. It shares only the compiler family (ir3) with our Mesa plan. No tested results are
+  stated, and its licence was not shown on the page.
 
 ## G0 results (2026-12-19, kext/msmaudio/gpu.c)
 
