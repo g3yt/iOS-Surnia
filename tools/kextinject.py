@@ -22,7 +22,7 @@ hold up the IOResources matching thread), and MSMTouch, the touchscreen.
 --kext audio puts the second kext, org.surnia.driver.MSMAudio (kext/msmaudio,
 the MSMAudio IOAudio2Device), in place of com.apple.driver.AppleD1881PMU (the
 N94 PMU driver: its device tree node is disabled by the shim, and no kext
-lists it as a library), with one personality, MSMAudio, on IOResources.
+lists it as a library), with two personalities on IOResources: MSMAudio ("Codec") and MSMAudio-Voice.
 
 The kext's classes descend from IOMobileFramebuffer, IOBlockStorageDevice
 and IOAESAccelerator, whose addresses inside kexts without symbol tables
@@ -67,7 +67,9 @@ KEXTS = {
         executable="MSMAudio",
         replace="com.apple.driver.AppleD1881PMU",
         libraries=KPI + [("com.apple.iokit.IOAudio2Family", "1.0")],
-        personalities=[("MSMAudio", "MSMAudio", "", "IOKit")],
+        # Two devices: "Codec", and "Voice" (the msm-voice property) for N94's routing.
+        personalities=[("MSMAudio", "MSMAudio", "", "IOKit"),
+                       ("MSMAudio", "MSMAudio-Voice", '<key>msm-voice</key><integer size="32">0x1</integer>', "IOKit")],
     ),
 }
 

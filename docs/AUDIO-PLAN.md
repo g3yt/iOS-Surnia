@@ -419,3 +419,22 @@ array, so control IDs are now position + 1. VirtualAudio then stopped at
 
 (the master output volume in dB). MSMAudio now publishes master volumes on
 element 0 for output and input (-60..0 dB) ahead of the per-port ones.
+
+### Run A12 (2026-12-19): N94's handler wants the "Voice" device
+
+All sets landed on the right controls (IDs by position): mutes 6-9 = 1,
+switches 10-11 = 0, master volume 1 = 60 (0 dB), switch 13 = 0. This time
+the N94 routing handler ran and stopped in its first step:
+
+    RoutingHandler_Base_N94.cpp[125]: ClearRouting(): "could not get voice device"
+
+ClearRouting looks up the device with UID "Voice" (VirtualAudio makes
+Device_Voice_Aspen for it) and sets its global data source [ssrc/glob/0] to
+'ap2v'. On N94 that device is i2s2's "audio-data,voice" node; its
+"data-sources" property lists ap2v "Codec", bths "Bluetooth", ap2d "DSP"
+(8-48 kHz). Device_Voice_Aspen passes ssrc/glob straight to the HAL device.
+
+MSMAudio now starts twice, from two personalities (MSMAudio, and
+MSMAudio-Voice with msm-voice = 1): "Codec" as before, and "Voice" with the
+same streams, master volumes, the input source, and a global data source
+selector with those three values. Kernel log lines now name the device.

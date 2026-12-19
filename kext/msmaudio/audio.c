@@ -68,6 +68,7 @@ struct msmaudio {
     uint32_t ncalls;            /* every note()d call, logged or not */
     uint32_t nstarts;           /* start IO calls */
     volatile uint32_t wraps;    /* ring wraps the clock has timed, all runs */
+    const char *uid;            /* "Codec", or "Voice" for the msm-voice personality */
 };
 
 /* The status block's first 16 bytes, as AppleARMDMAAudioDevice writes them. */
@@ -83,7 +84,7 @@ static void note(struct msmaudio *d, const char *what, uint32_t a, uint32_t b)
     if (d->nlogged >= LOG_CALLS)
         return;
     d->nlogged++;
-    IOLog("MSMAudio: %s %x %x\n", what, a, b);
+    IOLog("MSMAudio %s: %s %x %x\n", d->uid, what, a, b);
 }
 
 static struct zero_ts *status_block(struct msmaudio *d)
@@ -324,32 +325,52 @@ static void *switch_control(uint32_t id, uint32_t cls, uint32_t scope)
     return c;
 }
 
-static void *source_control(uint32_t id, uint32_t scope, uint32_t source, const char *name)
+struct source { uint32_t value; const char *name; };
+
+/* A data source selector; its value is the first source. */
+static void *source_control(uint32_t id, uint32_t scope, const struct source *src, unsigned n)
 {
     void *c = control(id, FCC('s','l','c','t'), FCC('d','s','r','c'), scope, 0, "Data Source");
-    void *item = OSDictionary_withCapacity(2);
-    void *items = OSArray_withCapacity(1);
-    if (c && item && items) {
-        dnum(item, "value", source, 32);
-        dstr(item, "name", name);
-        OSArray_setObject(items, item);
+    void *items = OSArray_withCapacity(n);
+    if (c && items) {
+        for (unsigned i = 0; i < n; i++) {
+            void *item = OSDictionary_withCapacity(2);
+            if (!item)
+                continue;
+            dnum(item, "value", src[i].value, 32);
+            dstr(item, "name", src[i].name);
+            put(items, item);
+        }
         OSDictionary_setObject(c, "selectors", items);
-        dnum(c, "value", source, 32);
+        dnum(c, "value", src[0].value, 32);
     }
-    if (item)
-        os_release(item);
     if (items)
         os_release(items);
     return c;
 }
 
+static const struct source mic_sources[] = { { FCC('i','m','i','c'), "Internal microphone" } };
+
+/* The "Voice" device (N94: AppleEmbeddedAudio's i2s2 "audio-data,voice",
+ * the path between the AP and the voice DSP). N94's RoutingHandler_Base_N94
+ * needs it ("could not get voice device", run A12) and sets its global data
+ * source [ssrc/glob/0] to 'ap2v'; these are that node's "data-sources". */
+static const struct source voice_sources[] = {
+    { FCC('a','p','2','v'), "Codec" },
+    { FCC('b','t','h','s'), "Bluetooth" },
+    { FCC('a','p','2','d'), "DSP" },
+};
+#define NSRC(a) (sizeof(a) / sizeof((a)[0]))
+
 static int publish(struct msmaudio *d)
 {
-    IORegistryEntry_setPropertyStr(d, "device name", "MSM8916 Audio");
+    int voice = IORegistryEntry_getProperty(d, "msm-voice") != 0;
+    d->uid = voice ? "Voice" : "Codec";
+    IORegistryEntry_setPropertyStr(d, "device name", voice ? "MSM8916 Voice" : "MSM8916 Audio");
     IORegistryEntry_setPropertyStr(d, "device manufacturer", "surnia");
-    /* N94's codec device is "Codec" (AppleEmbeddedAudio); CoreAudio and
-     * VirtualAudio both know the name. */
-    IORegistryEntry_setPropertyStr(d, "device UID", "Codec");
+    /* N94's devices are "Codec" and "Voice" (AppleEmbeddedAudio);
+     * VirtualAudio picks its device classes by these UIDs. */
+    IORegistryEntry_setPropertyStr(d, "device UID", d->uid);
     set_num(d, "transport type", TRANSPORT_BUILTIN);
     set_num(d, "clock domain", 0);
     set_num(d, "io buffer frame size", IO_FRAMES);
@@ -377,13 +398,17 @@ static int publish(struct msmaudio *d)
         /* Master volumes (element 0): routing reads [vold/outp/0] (run A11). */
         put(ctls, volume_control(NEXT_ID, outp, 0, "Master"));
         put(ctls, volume_control(NEXT_ID, inpt, 0, "Input"));
-        put(ctls, volume_control(NEXT_ID, outp, 4, "Speaker"));
-        put(ctls, volume_control(NEXT_ID, outp, 3, "Receiver"));
-        for (uint32_t e = 0; e <= 4; e++)
-            put(ctls, mute_control(NEXT_ID, e));
-        for (uint32_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++)
-            put(ctls, switch_control(NEXT_ID, switches[i].cls, switches[i].scope));
-        put(ctls, source_control(NEXT_ID, inpt, FCC('i','m','i','c'), "Internal microphone"));
+        if (voice) {
+            put(ctls, source_control(NEXT_ID, FCC('g','l','o','b'), voice_sources, NSRC(voice_sources)));
+        } else {
+            put(ctls, volume_control(NEXT_ID, outp, 4, "Speaker"));
+            put(ctls, volume_control(NEXT_ID, outp, 3, "Receiver"));
+            for (uint32_t e = 0; e <= 4; e++)
+                put(ctls, mute_control(NEXT_ID, e));
+            for (uint32_t i = 0; i < NSRC(switches); i++)
+                put(ctls, switch_control(NEXT_ID, switches[i].cls, switches[i].scope));
+        }
+        put(ctls, source_control(NEXT_ID, inpt, mic_sources, NSRC(mic_sources)));
 #undef NEXT_ID
         IORegistryEntry_setPropertyObj(d, "controls", ctls);
         os_retain(ctls);
@@ -411,7 +436,7 @@ static void status_thread(void *arg, int wait_result)
     for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
         IOSleep((at[i] - t) * 1000);
         t = at[i];
-        IOLog("MSMAudio: %us: %u calls, %u IO starts, %u ring wraps, running %u\n", t, d->ncalls, d->nstarts,
+        IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u\n", d->uid, t, d->ncalls, d->nstarts,
               d->wraps, d->base[0x54 - sizeof(vfn *)] & 1);
     }
     os_release(d);
@@ -422,6 +447,7 @@ static int ma_start(struct msmaudio *d, void *provider)
 {
     d->ring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
     d->inring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
+    d->uid = "Codec";
     if (!d->ring || !d->inring || !publish(d)) {
         IOLog("MSMAudio: no memory\n");
         return 0;
@@ -432,8 +458,8 @@ static int ma_start(struct msmaudio *d, void *provider)
     nanoseconds_to_absolutetime(ns, &d->period);
     /* IOAudio2Device::start: the status block, then registerService. */
     int ok = ((int (*)(void *, void *))VT_SLOTS(IOAudio2Device_vtable)[VT_START])(d, provider);
-    IOLog("MSMAudio: %s (silent; out + in, 14 controls; %u Hz, %u ch, ring %u frames = %u ticks)\n",
-          ok ? "registered" : "IOAudio2Device::start failed", RATE, CHANNELS, RING_FRAMES, (uint32_t)d->period);
+    IOLog("MSMAudio %s: %s (silent; out + in, %u controls; %u Hz, %u ch, ring %u frames = %u ticks)\n", d->uid,
+          ok ? "registered" : "IOAudio2Device::start failed", OSArray_getCount(d->controls), RATE, CHANNELS, RING_FRAMES, (uint32_t)d->period);
     void *th;
     os_retain(d);
     if (kernel_thread_start(status_thread, d, &th) == 0)
