@@ -103,14 +103,24 @@ fi
 LOGS="$HERE/out/card-logs"
 rm -rf "$LOGS"
 mkdir -p "$LOGS"
-# They are moved aside on the card once copied (as the mobile ones below):
-# kept, they piled up over runs (run A14: 25 old mediaserverd reports) until
-# ReportCrash stopped saving new ones ("reached the limit for logs").
+# Once copied they are archived on the Mac (out/crash-archive/<time>, kept
+# across runs) and deleted from the card. Kept on the card they piled up
+# (run A14: 25 old mediaserverd reports, then ReportCrash stopped saving),
+# and moved aside there they filled the card's 555 MB root volume (run H1e:
+# "No space left on device", the UI froze). The old .surnia-seen folders
+# are archived and removed too.
+FREE_BEFORE=$(df -k "$VOL" | awk 'NR==2 {print $4}')
+ARCH="$HERE/out/crash-archive/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$ARCH"
 RCR="$VOL/private/var/logs/CrashReporter"
 if [ -d "$RCR" ]; then
-    mkdir -p "$RCR.surnia-seen"
-    find "$RCR" -maxdepth 1 -type f -name '*.plist' -exec cp {} "$LOGS/" \; -exec mv {} "$RCR.surnia-seen/" \;
+    find "$RCR" -maxdepth 1 -type f -name '*.plist' -exec cp {} "$LOGS/" \; -exec cp {} "$ARCH/" \; -exec rm {} \;
     find "$RCR" -maxdepth 1 -type l -name 'LatestCrash*' -exec rm {} \;
+fi
+if [ -d "$RCR.surnia-seen" ]; then
+    mkdir -p "$ARCH/root-seen"
+    cp -p "$RCR.surnia-seen"/* "$ARCH/root-seen/" 2>/dev/null || true
+    rm -rf "$RCR.surnia-seen"
 fi
 # and the port's own logs (surniamon's, the saved kernel log, surnia_hidd's),
 # so the card's last run can be read after it is ejected.
@@ -192,22 +202,30 @@ PY
     chmod 600 "$VAPREF"
 fi
 # Crash reports of mobile-user processes (mediaserverd, SpringBoard, ...):
-# copied, then moved aside on the card, so each run's are new (and
-# CrashReporter's per-process limit is not reached).
+# copied, archived on the Mac and deleted from the card, as the root ones.
 MCR="$VOL/private/var/mobile/Library/Logs/CrashReporter"
 if [ -d "$MCR" ]; then
-    mkdir -p "$LOGS/mobile" "$MCR.surnia-seen"
+    mkdir -p "$LOGS/mobile" "$ARCH/mobile"
     find "$MCR" -maxdepth 1 -type f -name '*.plist' -exec cp {} "$LOGS/mobile/" \; \
-        -exec mv {} "$MCR.surnia-seen/" \;
+        -exec cp {} "$ARCH/mobile/" \; -exec rm {} \;
     find "$MCR" -maxdepth 1 -type l -name 'LatestCrash-*' -exec rm {} \;
 fi
+if [ -d "$MCR.surnia-seen" ]; then
+    mkdir -p "$ARCH/mobile-seen"
+    cp -p "$MCR.surnia-seen"/* "$ARCH/mobile-seen/" 2>/dev/null || true
+    rm -rf "$MCR.surnia-seen"
+fi
+FREE_AFTER=$(df -k "$VOL" | awk 'NR==2 {print $4}')
+FREE="card free space: $((FREE_BEFORE / 1024)) MB before, $((FREE_AFTER / 1024)) MB after clearing crash reports"
+echo "$FREE" >> "$LOGS/card-state.txt"
 # backboardd appends to its log every boot: start the next run's empty.
 BBLOG="$VOL/private/var/surnia-backboardd.txt"
 [ -f "$BBLOG" ] && : > "$BBLOG"
-[ -n "${SUDO_UID:-}" ] && chown -R "$SUDO_UID:${SUDO_GID:-20}" "$LOGS"
-chmod -R u+rw "$LOGS"
+[ -n "${SUDO_UID:-}" ] && chown -R "$SUDO_UID:${SUDO_GID:-20}" "$LOGS" "$HERE/out/crash-archive"
+chmod -R u+rw "$LOGS" "$HERE/out/crash-archive"
 rm -rf "$VOL/.fseventsd" "$VOL/.Spotlight-V100" "$VOL/.Trashes" 2>/dev/null || true
 sync
 diskutil eject "$VOL" >/dev/null
 echo "$SL; VirtualAudio was $WAS during the run (out/card-logs/card-state.txt)"
+echo "$FREE (old reports in out/crash-archive)"
 echo "card updated (surniamon, surnia_keybag, surnia_hidd and their launchd plists, all root:wheel; $VA; syslog to /private/var/log/syslog) and ejected; crash reports, syslog and surnia logs copied to out/card-logs"

@@ -562,3 +562,14 @@ switch is on silent (surnia has no such switch; no ringer driver). To tell
 now scans the output ring twice a second during IO and reports the peak
 sample and how many scans found sound (status lines now at 30, 90, 180,
 300, 420, 600 s). Test with an alarm (Clock timer), which plays on silent.
+
+### Run H1e (2026-12-19, twice): UI froze; the card was full
+
+Not audio: the kernel and the audio status lines ran normally to 180 s.
+syslog: SpringBoard "No space left on device", tccd crashing and installd
+exiting 255 in a loop. The card's single 555 MB root volume had filled with
+crash reports that sd_update.sh moved to *.surnia-seen folders on the card
+(locationd crashes every ~3 s, and with the report limit no longer reached
+each crash is saved). sd_update.sh now archives reports on the Mac
+(out/crash-archive/<time>), deletes them and the old .surnia-seen folders
+from the card, and records the card's free space before and after.
