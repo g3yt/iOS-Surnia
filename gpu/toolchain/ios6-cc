@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""C / C++ / ObjC compiler wrapper for armv7-apple-ios6.0 (GPU plan step 1).
+
+    ios6-cc  [clang arguments]     (C, ObjC)
+    ios6-c++ [clang arguments]     (C++; a symlink to this file)
+
+No Apple iOS SDK is needed (none ships for armv7 any more):
+- headers: zig's bundled Darwin libc headers and its libc++ headers, with
+  our own __config_site (gpu/toolchain/include) for the libc++ that iOS 6
+  ships (/usr/lib/libc++.1.dylib, ABI v1, namespace std::__1);
+- linking: Apple's ld (xcrun ld -arch armv7, as surniamon and hidd are
+  linked) against stub libraries (gpu/toolchain/stubs, .tbd), so dyld binds
+  the device's own iOS 6 dylibs at run time.
+
+Design after m0xnu's ios9-cc wrapper (GPLv3; nothing copied). Meson uses
+this through gpu/toolchain/ios6-armv7.cross.
+"""
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TARGET = "armv7-apple-ios6.0"
+ARCH = ["--target=" + TARGET, "-arch", "armv7", "-mfpu=neon", "-mthumb", "-mios-version-min=6.0"]
+
+
+def zig_lib_dir():
+    out = subprocess.check_output(["zig", "env"], text=True)
+    try:
+        import json
+        return json.loads(out)["lib_dir"]
+    except ValueError:
+        # newer zig prints a ZON struct: .lib_dir = "...",
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith(".lib_dir"):
+                return line.split('"')[1]
+    raise SystemExit("ios6-cc: cannot find zig's lib_dir")
+
+
+def darwin_libc_include(zlib):
+    base = os.path.join(zlib, "libc", "include")
+    for name in ("any-macos-any", "any-darwin-any"):
+        p = os.path.join(base, name)
+        if os.path.isdir(p):
+            return p
+    raise SystemExit("ios6-cc: no Darwin libc headers under " + base)
+
+
+def main():
+    prog = os.path.basename(sys.argv[0])
+    cxx = "++" in prog or "cxx" in prog
+    args = sys.argv[1:]
+    compiler = "clang++" if cxx else "clang"
+    # Meson's compiler probes (--version, -dM -E) pass straight through.
+    if any(a in ("--version", "-v", "-dumpversion") for a in args) and "-c" not in args and "-o" not in args:
+        sys.exit(subprocess.call([compiler, "--target=" + TARGET, *args]))
+    res = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()
+    zlib = zig_lib_dir()
+    inc = ["-nostdinc"]
+    if cxx:
+        inc += ["-nostdinc++", "-isystem", os.path.join(HERE, "include"),
+                "-isystem", os.path.join(zlib, "libcxx", "include")]
+    inc += ["-isystem", os.path.join(res, "include"), "-isystem", darwin_libc_include(zlib),
+            "-isystem", os.path.join(HERE, "drm", "include")]
+    common = [*ARCH, "-fno-stack-protector", "-Wno-incompatible-sysroot", "-Wno-unused-command-line-argument"]
+    if any(a in ("-c", "-E", "-S", "-M", "-MM") for a in args):
+        sys.exit(subprocess.call([compiler, *common, *inc, *args]))
+    # A link: clang drives Apple's ld; the stubs stand in for the iOS 6 libraries.
+    stubs = os.path.join(HERE, "stubs")
+    link = [*common, "-fuse-ld=ld", "-nostdlib", "-L" + stubs, "-Wl,-platform_version,ios,6.0,6.0",
+            os.path.join(stubs, "libSystem.tbd")]
+    if cxx:
+        link.append(os.path.join(stubs, "libc++.tbd"))
+    sys.exit(subprocess.call([compiler, *link, *args]))
+
+
+if __name__ == "__main__":
+    main()
