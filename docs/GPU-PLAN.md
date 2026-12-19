@@ -203,3 +203,13 @@ What this means for surnia (replaces the G1-G4 approach above):
 - `make gli glestest` builds the engine and the test. `sd_update.sh` installs the engine and patches the cache. `sudo SURNIA_GL_ENGINE=off tools/sd_update.sh` reverts both.
 - **Milestone A (test: glestest):** an EAGLContext, an FBO, GLSL ES shaders, a triangle and glReadPixels, all through public API.
 - **Not yet:** drawables (`renderbufferStorage:fromDrawable:`, `presentRenderbuffer:`, gliBindViewES/gliPresentViewES), IOSurface textures, gliQueryRendererInfo.
+- **Run G5a: milestone A passed on the first run.** glestest ALL OK.
+  - `[[EAGLContext alloc] initWithAPI:2]` returned a context through iOS 6's own OpenGLES. GL_RENDERER is FD306 (freedreno).
+  - GLSL ES shaders compiled and linked (111 ms). The triangle read back pixel-exact: 1352 red, 0 other, apex up as GL draws it.
+  - 60 frames at 640x1136 took 13.2 ms a frame (76 fps), the same as gallium alone (G4a). The engine's wrappers cost nothing measurable.
+  - No crash reports, and the home screen came up as before with the cache patched.
+  - Costs: context creation 2.75 s (loading 11 MB, the screen, Mesa init) and 368 ms for the first draw (shader variants). Both will want caching once apps use GL.
+  - To fix:
+    - GL_VERSION says "OpenGL ES 3.0 Mesa" for an ES 2.0 context. iOS apps expect "OpenGL ES 2.0"; cap it.
+    - 4 slot functions resolve to no Mesa entry at run time; log their names.
+- Next: milestone B, drawables (renderbufferStorage:fromDrawable:, presentRenderbuffer:) so a CAEAGLLayer shows GPU output.
