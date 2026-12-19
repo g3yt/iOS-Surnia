@@ -587,3 +587,21 @@ equal to it ("N of 16384 samples written"): 0 means the HAL's writes do not
 land, near 16384 with peak 0 means it writes silence.
 Card: 7 MB free before clearing crash reports, 9 MB after; sd_update.sh now
 lists the largest folders in card-state.txt.
+
+### Run H1f (2026-12-19): a very loud tone that never stopped
+
+Shortly after iOS came up, IO started and the speaker played a loud,
+high-pitched tone until power-off; the logs stop just after "start IO" (the
+system or at least its logging stopped). Two faults of the driver:
+
+- The LPAIF DMA loops the ring forever by itself. When the HAL stopped
+  writing (stalled or hung) without stopping IO, its last 170 ms looped.
+  Now an eraser in the clock thread overwrites what the DMA has just played
+  (with the inaudible marker), every 20 ms: a stalled HAL goes silent.
+- The volume controls were stored but drove nothing, while the HAL writes
+  full scale and leaves volume to the hardware. Master + Speaker volume and
+  the master/speaker mutes now set the RX3 digital gain and mute, under a
+  fixed -12 dB cap.
+
+Left: a hang of the kernel itself would still loop the ring (nothing runs
+to erase it); no hardware timer stops LPAIF.

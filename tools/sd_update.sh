@@ -215,8 +215,11 @@ if [ -d "$MCR.surnia-seen" ]; then
     cp -p "$MCR.surnia-seen"/* "$ARCH/mobile-seen/" 2>/dev/null || true
     rm -rf "$MCR.surnia-seen"
 fi
+# /private/var/tmp: temporary files left from earlier boots (12 MB in run
+# H1f, with 9 MB free on the card). Nothing there survives a reboot's use.
+[ -d "$VOL/private/var/tmp" ] && find "$VOL/private/var/tmp" -mindepth 1 -delete 2>/dev/null || true
 FREE_AFTER=$(df -k "$VOL" | awk 'NR==2 {print $4}')
-FREE="card free space: $((FREE_BEFORE / 1024)) MB before, $((FREE_AFTER / 1024)) MB after clearing crash reports"
+FREE="card free space: $((FREE_BEFORE / 1024)) MB before, $((FREE_AFTER / 1024)) MB after clearing crash reports and /private/var/tmp"
 echo "$FREE" >> "$LOGS/card-state.txt"
 # What fills the card (run H1e: 7 MB free with the crash reports gone): the
 # largest folders, two levels into /private/var and one into the rest.

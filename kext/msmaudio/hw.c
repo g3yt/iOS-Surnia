@@ -51,11 +51,13 @@ static struct {
 } rep;
 enum { ST_NONE, ST_STARTED, ST_MAPPED, ST_CLOCKS, ST_DIGITAL, ST_ANALOG, ST_READY, ST_TONE };
 
+static int gain_db = 0, gain_mute = 0;   /* the output level set (hw_gain) */
+
 void hw_report(uint32_t ring_phys, uint32_t ring_len)
 {
-    IOLog("MSMAudio hw: ring %08x+%x, stage %u, GCC %x=%08x, codec %04x, SPMI errors %u, spk %06x, tone DMA %d -> %d\n",
-          ring_phys, ring_len, rep.stage, rep.bad_reg, rep.bad_val, rep.rev, spmi_errors, rep.spk, rep.pos0,
-          rep.pos1);
+    IOLog("MSMAudio hw: ring %08x+%x, stage %u, GCC %x=%08x, codec %04x, SPMI errors %u, spk %06x, tone DMA %d -> %d, "
+          "gain %d dB%s\n", ring_phys, ring_len, rep.stage, rep.bad_reg, rep.bad_val, rep.rev, spmi_errors, rep.spk,
+          rep.pos0, rep.pos1, gain_db, gain_mute ? " muted" : "");
 }
 
 #define R32(base, off) ((base)[(off) / 4])
@@ -257,6 +259,22 @@ int32_t hw_position(void)
 }
 
 int hw_ready(void) { return ready; }
+
+/* Output level: RX3 digital volume (signed, 1 dB a step, 0 = 0 dB, as
+ * msm8916-wcd-digital.c's "RX3 Digital Volume") and RX3 mute. */
+void hw_gain(int db, int mute)
+{
+    if (db > 0)
+        db = 0;
+    if (db < -84)
+        db = -84;
+    gain_db = db;
+    gain_mute = mute;
+    if (!ready)
+        return;
+    R32(cdc, 0x09c) = (uint32_t)(uint8_t)(int8_t)db;
+    cdc_bits(0x094, 1u, mute ? 1u : 0);
+}
 
 /* 750 Hz (64 samples a cycle, so a ring of 8192 frames loops seamlessly), -12 dBFS. */
 static const int16_t sine64[64] = {

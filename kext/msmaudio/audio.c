@@ -81,6 +81,7 @@ struct msmaudio {
     uint32_t loud_scans;        /* ring scans that found any sound */
     uint32_t written;           /* the most ring samples the HAL had overwritten (marker gone) in a scan */
     int hw;                     /* this device drives the speaker (the Codec, once hw_init succeeded) */
+    uint32_t erased;            /* ring byte offset the eraser has reached */
 };
 
 /* The status block's first 16 bytes, as AppleARMDMAAudioDevice writes them. */
@@ -139,6 +140,29 @@ static void scan_ring(struct msmaudio *d)
         d->peak = peak;
 }
 
+/* The eraser: overwrite (with the inaudible marker) what the DMA has just
+ * played. The ring DMA loops forever on its own, so without this, a HAL
+ * that stops writing without stopping IO leaves its last 170 ms playing
+ * until power-off (run H1f: a loud tone that never ended). Now a stalled
+ * HAL is silent after its last block. 128 bytes are kept behind the DMA's
+ * read address for its FIFO. */
+static void erase_behind(struct msmaudio *d)
+{
+    int32_t pos = hw_position();
+    if (!d->ring_va || pos < 0 || (uint32_t)pos >= RING_BYTES)
+        return;
+    uint32_t to = (((uint32_t)pos & ~63u) + RING_BYTES - 128u) % RING_BYTES;
+    uint32_t from = d->erased;
+    while (from != to) {
+        uint32_t end = to > from ? to : RING_BYTES;
+        for (uint32_t i = from / 2; i < end / 2; i++)
+            d->ring_va[i] = RING_MARKER;
+        flush_dcache((uint32_t)d->ring_va + from, end - from, 0);
+        from = end % RING_BYTES;
+    }
+    d->erased = to;
+}
+
 static void clock_thread(void *arg, int wait_result)
 {
     struct msmaudio *d = arg;
@@ -149,6 +173,8 @@ static void clock_thread(void *arg, int wait_result)
     while (ts && d->gen == gen) {
         if (++tick % 25 == 0)   /* twice a second */
             scan_ring(d);
+        if (d->hw)
+            erase_behind(d);
         uint64_t now = mach_absolute_time();
         while (now >= d->t0 + (n + 1) * d->period) {
             n++;
@@ -178,6 +204,7 @@ static IOReturn ma_start_io(struct msmaudio *d)
             d->ring_va[i] = RING_MARKER;
         flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
     }
+    d->erased = 0;
     if (d->hw)
         hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
     d->t0 = mach_absolute_time();
@@ -233,8 +260,36 @@ static IOReturn ma_stream_memory(struct msmaudio *d, uint32_t stream, IOOptionBi
     return kIOReturnSuccess;
 }
 
-/* The HAL sets a control: keep the value in its dictionary (nothing to
- * drive yet). */
+/* Control IDs (array position + 1) of the Codec's controls that drive the
+ * speaker level, as built in publish(). */
+#define ID_MASTER   1u
+#define ID_SPEAKER  3u
+#define ID_MUTE0    5u
+#define ID_MUTE4    9u
+#define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
+#define GAIN_CAP_DB (-12) /* the loudest the speaker gets: run H1f's full-scale tone was far too loud */
+
+static uint32_t control_value(struct msmaudio *d, uint32_t id, uint32_t dflt)
+{
+    void *c = d->controls && id <= OSArray_getCount(d->controls) ? OSArray_getObject(d->controls, id - 1) : 0;
+    void *v = c ? OSDictionary_getObject(c, "value") : 0;
+    return v ? OSNumber_unsigned32BitValue(v) : dflt;
+}
+
+/* The HAL treats volume and mute as hardware controls (it writes full
+ * scale), so they set the codec's digital gain: master + speaker, under
+ * the cap; muted if master or speaker mute is on. */
+static void apply_gain(struct msmaudio *d)
+{
+    if (!d->hw)
+        return;
+    int db = GAIN_CAP_DB + (int)control_value(d, ID_MASTER, VOL_STEPS) - (int)VOL_STEPS +
+             (int)control_value(d, ID_SPEAKER, VOL_STEPS) - (int)VOL_STEPS;
+    hw_gain(db, control_value(d, ID_MUTE0, 0) || control_value(d, ID_MUTE4, 0));
+}
+
+/* The HAL sets a control: keep the value in its dictionary, and drive the
+ * speaker level from it. */
 static IOReturn ma_set_control(struct msmaudio *d, uint32_t id, uint32_t value)
 {
     note(d, "set control", id, value);
@@ -246,6 +301,8 @@ static IOReturn ma_set_control(struct msmaudio *d, uint32_t id, uint32_t value)
             void *v = OSDictionary_getObject(c, "value");
             if (v)
                 OSNumber_setValue(v, value);
+            if (id == ID_MASTER || id == ID_SPEAKER || id == ID_MUTE0 || id == ID_MUTE4)
+                apply_gain(d);
             return kIOReturnSuccess;
         }
     }
@@ -286,7 +343,6 @@ static void put(void *array_or_dict, void *obj)
 #define DB(x) ((uint64_t)(int64_t)(x) << 32)
 /* A control's ID is its position in the array plus 1 (run A11 set IDs 10
  * and 11, which existed only by position), so both readings agree. */
-#define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
 
 static void dnum(void *dict, const char *key, uint64_t v, unsigned bits)
 {
@@ -511,8 +567,10 @@ static void hw_thread(void *arg, int wait_result)
 {
     struct msmaudio *d = arg;
     IOSleep(3000);
-    if (hw_init(d->ring_va, d->ring_phys, RING_FRAMES) == 0)
+    if (hw_init(d->ring_va, d->ring_phys, RING_FRAMES) == 0) {
         d->hw = 1;
+        apply_gain(d);
+    }
     IOLog("MSMAudio %s: speaker %s\n", d->uid, d->hw ? "ready" : "not available (silent device)");
     os_release(d);
     thread_terminate(current_thread());
