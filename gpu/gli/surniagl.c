@@ -111,6 +111,8 @@ struct gli_view {
     struct eagl_window *win;
     struct eagl_window_callbacks cb;
     GLuint rb, read_fb;
+    IOSurfaceRef surf;      /* the begun buffer: begin_iosurface gives one, then
+                               nothing until swap takes it back */
     int w, h;
     unsigned frames;
     double copy_ms;
@@ -599,6 +601,7 @@ static void view_detach(struct gli_view *v)
     if (v->win)
         v->win->detach(v->win);
     v->win = NULL;
+    v->surf = NULL;
 }
 
 /* Binds the current GL_RENDERBUFFER to the layer: storage of the size of
@@ -625,12 +628,13 @@ EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GL
     }
     v->win = win;
     unsigned props = win->begin_properties(win);
-    IOSurfaceRef s = win->begin_iosurface(win);
+    IOSurfaceRef s = v->surf ? v->surf : win->begin_iosurface(win);
     if (!s) {
         gli_log("native window has no surface");
         view_detach(v);
         return 0;
     }
+    v->surf = s;
     v->w = (int)IOSurfaceGetWidth(s);
     v->h = (int)IOSurfaceGetHeight(s);
     GLint rb = 0;
@@ -657,12 +661,13 @@ EXPORT int gliPresentViewES(GLIContext c)
     gli_enter(c);
     struct gli_view *v = &c->view;
     double t0 = ms_now();
-    IOSurfaceRef s = v->win->begin_iosurface(v->win);
+    IOSurfaceRef s = v->surf ? v->surf : v->win->begin_iosurface(v->win);
     if (!s) {
         if (no_surface++ < 3 || no_surface % 300 == 0)
             gli_log("present %u: the layer gave no surface", no_surface);
         return 0;
     }
+    v->surf = s;
     if (!v->read_fb)
         ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenFramebuffers"))(1, &v->read_fb);
     GLint prev = 0, prev_row = 0, prev_align = 4;
@@ -686,6 +691,8 @@ EXPORT int gliPresentViewES(GLIContext c)
     const volatile uint32_t *w = (const volatile uint32_t *)v->win;
     uint32_t before34 = w[0x34 / 4], before4c = w[0x4c / 4];
     int ok = v->win->swap(v->win, 1);
+    if (ok == 1)
+        v->surf = NULL;     /* queued: the next present begins another */
     if (v->frames < 3 || v->frames % 300 == 0) {
         /* QuartzCore 10B329's _CAEAGLNativeWindow: +0x34 flags (2 attached,
          * 4 inserted), +0x3c its CAImageQueue, +0x40 the layer, +0x4c the
