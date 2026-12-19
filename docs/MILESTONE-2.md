@@ -1369,3 +1369,17 @@ parents, and iOS never asked for core 1. smp_publish returns silently
 unless the mailbox has the magic, ENTRY and TTB. Now it logs "no hand-off:
 magic entry ttb", and bat.c repeats smp_report about 60 s in, so the
 findings survive the wrap.
+
+**SMP WORKS (run S5, 2026-12-19, be46736): "cpus 2, active 2".** The
+cause of every earlier failure was that the cores were never started: this
+TZ has no PSCI (PSCI_VERSION -1) and refuses the single-cluster SCM
+boot-address call in all its forms (legacy atomic -1, SMCCC fast -5,
+legacy buffered -1; runs S2-S4). It accepts the multi-cluster form,
+SET_ADDR_MC (SMC32 standard call 0x02000111, six arguments {entry, ~0, ~0,
+~0, ~0, flags COLDBOOT}, the last three in a buffer whose address is r5),
+which mainline tries first. Then the existing stage-1/2 design worked
+unchanged on its first real test: cores 1-3 reached the pen in ~140 us,
+core 1 was released to the reset page af100000 and reached
+cpu_machine_init (MPIDR 80000001), and iOS ran on both cores for the
+whole ~2.5 min log without a panic. Cores 2 and 3 stay parked in the pen
+(the N94 kernel is 2-core).
