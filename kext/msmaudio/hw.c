@@ -276,6 +276,7 @@ void hw_gain(int db, int mute)
     cdc_bits(0x094, 1u, mute ? 1u : 0);
 }
 
+#ifdef MSMAUDIO_TEST_TONE
 /* 750 Hz (64 samples a cycle, so a ring of 8192 frames loops seamlessly), -12 dBFS. */
 static const int16_t sine64[64] = {
     0, 803, 1598, 2378, 3135, 3862, 4551, 5197, 5793, 6333, 6811, 7225, 7568, 7839, 8035, 8153,
@@ -283,6 +284,7 @@ static const int16_t sine64[64] = {
     0, -803, -1598, -2378, -3135, -3862, -4551, -5197, -5793, -6333, -6811, -7225, -7568, -7839, -8035, -8153,
     -8192, -8153, -8035, -7839, -7568, -7225, -6811, -6333, -5793, -5197, -4551, -3862, -3135, -2378, -1598, -803,
 };
+#endif
 
 /* Bring the path up; then, if ring is given, a half-second tone through it. */
 int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
@@ -315,6 +317,14 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
     }
     rep.stage = ST_READY;
     ready = 1;
+    /* The 0.5 s test tone (runs H1d-H1p) is off: iOS's own sounds reach the
+     * speaker now. Build with -DMSMAUDIO_TEST_TONE to bring it back. */
+#ifndef MSMAUDIO_TEST_TONE
+    (void)ring;
+    (void)phys;
+    (void)frames;
+    return 0;
+#else
     if (!ring || !phys)
         return 0;
 
@@ -336,4 +346,5 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
     IOLog("MSMAudio hw: test tone played; DMA position %d then %d (ring %u bytes at %08x), I2S %08x\n", p0, p1,
           frames * 4, phys, R32(lpaif, I2SCTL_PRI));
     return 0;
+#endif
 }
