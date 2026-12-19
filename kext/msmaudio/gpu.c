@@ -140,6 +140,14 @@ static struct {
 
 #define R(off) (*(volatile uint32_t *)((volatile uint8_t *)h.gcc + (off)))
 
+/* The last submits, for a hang report: seqno, ring dwords [from, to), the IB
+ * count and the first and last IBs. */
+#define HIST 8u
+static struct sub_hist {
+    uint32_t seq, from, to, n, iova0, ndw0, iova1, ndw1;
+} hist[HIST];
+static unsigned hist_n;
+
 static uint32_t wait_rptr(uint32_t wptr)
 {
     for (uint32_t us = 0; us < 100000u; us += 10) {
@@ -426,6 +434,7 @@ uint32_t gpu_hw_submit(const uint32_t *iova, const uint32_t *ndw, unsigned n)
     ring_put(0);
     ring_kick(from);
     h.seqno = seq;
+    hist[hist_n++ % HIST] = (struct sub_hist){ seq, from, h.wptr, n, iova[0], ndw[0], iova[n - 1], ndw[n - 1] };
     return seq;
 }
 
@@ -440,6 +449,30 @@ void gpu_hw_dump(const char *why)
           h.gpu[CP_STAT], h.gpu[CP_ME_STATUS], h.gpu[CP_IB1_BASE], h.gpu[CP_IB1_BUFSZ], h.gpu[CP_IB2_BASE],
           h.gpu[CP_IB2_BUFSZ], h.gpu[CP_HW_FAULT], h.gpu[CP_PROTECT_STATUS], h.gpu[RBBM_INT_0_STATUS],
           h.gpu[RBBM_AHB_ERROR_STATUS]);
+    for (unsigned i = hist_n > HIST ? hist_n - HIST : 0; i < hist_n; i++) {
+        const struct sub_hist *s = &hist[i % HIST];
+        IOLog("msmgpu:   submit %u: ring %u..%u, %u IBs, first %08x/%u, last %08x/%u\n", s->seq, s->from, s->to, s->n,
+              s->iova0, s->ndw0, s->iova1, s->ndw1);
+    }
+    /* The ring around the CP's read pointer (8 dwords before, 16 from it). */
+    uint32_t rp = h.gpu[CP_RB_RPTR] & (RING_DW - 1u);
+    for (unsigned row = 0; row < 3; row++) {
+        uint32_t a = (rp - 8u + row * 8u) & (RING_DW - 1u), *r = h.ring;
+        IOLog("msmgpu:   ring %4u: %08x %08x %08x %08x %08x %08x %08x %08x\n", a, r[a], r[(a + 1) & (RING_DW - 1u)],
+              r[(a + 2) & (RING_DW - 1u)], r[(a + 3) & (RING_DW - 1u)], r[(a + 4) & (RING_DW - 1u)],
+              r[(a + 5) & (RING_DW - 1u)], r[(a + 6) & (RING_DW - 1u)], r[(a + 7) & (RING_DW - 1u)]);
+    }
+    /* The first 16 dwords of the IB the CP is in, and of the hung submit's first IB. */
+    uint32_t at[2] = { h.gpu[CP_IB1_BASE], hist_n ? hist[(hist_n - 1) % HIST].iova0 : 0 };
+    for (int k = 0; k < 2; k++) {
+        const volatile uint32_t *p = at[k] ? (const volatile uint32_t *)gpu_pool_kva(at[k]) : NULL;
+        if (!p)
+            continue;
+        flush_dcache((uint32_t)(uintptr_t)p, 64, 0);
+        IOLog("msmgpu:   %s %08x: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+              k ? "submit IB" : "CP IB1", at[k], p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10],
+              p[11], p[12], p[13], p[14], p[15]);
+    }
 }
 
 void gpu_hw_report(void)

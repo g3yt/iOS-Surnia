@@ -85,6 +85,7 @@ size_t IOSurfaceGetWidth(IOSurfaceRef s);
 size_t IOSurfaceGetHeight(IOSurfaceRef s);
 size_t IOSurfaceGetBytesPerRow(IOSurfaceRef s);
 void *IOSurfaceGetBaseAddress(IOSurfaceRef s);
+uint32_t IOSurfaceGetID(IOSurfaceRef s);
 int IOSurfaceLock(IOSurfaceRef s, uint32_t options, uint32_t *seed);
 int IOSurfaceUnlock(IOSurfaceRef s, uint32_t options, uint32_t *seed);
 
@@ -116,6 +117,8 @@ struct gli_view {
     int w, h;
     unsigned frames;
     double copy_ms;
+    double t_begin, t_read, t_swap;     /* ms since the last timing line */
+    unsigned timed;
 };
 
 struct gli_context {
@@ -672,6 +675,7 @@ EXPORT int gliPresentViewES(GLIContext c)
         return 0;
     }
     v->surf = s;
+    double t1 = ms_now();
     if (!v->read_fb)
         ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenFramebuffers"))(1, &v->read_fb);
     GLint prev = 0, prev_row = 0, prev_align = 4;
@@ -691,12 +695,25 @@ EXPORT int gliPresentViewES(GLIContext c)
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, prev_row);
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, prev_align);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
+    double t2 = ms_now();
     /* 1: the rows are GL's, bottom first (as Apple's engine renders them). */
     const volatile uint32_t *w = (const volatile uint32_t *)v->win;
     uint32_t before34 = w[0x34 / 4], before4c = w[0x4c / 4];
     int ok = v->win->swap(v->win, 1);
     if (ok == 1)
         v->surf = NULL;     /* queued: the next present begins another */
+    double t3 = ms_now();
+    v->t_begin += t1 - t0;
+    v->t_read += t2 - t1;
+    v->t_swap += t3 - t2;
+    if (++v->timed == (v->frames < 120 ? 30u : 300u)) {
+        gli_log("frames %u-%u, ms a frame: %.1f waiting for a buffer, %.1f GPU + readback into it, %.1f queueing; "
+                "surface id %u at %p",
+                v->frames + 2 - v->timed, v->frames + 1, v->t_begin / v->timed, v->t_read / v->timed,
+                v->t_swap / v->timed, (unsigned)IOSurfaceGetID(s), IOSurfaceGetBaseAddress(s));
+        v->t_begin = v->t_read = v->t_swap = 0;
+        v->timed = 0;
+    }
     if (v->frames < 3 || v->frames % 300 == 0) {
         /* QuartzCore 10B329's _CAEAGLNativeWindow: +0x34 flags (2 attached,
          * 4 inserted), +0x3c its CAImageQueue, +0x40 the layer, +0x4c the

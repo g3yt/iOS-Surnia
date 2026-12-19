@@ -52,6 +52,14 @@ static struct {
 } g;
 
 void gpu_lock(void) { lck_mtx_lock(g.lock); }
+
+/* The kernel address of a GPU (physical) address in the pool, or NULL. */
+void *gpu_pool_kva(uint32_t phys)
+{
+    if (!g.ready || phys < g.phys || phys - g.phys >= g.pages * PAGE)
+        return NULL;
+    return g.va + (phys - g.phys);
+}
 void gpu_unlock(void) { lck_mtx_unlock(g.lock); }
 int gpu_ready(void) { return g.ready; }
 
