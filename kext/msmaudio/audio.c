@@ -382,13 +382,18 @@ static int publish(struct msmaudio *d)
     IORegistryEntry_setPropertyBool(d, "wants input trap", 0);
 
     void *fmt = IOAudio2_formatDict(RATE_32_32, FMT_LPCM, FMT_FLAGS, BYTES_PER_FRAME, 1, BYTES_PER_FRAME, CHANNELS, 16);
+    /* Available formats as ranged descriptions (run A13: VirtualAudio found no
+     * virtual format for the actual one; its lookup needs the actual rate
+     * within the available format's min..max, which the plain format lacks). */
+    void *ranged = IOAudio2_rangedFormatDict(RATE_32_32, RATE_32_32, FMT_LPCM, FMT_FLAGS, BYTES_PER_FRAME, 1,
+                                             BYTES_PER_FRAME, CHANNELS, 16);
     void *avail = OSArray_withCapacity(1);
     void *outs = OSArray_withCapacity(1);
     void *ins = OSArray_withCapacity(1);
     void *ctls = OSArray_withCapacity(1);
-    int ok = fmt && avail && outs && ins && ctls;
+    int ok = fmt && ranged && avail && outs && ins && ctls;
     if (ok) {
-        OSArray_setObject(avail, fmt);
+        OSArray_setObject(avail, ranged);
         put(outs, IOAudio2_streamDict(STREAM_ID, 1, TERMINAL_SPEAKER, fmt, avail));
         put(ins, IOAudio2_streamDict(IN_STREAM_ID, 1, TERMINAL_MIC, fmt, avail));
         IORegistryEntry_setPropertyObj(d, "output streams", outs);
@@ -414,7 +419,7 @@ static int publish(struct msmaudio *d)
         os_retain(ctls);
         d->controls = ctls;
     }
-    void *objs[] = { fmt, avail, outs, ins, ctls };
+    void *objs[] = { fmt, ranged, avail, outs, ins, ctls };
     for (unsigned i = 0; i < sizeof(objs) / sizeof(objs[0]); i++)
         if (objs[i])
             os_release(objs[i]);

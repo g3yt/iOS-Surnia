@@ -438,3 +438,21 @@ MSMAudio now starts twice, from two personalities (MSMAudio, and
 MSMAudio-Voice with msm-voice = 1): "Codec" as before, and "Voice" with the
 same streams, master volumes, the input source, and a global data source
 selector with those three values. Kernel log lines now name the device.
+
+### Run A13 (2026-12-19): Voice works; the route reaches the stream format
+
+"Voice" registered and got its data source set (control 3 = 'ap2v'). The
+Codec then got the rest of the route: mute 9 = 0 (speaker unmuted), switch
+2 toggled, "set format 1". It stopped at
+
+    VirtualStream.cpp[465]: GetCurrentFormats(): Error 'what' getting virtual
+        format for actual format [16/44100/2; flags 0x4c; 4 bytes/frame]
+
+VirtualStream (+0x2a994) pairs each actual format with a virtual one: an
+actual format matches if its fields agree (0 = any, +0x26ac4) and its rate
+is within the pair's ranged description, min (+40) .. max (+48). MSMAudio's
+"available formats" were plain format dictionaries, without "min/max sample
+rate", so the range was presumably 0..0. They are now built with the
+family's ranged builder (0x80735f70: min, max, then the format fields),
+min = max = 44.1 kHz. (Unverified that this is the only mismatch: flags 0x4c
+include 0x40, kAudioFormatFlagIsNonMixable, which the HAL added.)

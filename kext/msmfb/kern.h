@@ -300,6 +300,9 @@ extern vfn IOAudio2Device_vtable[];
 void *IOAudio2Device_ctor(void *self, const void *meta);
 void *IOAudio2_formatDict(uint64_t rate, uint32_t fmt, uint32_t flags, uint32_t bpp, uint32_t fpp, uint32_t bpf,
                           uint32_t cpf, uint32_t bpc);
+/* The same with "min sample rate" / "max sample rate" (an AudioStreamRangedDescription). */
+void *IOAudio2_rangedFormatDict(uint64_t min_rate, uint64_t max_rate, uint32_t fmt, uint32_t flags, uint32_t bpp,
+                                uint32_t fpp, uint32_t bpf, uint32_t cpf, uint32_t bpc);
 void *IOAudio2_streamDict(uint32_t id, uint32_t first_channel, uint32_t terminal, void *current, void *available);
 
 /* First slot of a kernel vtable symbol (skip offset-to-top and RTTI). */
