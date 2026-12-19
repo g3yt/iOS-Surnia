@@ -42,7 +42,7 @@ SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c 
           macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c
 SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
 
-.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd FORCE
+.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd FORCE gpufw
 
 # Host LZSS compressor for payload entries (shim/include/lzss.h).
 $(OUT)/lzss: tools/host/lzss.c $(SRC)/lzss.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
@@ -198,7 +198,19 @@ AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x8073
 $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
-	$(CC) $(KEXT_CFLAGS) -Os -I$(AUDIO_DIR) -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) -Os -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
+# GPU stage G0b: the Adreno 306 CP microcode (linux-firmware qcom/a300_*.fw),
+# embedded as a generated header. fw/ is never committed: `make gpufw` fetches it.
+GPU_FW := fw/gpu/a300_pm4.fw fw/gpu/a300_pfp.fw
+gpufw:
+	mkdir -p fw/gpu
+	for f in a300_pm4.fw a300_pfp.fw; do curl -sfL -o fw/gpu/$$f \
+	    https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/$$f || exit 1; done
+$(GPU_FW):
+	@echo "$@ missing: run make gpufw" && exit 1
+$(OUT)/audio/gpufw.h: $(GPU_FW) tools/bin2h.py | $(OUT)/audio
+	$(PYTHON) -I tools/bin2h.py $@ gpu_pm4=fw/gpu/a300_pm4.fw gpu_pfp=fw/gpu/a300_pfp.fw
+$(OUT)/audio/gpu.o: $(OUT)/audio/gpufw.h
 # The audio kext calls the display kext's SPMI driver (one arbiter lock for
 # both) by address: both kexts are prelinked at fixed addresses.
 AUDIO_FB_SYMS := spmi_read spmi_write
