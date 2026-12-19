@@ -83,6 +83,7 @@
 #define SMP_MB_ENTRY 0x80u                 /* where 'Core' releases a core (physBase), 0 = no hand-off */
 #define SMP_MB_TTB 0x84u                   /* bring-up L1 table for the kernel patch, 0 = none */
 #define SMP_MB_PSCI_VERSION 0x88u          /* PSCI_VERSION's r0 (0x10000 = 1.0, -1 = none) */
+#define SMP_MB_SCM_BUF 0x8Cu              /* r0 back from the buffered SCM call, or SMP_NOT_TRIED */
 #define SMP_MB_PSCI_ON 0x90u               /* CPU_ON's r0 for cpu n at +4n, or SMP_NOT_TRIED */
 
 /*

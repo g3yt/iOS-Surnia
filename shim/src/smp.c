@@ -44,6 +44,35 @@ static void power_up(unsigned cpu)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+/*
+ * The buffered legacy SCM call (old arch/arm/mach-qcom/scm.c, and what the
+ * stock 32-bit kernel's scm_set_boot_addr uses): r0 = 1, r1 = &context_id,
+ * r2 = the physical address of a command block. SVC_BOOT 1, BOOT_ADDR 1,
+ * payload {flags, addr}. The shim runs with the D-cache off, so TZ reads the
+ * block from DRAM as written.
+ */
+static uint32_t scm_buffered_boot_addr(uint32_t flags, uint32_t addr)
+{
+    static volatile uint32_t blk[9] __attribute__((aligned(64)));
+    static volatile uint32_t context_id;
+    blk[0] = 36;                  /* len: header 16 + payload 8 + response header 12 */
+    blk[1] = 16;                  /* buf_offset */
+    blk[2] = 24;                  /* resp_hdr_offset */
+    blk[3] = (1u << 10) | 1u;     /* id: SCM_SVC_BOOT << 10 | SCM_BOOT_ADDR */
+    blk[4] = flags;
+    blk[5] = addr;
+    blk[6] = 12;                  /* response: len */
+    blk[7] = 12;                  /* buf_offset */
+    blk[8] = 0;                   /* is_complete */
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint32_t r;
+    int tries = 0;
+    do
+        r = smc_call4(1u, (uint32_t)(uintptr_t)&context_id, (uint32_t)(uintptr_t)blk, 0);
+    while (r == 1u && ++tries < 100);   /* SCM_INTERRUPTED: call again */
+    return r;
+}
+
 int smp_probe(unsigned ncpus)
 {
     /* A clean mailbox, whatever happens next: a warm reset keeps DRAM, and the
@@ -67,6 +96,7 @@ int smp_probe(unsigned ncpus)
         mb_write(SMP_MB_WAIT_US + 4u * c, SMP_NOT_TRIED);
     mb_write(SMP_MB_SCM_SMCCC, SMP_NOT_TRIED);
     mb_write(SMP_MB_SCM_LEGACY, SMP_NOT_TRIED);
+    mb_write(SMP_MB_SCM_BUF, SMP_NOT_TRIED);
     for (unsigned c = 0; c < 4; c++)
         mb_write(SMP_MB_PSCI_ON + 4u * c, SMP_NOT_TRIED);
     __asm__ volatile("dsb sy" ::: "memory");
@@ -88,11 +118,17 @@ int smp_probe(unsigned ncpus)
         if (rl) {
             rs = smc_call4(0x82000101u, 2u, flags, SMP_PEN_PHYS);
             mb_write(SMP_MB_SCM_SMCCC, rs);
-    }
-    klog(rl && rs ? CON_BAD : CON_NORMAL, "smp: TZ boot address %08x for cores %x: legacy %d%s%d\n",
-         SMP_PEN_PHYS, want, (int)rl, rs == SMP_NOT_TRIED ? "" : ", smccc ", rs == SMP_NOT_TRIED ? 0 : (int)rs);
-    if (rl && rs)
-        return 0;   /* TZ would not start them where we want: leave them off */
+        }
+        klog(rl && rs ? CON_BAD : CON_NORMAL, "smp: TZ boot address %08x for cores %x: legacy %d%s%d\n",
+             SMP_PEN_PHYS, want, (int)rl, rs == SMP_NOT_TRIED ? "" : ", smccc ", rs == SMP_NOT_TRIED ? 0 : (int)rs);
+        uint32_t rb = SMP_NOT_TRIED;
+        if (rl && rs) {
+            rb = scm_buffered_boot_addr(flags, SMP_PEN_PHYS);
+            mb_write(SMP_MB_SCM_BUF, rb);
+            klog(rb ? CON_BAD : CON_NORMAL, "smp: TZ boot address, buffered call: %d\n", (int)rb);
+        }
+        if (rl && rs && rb)
+            return 0;   /* TZ would not start them where we want: leave them off */
     }
 
     mb_write(SMP_MB_REQUESTED, want);

@@ -137,7 +137,7 @@ static void read_regs(void)
 #define PLOG_PHYS  0xBFF00000u
 #define PLOG_LEN   0xF8000u
 #define PLOG_MAGIC 0x474C5053u
-static char smp_lines[1024];
+static char smp_lines[2048];
 static unsigned smp_len, plog_boot, plog_head;
 
 static void plog_smp_scan(void)
@@ -167,11 +167,18 @@ static void plog_smp_scan(void)
         char ch = (char)d[i % cap];
         if (ch == '\n' || n == sizeof line - 1) {
             line[n] = 0;
-            int hit = 0;
-            for (unsigned k = 0; k + 3 <= n; k++)
-                if ((line[k] == 's' && line[k + 1] == 'm' && line[k + 2] == 'p') ||
-                    (line[k] == 'c' && line[k + 1] == 'p' && line[k + 2] == 'u'))
+            /* "smp" lines of this boot only: the shim starts each log with the
+             * previous boot's tail ("| " lines), which holds this dump's own
+             * msmcpu lines (run S3: they filled the buffer). */
+            int hit = 0, echo = n > 0 && line[0] == '|';
+            for (unsigned k = 0; k + 3 <= n; k++) {
+                if (line[k] == 's' && line[k + 1] == 'm' && line[k + 2] == 'p')
                     hit = 1;
+                if (k + 6 <= n && line[k] == 'm' && line[k + 1] == 's' && line[k + 2] == 'm' && line[k + 3] == 'c' &&
+                    line[k + 4] == 'p' && line[k + 5] == 'u')
+                    echo = 1;
+            }
+            hit = hit && !echo;
             if (hit && smp_len + n + 2 < sizeof smp_lines) {
                 for (unsigned k = 0; k < n; k++)
                     smp_lines[smp_len++] = line[k];
@@ -187,7 +194,7 @@ static void plog_smp_scan(void)
 
 static void plog_smp_report(void)
 {
-    IOLog("msmcpu: shim log boot %u (%u bytes), its smp/cpu lines:\n", plog_boot, plog_head);
+    IOLog("msmcpu: shim log boot %u (%u bytes), its smp lines:\n", plog_boot, plog_head);
     char one[160];
     unsigned n = 0;
     for (unsigned i = 0; i < smp_len; i++) {
