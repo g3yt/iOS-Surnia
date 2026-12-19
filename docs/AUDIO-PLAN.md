@@ -605,3 +605,21 @@ system or at least its logging stopped). Two faults of the driver:
 
 Left: a hang of the kernel itself would still loop the ring (nothing runs
 to erase it); no hardware timer stops LPAIF.
+
+### Run H1g (2026-12-19): silent, and the hardware was muted
+
+    MSMAudio Codec: 300s: 88 calls, 4 IO starts, 322 ring wraps, running 1, ..., 0 of 16384 samples written
+    MSMAudio hw: ..., gain 0 dB muted
+
+No stuck sound (the eraser). But during IO the codec was muted (output
+element 0's or 4's mute set; the per-call log had stopped by then), and the
+gain read 0 dB: a volume value outside 0..60 had lifted the -12 dB cap. "0
+samples written" is not evidence: the kernel read the ring through its
+cached view, which the HAL's write-combined writes bypass (H1f's loud tone
+showed the HAL's data does reach the ring).
+
+Changes: the kernel uses its own write-combined mapping of the ring for the
+marker, eraser and scans (and plays nothing if that mapping fails); each
+volume is clamped to its range and the sum to the cap; mute follows the
+speaker element only (element 0's is logged, not applied); every
+volume/mute set is logged, and the status lines show the values.

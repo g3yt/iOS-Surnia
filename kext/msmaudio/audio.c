@@ -77,6 +77,11 @@ struct msmaudio {
     uint32_t ring_phys;         /* the output ring's physical address (0: not contiguous) */
     uint32_t ring_len;          /* the length of its first physical segment */
     int16_t *ring_va;           /* the kernel's (cached) view of it */
+    int16_t *ring_wc;           /* an uncached (write-combined) kernel view, as the HAL's: what the scans,
+                                 * the marker and the eraser use (run H1g: through the cached view the
+                                 * scans never saw the HAL's writes) */
+    void *ring_map;
+    uint32_t gain_sets;         /* volume/mute sets logged */
     uint32_t peak;              /* the loudest output sample the HAL has written, all runs */
     uint32_t loud_scans;        /* ring scans that found any sound */
     uint32_t written;           /* the most ring samples the HAL had overwritten (marker gone) in a scan */
@@ -120,12 +125,12 @@ static struct zero_ts *status_block(struct msmaudio *d)
  * safe and shows what is in RAM, which is what the DMA plays. */
 static void scan_ring(struct msmaudio *d)
 {
-    if (!d->ring_va)
+    volatile int16_t *ring = d->ring_wc;
+    if (!ring)
         return;
-    flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
     uint32_t peak = 0, written = 0;
     for (uint32_t i = 0; i < RING_FRAMES * CHANNELS; i++) {
-        int32_t v = d->ring_va[i];
+        int32_t v = ring[i];
         if (v != RING_MARKER)
             written++;
         uint32_t a = (uint32_t)(v < 0 ? -v : v);
@@ -149,15 +154,15 @@ static void scan_ring(struct msmaudio *d)
 static void erase_behind(struct msmaudio *d)
 {
     int32_t pos = hw_position();
-    if (!d->ring_va || pos < 0 || (uint32_t)pos >= RING_BYTES)
+    volatile int16_t *ring = d->ring_wc;
+    if (!ring || pos < 0 || (uint32_t)pos >= RING_BYTES)
         return;
     uint32_t to = (((uint32_t)pos & ~63u) + RING_BYTES - 128u) % RING_BYTES;
     uint32_t from = d->erased;
     while (from != to) {
         uint32_t end = to > from ? to : RING_BYTES;
         for (uint32_t i = from / 2; i < end / 2; i++)
-            d->ring_va[i] = RING_MARKER;
-        flush_dcache((uint32_t)d->ring_va + from, end - from, 0);
+            ring[i] = RING_MARKER;
         from = end % RING_BYTES;
     }
     d->erased = to;
@@ -199,13 +204,12 @@ static IOReturn ma_start_io(struct msmaudio *d)
     if (rc || !ts)
         return rc ? rc : kIOReturnNoMemory;
     d->gen++;
-    if (d->ring_va) {
+    if (d->ring_wc) {
         for (uint32_t i = 0; i < RING_FRAMES * CHANNELS; i++)
-            d->ring_va[i] = RING_MARKER;
-        flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
+            ((volatile int16_t *)d->ring_wc)[i] = RING_MARKER;
     }
     d->erased = 0;
-    if (d->hw)
+    if (d->hw && d->ring_wc)    /* never without the eraser's view */
         hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
     d->t0 = mach_absolute_time();
     ts->sample_time = 0;
@@ -279,13 +283,33 @@ static uint32_t control_value(struct msmaudio *d, uint32_t id, uint32_t dflt)
 /* The HAL treats volume and mute as hardware controls (it writes full
  * scale), so they set the codec's digital gain: master + speaker, under
  * the cap; muted if master or speaker mute is on. */
+static uint32_t vol_steps(struct msmaudio *d, uint32_t id)
+{
+    uint32_t v = control_value(d, id, VOL_STEPS);
+    return v > VOL_STEPS ? VOL_STEPS : v;
+}
+
+/* Mute follows the speaker element only: run H1g played muted, and
+ * element 0's mute (the HAL's own, set with ringer-style policy) is logged
+ * but not applied while that is worked out. Each volume is clamped to its
+ * range and the sum to the cap, whatever the HAL sends (run H1g's status
+ * showed 0 dB: a value out of range had lifted the cap). */
 static void apply_gain(struct msmaudio *d)
 {
     if (!d->hw)
         return;
-    int db = GAIN_CAP_DB + (int)control_value(d, ID_MASTER, VOL_STEPS) - (int)VOL_STEPS +
-             (int)control_value(d, ID_SPEAKER, VOL_STEPS) - (int)VOL_STEPS;
-    hw_gain(db, control_value(d, ID_MUTE0, 0) || control_value(d, ID_MUTE4, 0));
+    int db = GAIN_CAP_DB + (int)vol_steps(d, ID_MASTER) - (int)VOL_STEPS + (int)vol_steps(d, ID_SPEAKER) -
+             (int)VOL_STEPS;
+    if (db > GAIN_CAP_DB)
+        db = GAIN_CAP_DB;
+    hw_gain(db, control_value(d, ID_MUTE4, 0) != 0);
+}
+
+static void log_gain(struct msmaudio *d)
+{
+    IOLog("MSMAudio %s: volume master %u speaker %u, mute master %u speaker %u\n", d->uid,
+          control_value(d, ID_MASTER, ~0u), control_value(d, ID_SPEAKER, ~0u), control_value(d, ID_MUTE0, ~0u),
+          control_value(d, ID_MUTE4, ~0u));
 }
 
 /* The HAL sets a control: keep the value in its dictionary, and drive the
@@ -301,8 +325,11 @@ static IOReturn ma_set_control(struct msmaudio *d, uint32_t id, uint32_t value)
             void *v = OSDictionary_getObject(c, "value");
             if (v)
                 OSNumber_setValue(v, value);
-            if (id == ID_MASTER || id == ID_SPEAKER || id == ID_MUTE0 || id == ID_MUTE4)
+            if (d->hw && (id == ID_MASTER || id == ID_SPEAKER || id == ID_MUTE0 || id == ID_MUTE4)) {
                 apply_gain(d);
+                if (d->gain_sets++ < 60)
+                    log_gain(d);
+            }
             return kIOReturnSuccess;
         }
     }
@@ -554,8 +581,10 @@ static void status_thread(void *arg, int wait_result)
         IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u, DMA at %d, peak %u in %u scans, "
               "%u of %u samples written\n", d->uid, t, d->ncalls, d->nstarts, d->wraps, d->base[0x54 - sizeof(vfn *)] & 1,
               d->hw ? hw_position() : -1, d->peak, d->loud_scans, d->written, RING_FRAMES * CHANNELS);
-        if (!IORegistryEntry_getProperty(d, "msm-voice"))
+        if (!IORegistryEntry_getProperty(d, "msm-voice")) {
             hw_report(d->ring_phys, d->ring_len);
+            log_gain(d);
+        }
     }
     os_release(d);
     thread_terminate(current_thread());
@@ -571,7 +600,8 @@ static void hw_thread(void *arg, int wait_result)
         d->hw = 1;
         apply_gain(d);
     }
-    IOLog("MSMAudio %s: speaker %s\n", d->uid, d->hw ? "ready" : "not available (silent device)");
+    IOLog("MSMAudio %s: speaker %s, uncached ring view %08x\n", d->uid, d->hw ? "ready" : "not available (silent device)",
+          (uint32_t)d->ring_wc);
     os_release(d);
     thread_terminate(current_thread());
 }
@@ -599,6 +629,10 @@ static int ma_start(struct msmaudio *d, void *provider)
     }
     bzero(d->ring_va, RING_BYTES);
     flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
+    if (d->ring_phys) {
+        d->ring_map = IOMemoryDescriptor_map(d->ring, 1u /* kIOMapAnywhere */ | kIOMapWriteCombineCache);
+        d->ring_wc = d->ring_map ? (int16_t *)IOMemoryMap_getVirtualAddress(d->ring_map) : 0;
+    }
     bzero(IOBufferMemoryDescriptor_getBytesNoCopy(d->inring), RING_BYTES);
     uint64_t ns = (uint64_t)RING_FRAMES * 1000000000u / RATE;
     nanoseconds_to_absolutetime(ns, &d->period);
@@ -650,6 +684,8 @@ static void ma_free(struct msmaudio *d)
     d->gen++;
     if (d->ring)
         os_release(d->ring);
+    if (d->ring_map)
+        os_release(d->ring_map);
     if (d->ring_phys && d->ring_va)
         IOFreeContiguous(d->ring_va, RING_BYTES);
     if (d->inring)
