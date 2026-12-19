@@ -144,6 +144,9 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     id view = MSG(id)(CLS("GLDemoView"), S("alloc"));
     view = MSG(id, CGRect)(view, S("initWithFrame:"), b);
     MSG(void, float)(view, S("setContentScaleFactor:"), scale);
+    /* Magenta behind the GL frames: on screen it means CoreAnimation draws
+     * the app's window but not the frames GL hands the layer. */
+    MSG(void, id)(view, S("setBackgroundColor:"), MSG(id)(CLS("UIColor"), S("magentaColor")));
     layer = MSG(id)(view, S("layer"));
     MSG(void, BOOL)(layer, S("setOpaque:"), 1);
     MSG(void, id)(win, S("addSubview:"), view);

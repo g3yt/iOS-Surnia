@@ -673,7 +673,24 @@ EXPORT int gliPresentViewES(GLIContext c)
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, prev_align);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
     /* 1: the rows are GL's, bottom first (as Apple's engine renders them). */
+    const volatile uint32_t *w = (const volatile uint32_t *)v->win;
+    uint32_t before34 = w[0x34 / 4], before4c = w[0x4c / 4];
     int ok = v->win->swap(v->win, 1);
+    if (v->frames < 3 || v->frames % 300 == 0) {
+        /* QuartzCore 10B329's _CAEAGLNativeWindow: +0x34 flags (2 attached,
+         * 4 inserted), +0x3c its CAImageQueue, +0x40 the layer, +0x4c the
+         * begun buffer, +0x64 bit 0 opaque, 1 visible, 2 asynchronous. The
+         * queue's +0x30 is the context its pings go to (0: none). */
+        static long (*unconsumed)(void *);
+        if (!unconsumed)
+            unconsumed = (long (*)(void *))dlsym(RTLD_DEFAULT, "CAImageQueueGetUnconsumedImageCount");
+        void *q = (void *)(uintptr_t)w[0x3c / 4];
+        gli_log("swap %u: rc %d, flags %#x -> %#x, buffer %#x -> %#x, bits %#x, queue %p ctx %#x unconsumed %ld, "
+                "surface %u x %u at %p",
+                v->frames, ok, before34, w[0x34 / 4], before4c, w[0x4c / 4], ((const volatile uint8_t *)w)[0x64], q,
+                q ? ((const volatile uint32_t *)q)[0x30 / 4] : 0, q && unconsumed ? unconsumed(q) : -1L,
+                (unsigned)IOSurfaceGetWidth(s), (unsigned)IOSurfaceGetHeight(s), IOSurfaceGetBaseAddress(s));
+    }
     v->copy_ms += ms_now() - t0;
     if (++v->frames % 300 == 1)
         gli_log("present: frame %u, %.1f ms a frame on average to read back and queue", v->frames,
