@@ -119,6 +119,14 @@ void drmFreeDevice(drmDevicePtr *device);
 void drmFreeDevices(drmDevicePtr devices[], int count);
 char *drmGetDeviceNameFromFd2(int fd);
 
+/* surnia: the DRM fd is no file the kernel can mmap. freedreno maps buffers
+ * through these instead (Mesa patch 0005): IOConnectMapMemory of the handle
+ * that the mmap offset (MSM_INFO_GET_OFFSET) encodes. */
+void *drmSurniaMap(int fd, uint64_t offset, size_t size);
+int drmSurniaUnmap(int fd, void *addr, size_t size);
+/* Opens MSMGPU's user client; the fd stands for the connection. */
+int drmSurniaOpen(void);
+
 #ifdef __cplusplus
 }
 #endif

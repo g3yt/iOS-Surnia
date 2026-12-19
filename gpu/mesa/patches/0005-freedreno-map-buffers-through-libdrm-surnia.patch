@@ -1,0 +1,32 @@
+--- a/src/freedreno/drm/freedreno_bo.c
++++ b/src/freedreno/drm/freedreno_bo.c
+@@ -473,8 +473,14 @@
+ 
+    fd_bo_fini_fences(bo);
+ 
+-   if (bo->map)
++   if (bo->map) {
++#ifdef __APPLE__
++      /* surnia: buffers are IOKit mappings (gpu/drm/libdrm_surnia.c) */
++      drmSurniaUnmap(dev->fd, bo->map, bo->size);
++#else
+       os_munmap(bo->map, bo->size);
++#endif
++   }
+ 
+    if (handle) {
+       simple_mtx_lock(&table_lock);
+@@ -618,8 +624,13 @@
+    if (ret) {
+       return NULL;
+    }
++#ifdef __APPLE__
++   /* surnia: the DRM fd cannot be mmap'ed; map through MSMGPU's user client */
++   return drmSurniaMap(bo->dev->fd, offset, bo->size);
++#else
+    return os_mmap(0, bo->size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                   bo->dev->fd, offset);
++#endif
+ }
+ 
+ /* For internal use only, does not check FD_BO_NOMAP: */

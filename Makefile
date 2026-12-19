@@ -42,7 +42,7 @@ SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c 
           macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c
 SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
 
-.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest FORCE gpufw
+.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri FORCE gpufw
 
 # Host LZSS compressor for payload entries (shim/include/lzss.h).
 $(OUT)/lzss: tools/host/lzss.c $(SRC)/lzss.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
@@ -131,6 +131,12 @@ $(OUT)/surnia_gputest: gpu/test/gputest.c kext/msmaudio/msmdrm.h gpu/toolchain/i
 	gpu/toolchain/ios6-cc -O2 -Wall -Wextra -Werror -c $< -o $(OUT)/gpu-test/gputest.o
 	gpu/toolchain/ios6-cc $(OUT)/gpu-test/gputest.o gpu/toolchain/stubs/IOKit.tbd \
 	    gpu/toolchain/stubs/CoreFoundation.tbd -o $@
+
+# ---- surnia_gputri: Mesa's freedreno draws a triangle (gpu/test) ----
+# Needs `bash gpu/mesa/build.sh` first (Mesa and the libdrm stand-in).
+gputri: $(OUT)/surnia_gputri
+$(OUT)/surnia_gputri: gpu/test/gputri.c gpu/test/build-gputri.sh gpu/drm/libdrm_surnia.c kext/msmaudio/msmdrm.h FORCE
+	bash gpu/test/build-gputri.sh
 
 # ---- the MSM8916 kext in the kernelcache (kext/msmfb): display + SD/eMMC ----
 # Linked at the address of the prelinked kext it replaces (AppleH4PCLCD,

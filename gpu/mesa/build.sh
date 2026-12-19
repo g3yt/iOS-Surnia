@@ -49,6 +49,11 @@ rm -f "$ROOT/out/gpu-lib/libatomic.a"
 "$TC/ios6-cc" -O2 -fno-builtin -c "$TC/compat/compat.c" -o "$ROOT/out/gpu-lib/compat.o"
 rm -f "$ROOT/out/gpu-lib/libios6compat.a"
 "$(xcrun -f ar)" rcs "$ROOT/out/gpu-lib/libios6compat.a" "$ROOT/out/gpu-lib/compat.o"
+# libdrm_surnia (gpu/drm): libdrm over MSMGPU's user client (GPU plan step 3).
+"$TC/ios6-cc" -O2 -Wall -Wextra -Werror -I"$TC/drm/include" -I"$SRC/include" -c "$ROOT/gpu/drm/libdrm_surnia.c" \
+    -o "$ROOT/out/gpu-lib/libdrm_surnia.o"
+rm -f "$ROOT/out/gpu-lib/libdrm_surnia.a"
+"$(xcrun -f ar)" rcs "$ROOT/out/gpu-lib/libdrm_surnia.a" "$ROOT/out/gpu-lib/libdrm_surnia.o"
 
 # The cross file, with this checkout's absolute paths.
 CROSS=$B/ios6-armv7.cross

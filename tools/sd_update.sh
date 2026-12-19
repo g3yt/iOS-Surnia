@@ -13,6 +13,9 @@
 #                                              user client tested once per boot; logs to
 #                                              /private/var/surnia-gputest.txt)
 #   /System/Library/LaunchDaemons/org.surnia.gputest.plist
+#   /usr/libexec/surnia_gputri                 out/surnia_gputri (make gputri, if built: Mesa's
+#                                              freedreno draws a triangle; /private/var/surnia-gputri*.txt)
+#   /System/Library/LaunchDaemons/org.surnia.gputri.plist
 #
 # and, with --no-virtualaudio, moves /Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin
 # aside to HAL.surnia-off (as tools/build_rootfs.sh does; see there for why),
@@ -73,12 +76,14 @@ install -o 0 -g 0 -m 755 "$KB" "$VOL/usr/libexec/surnia_keybag"
 install -o 0 -g 0 -m 644 "$KBPLIST" "$VOL/System/Library/LaunchDaemons/org.surnia.keybag.plist"
 install -o 0 -g 0 -m 755 "$HID" "$VOL/usr/libexec/surnia_hidd"
 install -o 0 -g 0 -m 644 "$HIDPLIST" "$VOL/System/Library/LaunchDaemons/org.surnia.hidd.plist"
-GPUT="$HERE/out/surnia_gputest" GPUTPLIST="$HERE/gpu/test/org.surnia.gputest.plist"
-if [ -f "$GPUT" ]; then
-    install -o 0 -g 0 -m 755 "$GPUT" "$VOL/usr/libexec/surnia_gputest"
-    install -o 0 -g 0 -m 644 "$GPUTPLIST" "$VOL/System/Library/LaunchDaemons/org.surnia.gputest.plist"
-    cmp -s "$GPUT" "$VOL/usr/libexec/surnia_gputest" || { echo "gputest copy did not verify" >&2; exit 1; }
-fi
+# The GPU tests, each run once per boot by launchd when built (gpu/test).
+for t in gputest gputri; do
+    if [ -f "$HERE/out/surnia_$t" ]; then
+        install -o 0 -g 0 -m 755 "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t"
+        install -o 0 -g 0 -m 644 "$HERE/gpu/test/org.surnia.$t.plist" "$VOL/System/Library/LaunchDaemons/org.surnia.$t.plist"
+        cmp -s "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t" || { echo "$t copy did not verify" >&2; exit 1; }
+    fi
+done
 for f in usr/libexec/surniamon usr/libexec/surnia_keybag System/Library/LaunchDaemons/org.surnia.keybag.plist \
          usr/libexec/surnia_hidd System/Library/LaunchDaemons/org.surnia.hidd.plist; do
     ls -ln "$VOL/$f" | awk -v f="$f" '{ if ($3 != 0) { print f ": not root-owned" > "/dev/stderr"; exit 1 } }'

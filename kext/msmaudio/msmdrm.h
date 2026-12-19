@@ -50,10 +50,12 @@ struct msmgpu_version {
     uint32_t major, minor, patch;
 };
 
+#ifndef _DRM_H_                 /* Linux's drm.h (Mesa's drm-uapi) has the same struct */
 struct drm_gem_close {
     uint32_t handle;
     uint32_t pad;
 };
+#endif
 
 #define MSM_PIPE_NONE        0x00
 #define MSM_PIPE_2D0         0x01
