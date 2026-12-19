@@ -153,3 +153,7 @@ What this means for surnia (replaces the G1-G4 approach above):
   - The kernel self-test passed: an IB submitted through the real path wrote c0ffee42 and 5eedbeef, and the fence retired in 594 us.
   - From user space (gputest), these work: version (msm 1.7), the params (306, chip id 03000600, 128 KB GMEM), GEM_NEW, the write-combined mapping, zeroed buffers, an 8 MB buffer (30 ms), and closed handles being refused.
   - SUBMIT failed with kIOReturnBadArgument. 10B329's copyin takes a 32-bit user address (r0), not a 64-bit user_addr_t; fixed.
+- **Run G2b: step 2 DONE.** gputest passed ALL OK.
+  - A command stream written in user space was submitted, its fence was waited on, and both GPU writes were seen through the write-combined mapping (51 us).
+  - 1000 submits took 150 ms (149 us each: the lock, IOMalloc, copyin and the ring flush); the GPU retired the last one 10 ms after the loop ended.
+  - Speed is fine for Mesa, which submits about once per frame. It can be trimmed later with preallocated submit buffers.
