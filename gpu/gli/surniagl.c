@@ -647,14 +647,22 @@ EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GL
  * buffer, which then goes to the layer. */
 EXPORT int gliPresentViewES(GLIContext c)
 {
-    if (!c || !c->view.win)
+    static unsigned no_view, no_surface;
+    if (!c || !c->view.win) {
+        if (no_view++ < 3 || no_view % 300 == 0)
+            gli_log("present %u: context %p has no view (renderbufferStorage:fromDrawable: not done?)", no_view,
+                    (void *)c);
         return 0;
+    }
     gli_enter(c);
     struct gli_view *v = &c->view;
     double t0 = ms_now();
     IOSurfaceRef s = v->win->begin_iosurface(v->win);
-    if (!s)
+    if (!s) {
+        if (no_surface++ < 3 || no_surface % 300 == 0)
+            gli_log("present %u: the layer gave no surface", no_surface);
         return 0;
+    }
     if (!v->read_fb)
         ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenFramebuffers"))(1, &v->read_fb);
     GLint prev = 0, prev_row = 0, prev_align = 4;
