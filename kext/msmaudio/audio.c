@@ -77,6 +77,8 @@ struct msmaudio {
     uint32_t ring_phys;         /* the output ring's physical address (0: not contiguous) */
     uint32_t ring_len;          /* the length of its first physical segment */
     int16_t *ring_va;           /* the kernel's (cached) view of it */
+    uint32_t peak;              /* the loudest output sample the HAL has written, all runs */
+    uint32_t loud_scans;        /* ring scans that found any sound */
     int hw;                     /* this device drives the speaker (the Codec, once hw_init succeeded) */
 };
 
@@ -106,13 +108,37 @@ static struct zero_ts *status_block(struct msmaudio *d)
  * n-th wrap. The timestamps are computed, not measured: with no hardware
  * the kernel clock is the sample clock.
  */
+/* Does the HAL put sound in the output ring? The kernel only reads it
+ * (never writes while IO runs), so invalidating its cached view first is
+ * safe and shows what is in RAM, which is what the DMA plays. */
+static void scan_ring(struct msmaudio *d)
+{
+    if (!d->ring_va)
+        return;
+    flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
+    uint32_t peak = 0;
+    for (uint32_t i = 0; i < RING_FRAMES * CHANNELS; i++) {
+        int32_t v = d->ring_va[i];
+        uint32_t a = (uint32_t)(v < 0 ? -v : v);
+        if (a > peak)
+            peak = a;
+    }
+    if (peak)
+        d->loud_scans++;
+    if (peak > d->peak)
+        d->peak = peak;
+}
+
 static void clock_thread(void *arg, int wait_result)
 {
     struct msmaudio *d = arg;
     uint32_t gen = d->gen;
     struct zero_ts *ts = status_block(d);
     uint64_t n = 0;
+    uint32_t tick = 0;
     while (ts && d->gen == gen) {
+        if (++tick % 25 == 0)   /* twice a second */
+            scan_ring(d);
         uint64_t now = mach_absolute_time();
         while (now >= d->t0 + (n + 1) * d->period) {
             n++;
@@ -158,7 +184,7 @@ static IOReturn ma_stop_io(struct msmaudio *d)
     d->gen++;
     if (d->hw)
         hw_stop();
-    note(d, "stop IO", 0, hw_position());
+    note(d, "stop IO", d->peak, d->loud_scans);
     return ((IOReturn(*)(void *))VT_SLOTS(IOAudio2Device_vtable)[VT_A2_STOP_IO])(d);
 }
 
@@ -449,13 +475,14 @@ static int publish(struct msmaudio *d)
 static void status_thread(void *arg, int wait_result)
 {
     struct msmaudio *d = arg;
-    static const unsigned at[] = { 30, 90, 180 };
+    static const unsigned at[] = { 30, 90, 180, 300, 420, 600 };
     unsigned t = 0;
     for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
         IOSleep((at[i] - t) * 1000);
         t = at[i];
-        IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u, DMA at %d\n", d->uid, t,
-              d->ncalls, d->nstarts, d->wraps, d->base[0x54 - sizeof(vfn *)] & 1, d->hw ? hw_position() : -1);
+        IOLog("MSMAudio %s: %us: %u calls, %u IO starts, %u ring wraps, running %u, DMA at %d, peak %u in %u scans\n",
+              d->uid, t, d->ncalls, d->nstarts, d->wraps, d->base[0x54 - sizeof(vfn *)] & 1,
+              d->hw ? hw_position() : -1, d->peak, d->loud_scans);
         if (!IORegistryEntry_getProperty(d, "msm-voice"))
             hw_report(d->ring_phys, d->ring_len);
     }

@@ -546,3 +546,19 @@ reads, but -7 is SPMI_EBLOCKED: shim/src/spmi.c's write whitelist. It now
 also allows the codec's two peripherals whole (USID 1, 0xf0 and 0xf1:
 codec functions only, no regulators); every other PMIC write stays on the
 per-register list.
+
+### Run H1d (2026-12-19): THE SPEAKER WORKS (boot tone); iOS sounds silent
+
+    MSMAudio hw: speaker efff83, 0 SPMI errors
+    MSMAudio hw: test tone played; DMA position 1952 then 32416 (ring 32768 bytes at b042c000)
+
+The 750 Hz boot tone was heard: ring -> LPAIF DMA -> MI2S -> digital codec
+-> PDM -> PM8916 -> class-D -> speaker all work, driven from the CPU.
+iOS's IO then ran on the hardware (DMA position moving, 222 wraps), but the
+sounds tried (lock, keyboard clicks, ringtone preview) were silent. Those are
+all ringer-category sounds, which iOS mutes if it believes the Ring/Silent
+switch is on silent (surnia has no such switch; no ringer driver). To tell
+"HAL writes silence" from "HAL's sound does not reach the ring", the Codec
+now scans the output ring twice a second during IO and reports the peak
+sample and how many scans found sound (status lines now at 30, 90, 180,
+300, 420, 600 s). Test with an alarm (Clock timer), which plays on silent.
