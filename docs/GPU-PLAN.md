@@ -213,3 +213,29 @@ What this means for surnia (replaces the G1-G4 approach above):
     - GL_VERSION says "OpenGL ES 3.0 Mesa" for an ES 2.0 context. iOS apps expect "OpenGL ES 2.0"; cap it.
     - 4 slot functions resolve to no Mesa entry at run time; log their names.
 - Next: milestone B, drawables (renderbufferStorage:fromDrawable:, presentRenderbuffer:) so a CAEAGLLayer shows GPU output.
+
+### Milestone B: GL on the screen (runs G5b–G5h, 2026-12-19)
+
+**GL Demo** (`gpu/test/gldemo.c`, /Applications/GLDemo.app) is a Home Screen app: a CAEAGLLayer view, an EAGLContext, a framebuffer whose colour renderbuffer comes from `renderbufferStorage:fromDrawable:`, and a CADisplayLink that draws a spinning triangle and calls `presentRenderbuffer:`. Tapping changes the background. **Run G5h: the triangle is on the screen and taps work. No GPU hang, no crash in the app.**
+
+How the frames get there:
+- `gliBindViewES(ctx, nativeWindow, retained, format)` attaches to QuartzCore's `_EAGLNativeWindowObject` (version 3, from `-[CAEAGLLayer nativeWindow]`). The calls are attach(win, 'BGRA', callbacks), begin_iosurface, swap(win, 1) and begin_properties. The view renderbuffer gets the IOSurface's size.
+- `gliPresentViewES(ctx)` reads the renderbuffer back (glReadPixels, BGRA) into the begun IOSurface, then swaps. QuartzCore queues the frame on the layer's CAImageQueue and commits.
+- **`begin_iosurface` hands out a buffer only while none is out** (`+0x4c`). The engine keeps the buffer it was given until swap takes it back. Asking for a new one every frame got NULL, and the screen stayed magenta.
+
+What it took to get there:
+- **Home Screen:** SpringBoard lists apps from LaunchServices (`installedApplications`), whose csstore is seeded from installd's cache once per system version. `tools/addapp.py` registers the app with installd and moves a stale csstore aside.
+- **GPU hang on a process's first submit** (glestest at boot, then GL Demo every run). The CP read the whole IB, then the 3D pipe stayed busy. Fixed by cleaning every buffer of a submit from the CPU data cache before the kick (2–3 µs). User space's buffer mappings are evidently not uncached despite `kIOMapWriteCombineCache`. The kernel also resets the GPU on a hang (CP halt, RBBM soft reset, CP restart, fences retired), 6 s in, after the hang report is saved. Each submit also ends with a3xx's context-rollover set-constant.
+- **Logs:** an app's stderr goes nowhere. The engine also writes to `/private/var/surnia-gl-<program>.txt`. Each line is fsync'd, because writes still cached at power-off were lost.
+
+Speed, G5h (ms a frame):
+
+| step | ms |
+|---|---|
+| waiting for QuartzCore to give a buffer back (begin_iosurface) | ~300 |
+| GPU drawing + glReadPixels into the IOSurface | ~16 |
+| swap | 0.1 |
+
+The GL side could run at about 60 fps. **The ~3 fps is backboardd's software compositor** (CA::OGL::SWContext on the CPU), which takes ~300 ms to show each frame. That is step 5's job: CoreAnimation on the GPU.
+
+backboardd crashed once in G5h. Its display thread loaded the engine through OpenGLES, which unloaded it again because backboardd is not on the allow list, and Mesa's C++ static destructors crashed. The engine now pins itself with RTLD_NODELETE.

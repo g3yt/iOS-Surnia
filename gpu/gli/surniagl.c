@@ -174,6 +174,19 @@ void gli_log(const char *fmt, ...)
     }
 }
 
+/*
+ * Never unloaded: OpenGLES dlcloses the engine when gliInitializeLibrary
+ * declines (a process not allowed GL), and unloading runs Mesa's C++ static
+ * destructors, one of which (~builtin_builder) crashed backboardd
+ * (2026-12-19). RTLD_NODELETE on our own image pins it.
+ */
+__attribute__((constructor)) static void pin_image(void)
+{
+    Dl_info info;
+    if (dladdr((const void *)pin_image, &info) && info.dli_fname)
+        dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
+}
+
 static int allowed_by_name(void)
 {
     FILE *f = fopen("/private/var/surnia-gl-allow", "r");
