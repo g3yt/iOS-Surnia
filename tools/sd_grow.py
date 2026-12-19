@@ -3,6 +3,7 @@
 keeping everything on it.
 
     sudo python3 tools/sd_grow.py            (asks before writing)
+    sudo python3 tools/sd_grow.py --yes      (does not ask)
 
 The card was made by tools/mksdroot.py: an MBR with one partition (type
 0xAF at LBA 2048) exactly the size of the 530 MB root volume, so iOS saw a
@@ -197,7 +198,7 @@ def main():
     total = sum(b - a for a, b in ranges)
     print("grown image checks OK; writing %d MB in %d ranges" % (total >> 20, len(ranges)))
 
-    if input("write it to /dev/%s? type yes: " % disk).strip() != "yes":
+    if "--yes" not in sys.argv[1:] and input("write it to /dev/%s? type yes: " % disk).strip() != "yes":
         sys.exit("not written (backup kept in %s)" % bk)
 
     base = START_LBA * SECTOR
