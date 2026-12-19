@@ -23,8 +23,18 @@ struct cpu_report {
 void cpu_probe(void);
 void cpu_report(void);
 
-/* gpu.c: GPU stage G0a (power up, read the id, power down) */
-void gpu_probe(void);
+/* gpu.c: the Adreno 306 hardware layer (power, CP, ring, submits, fences) */
+int gpu_hw_start(void);
+int gpu_hw_up(void);
+uint32_t gpu_hw_submit(const uint32_t *iova, const uint32_t *ndw, unsigned n);
+uint32_t gpu_hw_retired(void);
+uint32_t gpu_hw_submitted(void);
+void gpu_hw_dump(const char *why);
+void gpu_hw_report(void);
+
+/* gpusvc.c: the MSMGPU service (and gpuuc.c, its user client) */
+void gpu_meta_init(void);
+void gpu_meta_fini(void);
 void gpu_report(void);
 
 #endif

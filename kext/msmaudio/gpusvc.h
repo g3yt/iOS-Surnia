@@ -1,0 +1,44 @@
+/*
+ * MSMGPU internals shared by the service (gpusvc.c) and its user client
+ * (gpuuc.c). The hardware layer is gpu.c (msmaudio.h).
+ */
+#ifndef GPUSVC_H
+#define GPUSVC_H
+
+#include "kern.h"
+
+/* A buffer object: physically contiguous pages from the pool. */
+struct gbo {
+    uint32_t phys, size, flags;
+    uint32_t fence;         /* last submit that used it (0 = never) */
+    uint8_t *va;            /* the pool's cached kernel mapping; only for zeroing and the self-test */
+    struct gbo *next;       /* the zombie list, once closed while busy */
+};
+
+void gpu_lock(void);
+void gpu_unlock(void);
+int gpu_ready(void);
+
+/* Both take the lock themselves. */
+struct gbo *gpu_bo_new(uint32_t size, uint32_t flags);
+void gpu_bo_put(struct gbo *bo);        /* freed once its last submit retires */
+
+/* With the lock held: n command buffers (bo, byte offset, byte size; already
+ * validated), and every buffer the submit uses (their fences are set).
+ * Returns the seqno, or 0 if the ring would not take it. */
+uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uint32_t *bytes, unsigned n,
+                           struct gbo *const *bos, unsigned nbos);
+
+int gpu_retired(uint32_t seq);
+uint32_t gpu_last_submitted(void);
+/* Waits for seq until the absolute deadline (ns of mach_absolute_time, the
+ * clock behind CLOCK_MONOTONIC on surnia); kIOReturnSuccess or kIOReturnTimeout. */
+IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns);
+uint64_t gpu_now_ns(void);
+
+/* gpuuc.c */
+void *gpuuc_alloc(void);
+void gpuuc_meta_init(void);
+void gpuuc_meta_fini(void);
+
+#endif

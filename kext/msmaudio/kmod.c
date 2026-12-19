@@ -36,5 +36,18 @@ __attribute__((used)) struct kmod_info kmod_info = {
     .stop = kmod_stop,
 };
 
-__attribute__((used, section(".mod_init_func"))) static void (*const init_fn)(void) = audio_meta_init;
-__attribute__((used, section(".mod_term_func"))) static void (*const term_fn)(void) = audio_meta_fini;
+/* The kext's classes: MSMAudio, and MSMGPU with its user client. */
+static void kext_init(void)
+{
+    audio_meta_init();
+    gpu_meta_init();
+}
+
+static void kext_fini(void)
+{
+    gpu_meta_fini();
+    audio_meta_fini();
+}
+
+__attribute__((used, section(".mod_init_func"))) static void (*const init_fn)(void) = kext_init;
+__attribute__((used, section(".mod_term_func"))) static void (*const term_fn)(void) = kext_fini;

@@ -42,7 +42,7 @@ SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c 
           macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c
 SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
 
-.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd FORCE gpufw
+.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest FORCE gpufw
 
 # Host LZSS compressor for payload entries (shim/include/lzss.h).
 $(OUT)/lzss: tools/host/lzss.c $(SRC)/lzss.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
@@ -122,6 +122,16 @@ $(OUT)/hid/%.o: hid/%.c hid/hidcore.h kext/msmfb/tsuser.h Makefile
 $(OUT)/surnia_hidd: $(OUT)/hid/surnia_hidd.o $(OUT)/hid/hidcore.o hid/libSystem.tbd hid/IOKit.tbd hid/CoreFoundation.tbd
 	xcrun ld -arch armv7 -platform_version ios 6.0 6.0 -e _main $^ -o $@
 
+# ---- surnia_gputest: the GPU user client from user space (gpu/test) ----
+# Built with the GPU toolchain (gpu/toolchain/ios6-cc, its libraries from
+# `bash gpu/mesa/build.sh`), against the iOS 6 stubs.
+gputest: $(OUT)/surnia_gputest
+$(OUT)/surnia_gputest: gpu/test/gputest.c kext/msmaudio/msmdrm.h gpu/toolchain/ios6-cc Makefile
+	mkdir -p $(OUT)/gpu-test
+	gpu/toolchain/ios6-cc -O2 -Wall -Wextra -Werror -c $< -o $(OUT)/gpu-test/gputest.o
+	gpu/toolchain/ios6-cc $(OUT)/gpu-test/gputest.o gpu/toolchain/stubs/IOKit.tbd \
+	    gpu/toolchain/stubs/CoreFoundation.tbd -o $@
+
 # ---- the MSM8916 kext in the kernelcache (kext/msmfb): display + SD/eMMC ----
 # Linked at the address of the prelinked kext it replaces (AppleH4PCLCD,
 # tools/kextinject.py), its kernel imports resolved from the kernel's own
@@ -187,7 +197,7 @@ $(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/
 # kext/msmfb's kern.h and link script; it imports from the kernel only.
 AUDIO_BASE := 0x80ae9000
 AUDIO_DIR  := kext/msmaudio
-AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c
+AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c
 AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
 # IOAudio2Family 1.0 (no symbol table): IOAudio2Device's gMetaClass, vtable
 # symbol and constructor, and the family's format/stream dictionary builders

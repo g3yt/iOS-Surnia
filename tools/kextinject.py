@@ -69,7 +69,9 @@ KEXTS = {
         libraries=KPI + [("com.apple.iokit.IOAudio2Family", "1.0")],
         # Two devices: "Codec", and "Voice" (the msm-voice property) for N94's routing.
         personalities=[("MSMAudio", "MSMAudio", "", "IOKit"),
-                       ("MSMAudio", "MSMAudio-Voice", '<key>msm-voice</key><integer size="32">0x1</integer>', "IOKit")],
+                       ("MSMAudio", "MSMAudio-Voice", '<key>msm-voice</key><integer size="32">0x1</integer>', "IOKit"),
+                       # The Adreno 306 (kext/msmaudio/gpusvc.c), sharing this kext's slot.
+                       ("MSMGPU", "MSMGPU", "", "IOKit")],
     ),
 }
 

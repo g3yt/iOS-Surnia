@@ -39,6 +39,7 @@ typedef void *ipc_port_t;
 #define kIOReturnNotReady       ((IOReturn)0xe00002d8)
 #define kIOReturnNotFound       ((IOReturn)0xe00002f0)
 #define kIOReturnTimeout        ((IOReturn)0xe00002d6)
+#define kIOReturnBusy           ((IOReturn)0xe00002d5)
 #define kIOReturnIOError        ((IOReturn)0xe00002ca)
 #define kIOReturnNotWritable    ((IOReturn)0xe00002cf)
 
@@ -60,6 +61,7 @@ enum {
     /* IOUserClient */
     VT_EXTERNALMETHOD = 206, VT_INITWITHTASK3 = 209, VT_CLIENTCLOSE = 210,
     VT_REGNOTIFYPORT32 = 213,
+    VT_CLIENTMEMORYFORTYPE = 216,    /* (UInt32 type, IOOptionBits *, IOMemoryDescriptor **) */
     VT_IOUSERCLIENT_SLOTS = 225,
     /* IOMobileFramebuffer (family kext): length of its vtable */
     VT_IOMFB_SLOTS = 270,
@@ -116,6 +118,9 @@ uint32_t ml_io_map(uint32_t phys, uint32_t size);
 uint64_t mach_absolute_time(void);
 void nanoseconds_to_absolutetime(uint64_t ns, uint64_t *abs);     /* r0:r1, r2 */
 void absolutetime_to_nanoseconds(uint64_t abs, uint64_t *ns);     /* r0:r1, r2 */
+/* From the current task; user_addr_t is 64-bit even here (r0:r1). 0 = copied. */
+int copyin(uint64_t uaddr, void *kaddr, uint32_t len);
+int copyout(const void *kaddr, uint64_t uaddr, uint32_t len);
 int mach_msg_send_from_kernel_with_options_legacy(void *msg, uint32_t size,
                                                   uint32_t options, uint32_t timeout);
 void ipc_port_release_send(ipc_port_t);
