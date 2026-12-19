@@ -521,3 +521,14 @@ starts later too). hw.c now keeps the bring-up's result (stage reached,
 failing GCC register, codec revision, SPMI errors, speaker registers, the
 tone's DMA positions) and the Codec repeats it, with the ring's physical
 address and segment length, in its 30/90/180 s status lines.
+
+### Run H1b (2026-12-19): the ring was not contiguous
+
+    MSMAudio hw: ring 00000000+1000, stage 0
+
+getPhysicalSegment gave address 0 and one page: an IOBufferMemoryDescriptor
+with kIOMemoryKernelUserShared is pageable even from inTaskWithPhysicalMask,
+so the hardware thread never started. The output ring is now
+IOMallocContiguous memory (wired, contiguous, its physical address
+returned), given to the HAL as IOMemoryDescriptor::withPhysicalAddress and
+mapped write-combined; the kernel's cached view is flushed after it writes.

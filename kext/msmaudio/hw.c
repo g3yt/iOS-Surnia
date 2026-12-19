@@ -26,8 +26,6 @@
 
 int spmi_read(uint8_t sid, uint16_t addr, uint8_t *val);    /* kext/msmfb (shim/src/spmi.c) */
 int spmi_write(uint8_t sid, uint16_t addr, uint8_t val);
-void flush_dcache(uint32_t addr, uint32_t length, int phys);   /* clean + invalidate; the kernel's
-                                                                * view of the ring may be cached */
 
 /* ---- windows ---- */
 #define GCC_UA_PHYS   (GCC_BASE + 0x1c000u)   /* ultaudio and codec clocks */

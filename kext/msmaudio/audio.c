@@ -76,6 +76,7 @@ struct msmaudio {
     const char *uid;            /* "Codec", or "Voice" for the msm-voice personality */
     uint32_t ring_phys;         /* the output ring's physical address (0: not contiguous) */
     uint32_t ring_len;          /* the length of its first physical segment */
+    int16_t *ring_va;           /* the kernel's (cached) view of it */
     int hw;                     /* this device drives the speaker (the Codec, once hw_init succeeded) */
 };
 
@@ -468,8 +469,7 @@ static void hw_thread(void *arg, int wait_result)
 {
     struct msmaudio *d = arg;
     IOSleep(3000);
-    int16_t *ring = IOBufferMemoryDescriptor_getBytesNoCopy(d->ring);
-    if (hw_init(ring, d->ring_phys, RING_FRAMES) == 0)
+    if (hw_init(d->ring_va, d->ring_phys, RING_FRAMES) == 0)
         d->hw = 1;
     IOLog("MSMAudio %s: speaker %s\n", d->uid, d->hw ? "ready" : "not available (silent device)");
     os_release(d);
@@ -478,24 +478,27 @@ static void hw_thread(void *arg, int wait_result)
 
 static int ma_start(struct msmaudio *d, void *provider)
 {
-    /* contiguous below 4 GiB, page aligned, write-combined */
-    d->ring = IOBufferMemoryDescriptor_inTaskWithPhysicalMask(
-        kernel_task, kIOMemoryKernelUserShared | kIODirectionInOut | kIOMapWriteCombineCache, RING_BYTES,
-        0xfffff000ull);
+    /* The output ring: contiguous kernel memory, given to the HAL as a
+     * physical-range descriptor (mapped write-combined). An
+     * IOBufferMemoryDescriptor shared with user space is pageable even with
+     * a physical mask (run H1b: segment 0+0x1000). */
+    d->ring_va = IOMallocContiguous(RING_BYTES, 4096, &d->ring_phys);
+    if (d->ring_va)
+        d->ring = IOMemoryDescriptor_withPhysicalAddress(d->ring_phys, RING_BYTES, kIODirectionInOut);
+    d->ring_len = d->ring ? RING_BYTES : 0;
+    if (!d->ring) {   /* no DMA then: a plain buffer, as before */
+        d->ring_phys = 0;
+        d->ring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
+        d->ring_va = d->ring ? IOBufferMemoryDescriptor_getBytesNoCopy(d->ring) : 0;
+    }
     d->inring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
     d->uid = "Codec";
-    if (d->ring) {
-        uint32_t len = 0;
-        d->ring_phys = IOGeneralMemoryDescriptor_getPhysicalSegment(d->ring, 0, &len, kIOMemoryMapperNone);
-        d->ring_len = len;
-        if (len < RING_BYTES)
-            d->ring_phys = 0;
-    }
-    if (!d->ring || !d->inring || !publish(d)) {
+    if (!d->ring || !d->ring_va || !d->inring || !publish(d)) {
         IOLog("MSMAudio: no memory\n");
         return 0;
     }
-    bzero(IOBufferMemoryDescriptor_getBytesNoCopy(d->ring), RING_BYTES);
+    bzero(d->ring_va, RING_BYTES);
+    flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
     bzero(IOBufferMemoryDescriptor_getBytesNoCopy(d->inring), RING_BYTES);
     uint64_t ns = (uint64_t)RING_FRAMES * 1000000000u / RATE;
     nanoseconds_to_absolutetime(ns, &d->period);
@@ -547,6 +550,8 @@ static void ma_free(struct msmaudio *d)
     d->gen++;
     if (d->ring)
         os_release(d->ring);
+    if (d->ring_phys && d->ring_va)
+        IOFreeContiguous(d->ring_va, RING_BYTES);
     if (d->inring)
         os_release(d->inring);
     if (d->controls)
