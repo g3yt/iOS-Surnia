@@ -16,6 +16,11 @@
 #   /usr/libexec/surnia_gputri                 out/surnia_gputri (make gputri, if built: Mesa's
 #                                              freedreno draws a triangle; /private/var/surnia-gputri*.txt)
 #   /System/Library/LaunchDaemons/org.surnia.gputri.plist
+#   /usr/libexec/surnia_glestest               out/surnia_glestest (make glestest, if built: GL ES
+#                                              through OpenGLES.framework; /private/var/surnia-glestest*.txt)
+#   /System/Library/LaunchDaemons/org.surnia.glestest.plist
+#   .../OpenGLES.framework/GLEngine.bundle/SurniaGL  out/gli/SurniaGL (make gli, if built), with the
+#                                              shared cache patched to load it (tools/cache_patch.py)
 #
 # and, with --no-virtualaudio, moves /Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin
 # aside to HAL.surnia-off (as tools/build_rootfs.sh does; see there for why),
@@ -77,13 +82,28 @@ install -o 0 -g 0 -m 644 "$KBPLIST" "$VOL/System/Library/LaunchDaemons/org.surni
 install -o 0 -g 0 -m 755 "$HID" "$VOL/usr/libexec/surnia_hidd"
 install -o 0 -g 0 -m 644 "$HIDPLIST" "$VOL/System/Library/LaunchDaemons/org.surnia.hidd.plist"
 # The GPU tests, each run once per boot by launchd when built (gpu/test).
-for t in gputest gputri; do
+for t in gputest gputri glestest; do
     if [ -f "$HERE/out/surnia_$t" ]; then
         install -o 0 -g 0 -m 755 "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t"
         install -o 0 -g 0 -m 644 "$HERE/gpu/test/org.surnia.$t.plist" "$VOL/System/Library/LaunchDaemons/org.surnia.$t.plist"
         cmp -s "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t" || { echo "$t copy did not verify" >&2; exit 1; }
     fi
 done
+# surnia's GL engine (gpu/gli, GPU plan step 4), when built: installed where
+# OpenGLES looks once tools/cache_patch.py has pointed it there. It serves only
+# processes with SURNIA_GL=1 (glestest); the rest still get no EAGLContext.
+# `sudo SURNIA_GL_ENGINE=off tools/sd_update.sh` puts Apple's back (sudo drops the caller's environment).
+DSC="$VOL/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7"
+ENGINE_DIR="$VOL/System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle"
+if [ "${SURNIA_GL_ENGINE:-on}" = off ]; then
+    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" revert
+    rm -f "$ENGINE_DIR/SurniaGL"
+elif [ -f "$HERE/out/gli/SurniaGL" ]; then
+    mkdir -p "$ENGINE_DIR"
+    install -o 0 -g 0 -m 755 "$HERE/out/gli/SurniaGL" "$ENGINE_DIR/SurniaGL"
+    cmp -s "$HERE/out/gli/SurniaGL" "$ENGINE_DIR/SurniaGL" || { echo "SurniaGL copy did not verify" >&2; exit 1; }
+    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" apply
+fi
 for f in usr/libexec/surniamon usr/libexec/surnia_keybag System/Library/LaunchDaemons/org.surnia.keybag.plist \
          usr/libexec/surnia_hidd System/Library/LaunchDaemons/org.surnia.hidd.plist; do
     ls -ln "$VOL/$f" | awk -v f="$f" '{ if ($3 != 0) { print f ": not root-owned" > "/dev/stderr"; exit 1 } }'

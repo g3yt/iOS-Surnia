@@ -42,7 +42,7 @@ SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c 
           macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c
 SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
 
-.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri FORCE gpufw
+.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri gli glestest FORCE gpufw
 
 # Host LZSS compressor for payload entries (shim/include/lzss.h).
 $(OUT)/lzss: tools/host/lzss.c $(SRC)/lzss.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
@@ -137,6 +137,17 @@ $(OUT)/surnia_gputest: gpu/test/gputest.c kext/msmaudio/msmdrm.h gpu/toolchain/i
 gputri: $(OUT)/surnia_gputri
 $(OUT)/surnia_gputri: gpu/test/gputri.c gpu/test/build-gputri.sh gpu/drm/libdrm_surnia.c kext/msmaudio/msmdrm.h FORCE
 	bash gpu/test/build-gputri.sh
+
+# ---- surnia's GL engine and its test (gpu/gli, gpu/test/glestest.c; GPU plan step 4) ----
+# Needs `bash gpu/mesa/build.sh` first.
+gli: $(OUT)/gli/SurniaGL
+$(OUT)/gli/SurniaGL: gpu/gli/surniagl.c gpu/gli/apple_ext.c gpu/gli/gli_priv.h gpu/gli/slots.txt tools/gligen.py \
+                     gpu/gli/build.sh FORCE
+	bash gpu/gli/build.sh
+glestest: $(OUT)/surnia_glestest
+$(OUT)/surnia_glestest: gpu/test/glestest.c gpu/toolchain/stubs/OpenGLES.tbd
+	gpu/toolchain/ios6-cc -O2 -Wall -Werror -std=c11 -I out/mesa/mesa-25.0.7/include $< \
+	    gpu/toolchain/stubs/OpenGLES.tbd gpu/toolchain/stubs/libobjc.tbd -o $@
 
 # ---- the MSM8916 kext in the kernelcache (kext/msmfb): display + SD/eMMC ----
 # Linked at the address of the prelinked kext it replaces (AppleH4PCLCD,
