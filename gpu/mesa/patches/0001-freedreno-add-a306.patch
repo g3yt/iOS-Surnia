@@ -1,0 +1,10 @@
+--- a/src/freedreno/common/freedreno_devices.py	2026-12-19 19:26:18
++++ b/src/freedreno/common/freedreno_devices.py	2026-12-19 19:26:19
+@@ -213,6 +213,7 @@
+         GPUId(320),
+         GPUId(330),
+         GPUId(chip_id=0x03000512, name="FD305B"),
++        GPUId(chip_id=0x03000600, name="FD306"),
+         GPUId(chip_id=0x03000620, name="FD306A"),
+     ], GPUInfo(
+         CHIP.A3XX,
