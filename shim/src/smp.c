@@ -73,6 +73,42 @@ static uint32_t scm_buffered_boot_addr(uint32_t flags, uint32_t addr)
     return r;
 }
 
+/*
+ * The multi-cluster boot-address call (mainline qcom_scm_set_boot_addr_mc,
+ * tried there before the old one: MSM8916/8939 firmware may support only
+ * this). SMCCC SMC32 standard (yielding) call: SIP owner, SVC_BOOT 1,
+ * BOOT_SET_ADDR_MC 0x11; six arguments {entry, aff0 ~0, aff1 ~0, aff2 ~0,
+ * aff3 ~0, flags}, of which the 4th on go in a buffer whose physical address
+ * is the last register argument (32-bit words under SMC32). Flags: COLDBOOT
+ * BIT(1), and not AARCH64 BIT(0): the cores start in AArch32. Run S4: the
+ * firmware has no PSCI (-1) and refuses all three single-cluster forms.
+ */
+#define SCM_MC_FNID      0x02000111u
+#define SCM_MC_COLDBOOT  (1u << 1)
+#define SCM_INTERRUPTED  1u
+#define SCM_V2_EBUSY     0xFFFFFFF4u   /* -12 */
+
+static uint32_t scm_mc_boot_addr(uint32_t addr)
+{
+    static volatile uint32_t ext[8] __attribute__((aligned(64)));
+    ext[0] = 0xFFFFFFFFu;         /* aff2 */
+    ext[1] = 0xFFFFFFFFu;         /* aff3 */
+    ext[2] = SCM_MC_COLDBOOT;     /* flags */
+    for (int i = 3; i < 8; i++)
+        ext[i] = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint32_t r, session = 0;
+    for (int tries = 0; tries < 100; tries++) {
+        r = smc_call7(SCM_MC_FNID, 6u /* QCOM_SCM_ARGS(6) */, addr, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                      (uint32_t)(uintptr_t)ext, session, &session);
+        if (r == SCM_V2_EBUSY)
+            udelay(30);
+        else if (r != SCM_INTERRUPTED)
+            break;
+    }
+    return r;
+}
+
 int smp_probe(unsigned ncpus)
 {
     /* A clean mailbox, whatever happens next: a warm reset keeps DRAM, and the
@@ -97,6 +133,7 @@ int smp_probe(unsigned ncpus)
     mb_write(SMP_MB_SCM_SMCCC, SMP_NOT_TRIED);
     mb_write(SMP_MB_SCM_LEGACY, SMP_NOT_TRIED);
     mb_write(SMP_MB_SCM_BUF, SMP_NOT_TRIED);
+    mb_write(SMP_MB_SCM_MC, SMP_NOT_TRIED);
     for (unsigned c = 0; c < 4; c++)
         mb_write(SMP_MB_PSCI_ON + 4u * c, SMP_NOT_TRIED);
     __asm__ volatile("dsb sy" ::: "memory");
@@ -110,7 +147,13 @@ int smp_probe(unsigned ncpus)
     mb_write(SMP_MB_PSCI_VERSION, pv);
     int use_psci = pv != 0xFFFFFFFFu && pv >= 2u && (pv >> 16) <= 1u;
     klog(CON_NORMAL, "smp: PSCI version %08x: %s\n", pv, use_psci ? "CPU_ON" : "none, the SCM boot address");
+    uint32_t rm = SMP_NOT_TRIED;
     if (!use_psci) {
+        rm = scm_mc_boot_addr(SMP_PEN_PHYS);
+        mb_write(SMP_MB_SCM_MC, rm);
+        klog(rm ? CON_BAD : CON_GOOD, "smp: TZ boot address %08x, multi-cluster call: %d\n", SMP_PEN_PHYS, (int)rm);
+    }
+    if (!use_psci && rm) {
         static volatile uint32_t context_id;
         uint32_t rl = smc_call4(smp_scm_legacy_id(1, 1, 2), (uint32_t)(uintptr_t)&context_id, flags, SMP_PEN_PHYS);
         mb_write(SMP_MB_SCM_LEGACY, rl);

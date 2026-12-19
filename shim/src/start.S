@@ -337,6 +337,25 @@ smc_call4:
     pop {r4-r11, pc}
 
 /*
+ * uint32_t smc_call7(r0, r1, r2, r3, a4, a5, a6, uint32_t *a6_out): an
+ * SMCCC call with six arguments in r0-r5 and r6 (Qualcomm's session id for
+ * resuming an interrupted call). r6 back goes to *a6_out unless NULL.
+ */
+    .balign 4
+    .global smc_call7
+smc_call7:
+    push {r4-r11, lr}                   @ 36 bytes: stack arguments from sp+36
+    ldr r4, [sp, #36]
+    ldr r5, [sp, #40]
+    ldr r6, [sp, #44]
+    dsb sy
+    smc #0
+    ldr r7, [sp, #48]
+    cmp r7, #0
+    strne r6, [r7]
+    pop {r4-r11, pc}
+
+/*
  * The secondary-CPU pen (shim/include/smp.h), copied to SMP_PEN_PHYS and
  * run there by cores 1-3 straight from TZ: MMU and caches off, ARM state.
  * Position-independent; its mailbox is SMP_MBOX_OFF past its start.

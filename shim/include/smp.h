@@ -84,6 +84,7 @@
 #define SMP_MB_TTB 0x84u                   /* bring-up L1 table for the kernel patch, 0 = none */
 #define SMP_MB_PSCI_VERSION 0x88u          /* PSCI_VERSION's r0 (0x10000 = 1.0, -1 = none) */
 #define SMP_MB_SCM_BUF 0x8Cu              /* r0 back from the buffered SCM call, or SMP_NOT_TRIED */
+#define SMP_MB_SCM_MC 0xA0u               /* r0 back from the multi-cluster SCM call, or SMP_NOT_TRIED */
 #define SMP_MB_PSCI_ON 0x90u               /* CPU_ON's r0 for cpu n at +4n, or SMP_NOT_TRIED */
 
 /*
@@ -179,6 +180,8 @@ int smp_cpu1_parked(void);
 /* start.S */
 extern const uint8_t smp_pen[], smp_pen_end[];
 uint32_t smc_call4(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
+uint32_t smc_call7(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3, uint32_t a4, uint32_t a5, uint32_t a6,
+                   uint32_t *a6_out);
 #endif
 
 #endif
