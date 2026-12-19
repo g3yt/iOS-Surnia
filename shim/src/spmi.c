@@ -10,7 +10,8 @@
  * regulator voltage. The LDO entries are for the kernel's SD card
  * driver (L11/L12, kext/msmfb/sdhc.c) and touchscreen driver (L16,
  * kext/msmfb/ts.c), which check the regulator type and the value before
- * writing; the shim itself never writes them.
+ * writing; the shim itself never writes them. The audio codec's two
+ * peripherals are allowed whole (write_periphs).
  */
 #include "hw.h"
 #include "io.h"
@@ -139,11 +140,25 @@ static int read_locked(uint8_t sid, uint16_t addr, uint8_t *val)
     return SPMI_OK;
 }
 
+/* Whole peripherals writes may go to: the PM8916 audio codec's digital
+ * (0xf0xx) and analog (0xf1xx) parts, for the kernel's speaker driver
+ * (kext/msmaudio/hw.c). They hold only codec functions, no regulator. */
+static const struct {
+    uint8_t sid;
+    uint8_t periph;
+} write_periphs[] = {
+    { PM8916_SID_1, 0xF0 },
+    { PM8916_SID_1, 0xF1 },
+};
+
 static int write_locked(uint8_t sid, uint16_t addr, uint8_t val)
 {
     int allowed = 0;
     for (unsigned i = 0; i < sizeof(write_whitelist) / sizeof(write_whitelist[0]); i++)
         if (write_whitelist[i].sid == sid && write_whitelist[i].addr == addr)
+            allowed = 1;
+    for (unsigned i = 0; i < sizeof(write_periphs) / sizeof(write_periphs[0]); i++)
+        if (write_periphs[i].sid == sid && write_periphs[i].periph == (uint8_t)(addr >> 8))
             allowed = 1;
     if (!allowed)
         return SPMI_EBLOCKED;

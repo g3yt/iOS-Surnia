@@ -532,3 +532,17 @@ so the hardware thread never started. The output ring is now
 IOMallocContiguous memory (wired, contiguous, its physical address
 returned), given to the HAL as IOMemoryDescriptor::withPhysicalAddress and
 mapped write-combined; the kernel's cached view is flushed after it writes.
+
+### Run H1c (2026-12-19): LPASS works; codec writes were blocked by our whitelist
+
+    MSMAudio hw: clocks on; digital codec RX_I2S 33 PDM 03 RX3 conn 23
+    MSMAudio hw: PM8916 codec rev 1 subtype 1
+    MSMAudio hw: SPMI write f0db = 01 failed (-7)    (and 30 more)
+    MSMAudio hw: ring b042c000+8000, stage 4, ..., spk 691e83
+
+The contiguous ring worked, every GCC clock came up, and the CPU reads and
+writes the LPASS digital codec (no XPU fault). The PM8916 codec answers
+reads, but -7 is SPMI_EBLOCKED: shim/src/spmi.c's write whitelist. It now
+also allows the codec's two peripherals whole (USID 1, 0xf0 and 0xf1:
+codec functions only, no regulators); every other PMIC write stays on the
+per-register list.
