@@ -26,6 +26,7 @@
 #include <time.h>
 
 #include "drm-uapi/msm_drm.h"
+void glsl_type_singleton_init_or_ref(void);   /* compiler/glsl_types.h (needs Mesa's build defines) */
 #include "frontend/drm_driver.h"
 #include "freedreno_drm_public.h"
 #include "pipe/p_context.h"
@@ -120,6 +121,9 @@ int main(void)
     sigaction(SIGABRT, &sa, NULL);
 
     /* 1 */
+    /* GLSL's type cache, which NIR uses: normally set up by the GL state
+     * tracker, absent here (run G3c crashed in glsl_array_type). */
+    glsl_type_singleton_init_or_ref();
     int64_t t0 = os_time_get_nano();
     int fd = drmSurniaOpen();
     if (fd < 0) {
