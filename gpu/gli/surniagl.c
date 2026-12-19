@@ -163,6 +163,8 @@ void gli_log(const char *fmt, ...)
         vfprintf(to[i], fmt, ap);
         fputc('\n', to[i]);
         fflush(to[i]);
+        if (to[i] == file)
+            fsync(fileno(file));    /* on the card now, not at the next sync */
         va_end(ap);
     }
 }

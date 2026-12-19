@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
@@ -66,6 +67,7 @@ static void say(const char *fmt, ...)
     va_end(ap);
     fputc('\n', out);
     fflush(out);
+    fsync(fileno(out));     /* on the card now: the phone may be switched off soon after */
 }
 
 static double now(void)
