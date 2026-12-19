@@ -15,8 +15,13 @@
  * Log in /private/var/surnia-gputri.txt; Mesa's own messages go to stderr,
  * /private/var/surnia-gputri-mesa.txt (org.surnia.gputri.plist).
  */
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <mach-o/dyld.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <string.h>
 #include <time.h>
 
@@ -64,6 +69,27 @@ static void say(const char *fmt, ...)
     fflush(out);
 }
 
+/* A crash: the fault address, this image's slide and a backtrace (raw
+ * addresses and dladdr's nearest symbols) into the log. Unslid addresses
+ * are looked up in out/surnia_gputri on the Mac (atos / nm). */
+static void on_crash(int sig, siginfo_t *si, void *uc)
+{
+    (void)uc;
+    void *bt[48];
+    int n = backtrace(bt, 48);
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    fprintf(out, "CRASH: signal %d at address %p; image slide %#lx; backtrace (unslid, nearest symbol):\n", sig,
+            si ? si->si_addr : NULL, (long)slide);
+    for (int i = 0; i < n; i++) {
+        Dl_info di;
+        const char *name = dladdr(bt[i], &di) && di.dli_sname ? di.dli_sname : "?";
+        long off = dladdr(bt[i], &di) && di.dli_saddr ? (long)((char *)bt[i] - (char *)di.dli_saddr) : 0;
+        fprintf(out, "  %2d %#lx %s+%ld\n", i, (long)((intptr_t)bt[i] - slide), name, off);
+    }
+    fflush(out);
+    _exit(128 + sig);
+}
+
 static double ms_since(int64_t t0)
 {
     return (os_time_get_nano() - t0) / 1e6;
@@ -85,6 +111,13 @@ int main(void)
     if (!out)
         return 1;
     say("gputri: Mesa freedreno on the Adreno 306 (GPU plan step 3)");
+    struct sigaction sa = { 0 };
+    sa.sa_sigaction = on_crash;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGABRT, &sa, NULL);
 
     /* 1 */
     int64_t t0 = os_time_get_nano();

@@ -142,6 +142,11 @@ fi
 # so the card's last run can be read after it is ejected.
 # NUL bytes are dropped: backboardd's log (bblog.py) starts with a run of
 # them after it was emptied here (run 78), which makes grep call it binary.
+# ReportCrash's reports on our own programs (gpu/test: run G3b crashed).
+mkdir -p "$LOGS/crash"
+for f in "$VOL"/Library/Logs/CrashReporter/surnia_* "$VOL"/private/var/mobile/Library/Logs/CrashReporter/surnia_*; do
+    [ -f "$f" ] && cp "$f" "$LOGS/crash/" && rm -f "$f"
+done
 for f in "$VOL"/private/var/surnia-*.txt; do
     [ -f "$f" ] && tr -d '\000' < "$f" > "$LOGS/$(basename "$f")"
 done
