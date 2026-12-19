@@ -638,3 +638,24 @@ too); every other import has its 64-bit arguments at r0 or r2, where the
 two ABIs agree. With real values the HAL set master volume 1 of 60, so the
 gain now follows the speaker volume only, under the cap, until it is known
 which control tracks the volume buttons.
+
+### Run H1i (2026-12-19): controls right, a quieter tone, the system froze at unlock
+
+    MSMAudio Codec: volume master 1 speaker 60, mute master 0 speaker 0
+    ... gain -12 dB
+    MSMAudio Codec: set rate 0 bb80        (the last line saved)
+
+The controls now hold real values. At unlock (the first IO with the speaker
+unmuted), a high-pitched tone played and everything stopped: surniamon's
+last round is at 99 s, the kernel log ends before "start IO". Both freezes
+(H1f, H1i) are runs where the output was not muted; the runs that were
+muted (H1g, H1h, and H1d/H1e, whose controls were garbage too) ran IO for
+minutes. Suspect: the HAL's real-time IO thread spinning on the one active
+CPU (core 1 does not start), starving everything, including the eraser, so
+the ring loops (the tone). Not proven.
+
+Changes: the clock/eraser thread is time-constraint (20 ms period, 2 ms of
+work), so it keeps running beside a real-time HAL thread and keeps the ring
+silent; it logs "MSMAudio io <t>s: calls, DMA, written, peak" every 2 s of
+IO, which the shim's post-mortem recovers after a power-key warm reset if
+user space stalls. The cap is now -18 dB.

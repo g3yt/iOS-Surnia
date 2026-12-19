@@ -127,6 +127,8 @@ void IOLockWakeup(void *lock, void *event, int one_thread);
 #define THREAD_UNINT 0
 typedef void (*thread_continue_t)(void *parameter, int wait_result);
 int kernel_thread_start(thread_continue_t fn, void *parameter, void **thread);
+/* flavor 2 = THREAD_TIME_CONSTRAINT_POLICY: { period, computation, constraint, preemptible }, abs time */
+int thread_policy_set(void *thread, int flavor, uint32_t *info, uint32_t count);
 void thread_deallocate(void *thread);
 int thread_terminate(void *thread);
 void *current_thread(void);

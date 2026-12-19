@@ -175,9 +175,18 @@ static void clock_thread(void *arg, int wait_result)
     struct zero_ts *ts = status_block(d);
     uint64_t n = 0;
     uint32_t tick = 0;
+    uint32_t lines = 0;
     while (ts && d->gen == gen) {
         if (++tick % 25 == 0)   /* twice a second */
             scan_ring(d);
+        /* Progress every 2 s of IO, from this (real-time) thread: if
+         * user space stalls, these still reach the kernel log, which the
+         * shim's post-mortem recovers after a warm reset (H1f, H1i froze). */
+        if (tick % 100 == 0 && lines < 40) {
+            lines++;
+            IOLog("MSMAudio io %us: %u calls, DMA at %d, written %u, peak %u\n", tick / 50, d->ncalls,
+                  d->hw ? hw_position() : -1, d->written, d->peak);
+        }
         if (d->hw)
             erase_behind(d);
         uint64_t now = mach_absolute_time();
@@ -217,6 +226,17 @@ static IOReturn ma_start_io(struct msmaudio *d)
     void *th;
     os_retain(d);
     if (kernel_thread_start(clock_thread, d, &th) == 0) {
+        /* Real time, so the eraser runs even when a real-time HAL thread
+         * hogs the one CPU (the suspected cause of the H1f/H1i freezes):
+         * every 20 ms, 2 ms of work, done within 10 ms. */
+        uint64_t per, comp, cons;
+        nanoseconds_to_absolutetime(20000000ull, &per);
+        nanoseconds_to_absolutetime(2000000ull, &comp);
+        nanoseconds_to_absolutetime(10000000ull, &cons);
+        uint32_t tc[4] = { (uint32_t)per, (uint32_t)comp, (uint32_t)cons, 1 };
+        int prc = thread_policy_set(th, 2, tc, 4);
+        if (prc)
+            IOLog("MSMAudio %s: real-time policy failed (%d)\n", d->uid, prc);
         thread_deallocate(th);
     } else {
         os_release(d);
@@ -271,7 +291,7 @@ static IOReturn ma_stream_memory(struct msmaudio *d, uint32_t stream, IOOptionBi
 #define ID_MUTE0    5u
 #define ID_MUTE4    9u
 #define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
-#define GAIN_CAP_DB (-12) /* the loudest the speaker gets: run H1f's full-scale tone was far too loud */
+#define GAIN_CAP_DB (-18) /* the loudest the speaker gets: run H1f's full-scale tone was far too loud, H1i's still unpleasant */
 
 static uint32_t control_value(struct msmaudio *d, uint32_t id, uint32_t dflt)
 {
