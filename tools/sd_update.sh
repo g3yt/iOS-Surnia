@@ -103,8 +103,14 @@ fi
 LOGS="$HERE/out/card-logs"
 rm -rf "$LOGS"
 mkdir -p "$LOGS"
-if [ -d "$VOL/private/var/logs/CrashReporter" ]; then
-    find "$VOL/private/var/logs/CrashReporter" -maxdepth 1 -type f -name '*.plist' -exec cp {} "$LOGS/" \;
+# They are moved aside on the card once copied (as the mobile ones below):
+# kept, they piled up over runs (run A14: 25 old mediaserverd reports) until
+# ReportCrash stopped saving new ones ("reached the limit for logs").
+RCR="$VOL/private/var/logs/CrashReporter"
+if [ -d "$RCR" ]; then
+    mkdir -p "$RCR.surnia-seen"
+    find "$RCR" -maxdepth 1 -type f -name '*.plist' -exec cp {} "$LOGS/" \; -exec mv {} "$RCR.surnia-seen/" \;
+    find "$RCR" -maxdepth 1 -type l -name 'LatestCrash*' -exec rm {} \;
 fi
 # and the port's own logs (surniamon's, the saved kernel log, surnia_hidd's),
 # so the card's last run can be read after it is ejected.

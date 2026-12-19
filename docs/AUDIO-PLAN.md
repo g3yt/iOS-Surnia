@@ -456,3 +456,22 @@ rate", so the range was presumably 0..0. They are now built with the
 family's ranged builder (0x80735f70: min, max, then the format fields),
 min = max = 44.1 kHz. (Unverified that this is the only mismatch: flags 0x4c
 include 0x40, kAudioFormatFlagIsNonMixable, which the HAL added.)
+
+### Run A14 (2026-12-19): iOS boots with VirtualAudio; audio IO runs
+
+The ranged formats were the fix: no VirtualAudio errors at all. The route
+activated (speaker unmuted, master volume 0 dB), and the HAL drove the device:
+set rate 44100 (twice), start IO, map stream 2 and 1, stop IO, then the
+route switches again (mutes, Voice 'ap2v'). mediaserverd (pid 18) lived the
+whole run; SpringBoard came up. Nothing is heard, as expected: MSMAudio
+plays into memory.
+
+Left over: assistantd killed once at boot (RPC timeout on
+'AudioSessionSetProperty', while the first route was set up); vsassetd
+SIGABRT (voice assets); locationd's usual crash loop (no Bluetooth).
+ReportCrash had stopped saving ("reached the limit for logs"): the root-only
+crash reports were copied but never cleared, so sd_update.sh now moves them
+aside like the mobile ones.
+
+**Step 1 (the iOS side) is done.** Next is step 2: real output, LPASS +
+the PM8916 codec, feeding the speaker from MSMAudio's ring.
