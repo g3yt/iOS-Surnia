@@ -79,3 +79,11 @@ goes to an IOSurface, which msmfb already scans out.
 - **One CPU core.** Shader compilation (ir3) runs in the app on the CPU.
   ios-xnu-combo measured about 0.7 s per CA pipeline. Expect a slow first
   boot, and cache the compiled shaders.
+
+## Leads to evaluate at G0
+
+- https://github.com/UniXNU/NativeMetal (suggested by the user 2026-12-19,
+  not yet read). Check: what it targets (iOS version, 32/64-bit, which
+  GPU), whether it replaces the GL bundle (gld* ABI) or the kernel
+  accelerator side, and whether any of it applies to iOS 6 GLES on Adreno
+  306 (iOS 6 has no Metal; Metal starts at iOS 8 on A7, 64-bit).
