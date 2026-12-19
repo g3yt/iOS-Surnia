@@ -132,6 +132,7 @@ int smp_platform_function(const void *sym, void *p1, void *p2, IOReturn *ret);
 /* rpm.c: switch an RPM-owned PMIC LDO (ldoa<ldo>) on or off, in the active
  * and sleep sets; 0 when the RPM acknowledged. Callers are serialised. */
 int rpm_ldo(unsigned ldo, uint32_t uv, uint32_t ma, int on);
+int rpm_vote(uint32_t type, uint32_t id, const uint32_t (*kv)[2], unsigned n);
 #define rpm_ldo_on(ldo, uv, ma) rpm_ldo(ldo, uv, ma, 1)
 /* ts.c: the touchscreen (MSMTouch) */
 void ts_meta_init(void);

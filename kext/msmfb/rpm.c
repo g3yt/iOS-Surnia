@@ -40,9 +40,8 @@ static uint32_t msg_id = 1;
 void spmi_lock(void);
 void spmi_unlock(void);
 
-/* A PMIC LDO (ldoa<n>) on or off at uv microvolts with a load of ma, in both
- * the active and the sleep set (the stock DT's qcom,set = 3). */
-static int ldo_locked(unsigned ldo, uint32_t uv, uint32_t ma, int on)
+/* Opens rpm_requests once; 0 when it is open. */
+static int chan_ready(void)
 {
     const struct rpm_bus *b = &bus;
     if (chan_rc == 1) {
@@ -61,7 +60,15 @@ static int ldo_locked(unsigned ldo, uint32_t uv, uint32_t ma, int on)
         }
         LOG("rpm_requests open");
     }
-    if (chan_rc)
+    return chan_rc ? -1 : 0;
+}
+
+/* A PMIC LDO (ldoa<n>) on or off at uv microvolts with a load of ma, in both
+ * the active and the sleep set (the stock DT's qcom,set = 3). */
+static int ldo_locked(unsigned ldo, uint32_t uv, uint32_t ma, int on)
+{
+    const struct rpm_bus *b = &bus;
+    if (chan_ready())
         return -1;
     const uint32_t kv[3][2] = { { RPM_KEY_UV, uv }, { RPM_KEY_MA, ma }, { RPM_KEY_SWEN, on ? 1u : 0u } };
     for (uint32_t set = RPM_SET_ACTIVE; set <= RPM_SET_SLEEP; set++) {
@@ -73,6 +80,18 @@ static int ldo_locked(unsigned ldo, uint32_t uv, uint32_t ma, int on)
     }
     LOG("ldoa%u: %u uV, %u mA, %s (acknowledged)", ldo, uv, ma, on ? "on" : "off");
     return 0;
+}
+
+/* One request in the active set (n key/value pairs, n <= 4): the GPU's
+ * CX/MX corner votes (kext/msmaudio/gpu.c, by address). 0 or -1. */
+int rpm_vote(uint32_t type, uint32_t id, const uint32_t (*kv)[2], unsigned n)
+{
+    spmi_lock();
+    int rc = chan_ready() ? -1 : rpm_request(&bus, &chan, msg_id++, RPM_SET_ACTIVE, type, id, kv, n);
+    spmi_unlock();
+    if (rc)
+        LOG("vote %08x/%u: %s", type, id, rc == -1 ? "no channel" : rpm_strerror(rc));
+    return rc ? -1 : 0;
 }
 
 int rpm_ldo(unsigned ldo, uint32_t uv, uint32_t ma, int on)

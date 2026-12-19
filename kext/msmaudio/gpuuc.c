@@ -140,7 +140,7 @@ static IOReturn get_param(struct drm_msm_param *p)
         p->value = 0x03000600u;            /* RBBM_HW_VERSION 00060000; Mesa patch 0001 */
         return kIOReturnSuccess;
     case MSM_PARAM_MAX_FREQ:
-        p->value = 19200000u;              /* gfx3d from XO (gpu.c) */
+        p->value = gpu_hw_freq();          /* 400 MHz after gpu.c's clock_up, else XO */
         return kIOReturnSuccess;
     case MSM_PARAM_GMEM_BASE:
         p->value = 0x100000u;              /* as Linux for everything but a650 */

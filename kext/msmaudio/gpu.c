@@ -7,8 +7,12 @@
  *  - OXILI_GDSC at GCC+0x5901c: bit 0 SW_COLLAPSE (1 = off), bit 31 PWR_ON;
  *    the wait fields (bits 23:12) first, as gdsc.c.
  *  - gfx3d_clk_src, an RCG2 at GCC+0x59000 (CMD; CFG +4 = src << 8 | 2*div-1).
- *    Source 0 = XO: 19.2 MHz, the slowest and safest rate (the GPU OPPs are
- *    19.2 MHz up to 400 MHz; faster needs a CX voltage vote).
+ *    Source 0 = XO: 19.2 MHz, where power_up starts it; source 3 = GPLL0
+ *    (800 MHz, mainline's P_GPLL0_AUX), divider 2: 400 MHz, the stock DT's
+ *    top GPU level (gpu-pwrlevels 400/310/200/19.2 MHz). clock_up switches
+ *    to it only after the RPM acknowledged MX and CX at the SUPER_TURBO
+ *    corner (6; downstream's vdd_dig HIGH, which 400 MHz needs; mainline
+ *    holds every corner there until sync_state). Any refusal: stay on XO.
  *  - Branches (bit 0 enable, bit 31 CLK_OFF): oxili_gfx3d 0x59020,
  *    oxili_gmem 0x59024, oxili_ahb 0x59028, bimc_gfx 0x31024, bimc_gpu 0x31040.
  *  - GPU registers at 0x01c00000. RBBM_HW_VERSION is dword 0.
@@ -140,6 +144,50 @@ static uint32_t wait_rptr(uint32_t wptr)
     return ~0u;
 }
 
+int rpm_vote(uint32_t type, uint32_t id, const uint32_t (*kv)[2], unsigned n);   /* kext/msmfb/rpm.c */
+#define RPM_SMPA        0x61706d73u     /* "smpa" */
+#define RPM_LDOA        0x616f646cu     /* "ldoa" */
+#define RPM_KEY_CORNER  0x6e726f63u     /* "corn" */
+#define RPM_KEY_ENABLE  0x6e657773u     /* "swen" */
+#define CORNER_SUPER_TURBO 6u
+#define GPLL0_STATUS    0x2101c
+#define GPLL0_ACTIVE    (1u << 17)
+#define GFX3D_CFG_400   0x303u          /* source 3 (GPLL0), divider 2 (2*2-1) */
+
+static uint32_t gpu_hz = 19200000u;
+
+/* 400 MHz, after the voltage votes; the rate gpu_hw_freq reports. */
+static void clock_up(void)
+{
+    static const uint32_t corner[2][2] = { { RPM_KEY_ENABLE, 1 }, { RPM_KEY_CORNER, CORNER_SUPER_TURBO } };
+    if (!(R(GPLL0_STATUS) & GPLL0_ACTIVE)) {
+        IOLog("msmgpu: GPLL0 not running; staying at 19.2 MHz\n");
+        return;
+    }
+    if (rpm_vote(RPM_LDOA, 3, corner, 2) || rpm_vote(RPM_SMPA, 1, corner, 2)) {
+        IOLog("msmgpu: MX/CX corner vote refused; staying at 19.2 MHz\n");
+        return;
+    }
+    R(GFX3D_CFG) = (R(GFX3D_CFG) & ~0x71Fu) | GFX3D_CFG_400;
+    R(GFX3D_CMD) |= 1u;
+    int i;
+    for (i = 0; i < 500 && (R(GFX3D_CMD) & 1u); i++)
+        IODelay(1);
+    if (R(GFX3D_CMD) & (1u | (1u << 31))) {      /* UPDATE stuck or ROOT_OFF: back to XO */
+        IOLog("msmgpu: 400 MHz switch failed (CMD %08x); back to 19.2 MHz\n", R(GFX3D_CMD));
+        R(GFX3D_CFG) = (R(GFX3D_CFG) & ~0x71Fu) | 0x001u;
+        R(GFX3D_CMD) |= 1u;
+        return;
+    }
+    gpu_hz = 400000000u;
+    IOLog("msmgpu: MX/CX at SUPER_TURBO; gfx3d at 400 MHz (CFG %08x, %d us)\n", R(GFX3D_CFG), i);
+}
+
+uint32_t gpu_hw_freq(void)
+{
+    return gpu_hz;
+}
+
 static int power_up(void)
 {
     R(GDSCR) = (R(GDSCR) & ~GDSC_WAITS) | GDSC_WAIT_VALS;
@@ -194,6 +242,7 @@ int gpu_hw_start(void)
     int rc = power_up();
     if (rc)
         return h.stage = rc;
+    clock_up();
     h.hw_version = h.gpu[0];
 
     h.ring = (uint32_t *)IOMallocContiguous(RING_BYTES, 4096, &h.ring_phys);
@@ -345,7 +394,7 @@ void gpu_hw_dump(const char *why)
 
 void gpu_hw_report(void)
 {
-    IOLog("msmgpu: hw stage %d, RBBM_HW_VERSION %08x, ring %08x (32 KB), fence %08x, ME_INIT %d us, "
+    IOLog("msmgpu: hw stage %d, %u MHz, RBBM_HW_VERSION %08x, ring %08x (32 KB), fence %08x, ME_INIT %d us, "
           "submitted %u retired %u\n",
-          h.stage, h.hw_version, h.ring_phys, h.fence_phys, (int)h.me_init_us, h.seqno, gpu_hw_retired());
+          h.stage, gpu_hz / 1000000u, h.hw_version, h.ring_phys, h.fence_phys, (int)h.me_init_us, h.seqno, gpu_hw_retired());
 }

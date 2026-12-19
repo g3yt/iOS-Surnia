@@ -267,6 +267,46 @@ int main(void)
         say("FAIL: the image is not a red triangle on blue");
     }
 
+    /* 5: speed. 60 frames of clear + triangle on a 640x1136 target (the
+     * screen's size), each flushed, the last one waited for. */
+    uint64_t hz = 0;
+    {
+        struct drm_msm_param prm = { .pipe = MSM_PIPE_3D0, .param = MSM_PARAM_MAX_FREQ };
+        if (!drmCommandWriteRead(fd, DRM_MSM_GET_PARAM, &prm, sizeof prm))
+            hz = prm.value;
+    }
+    tmpl.width0 = 640;
+    tmpl.height0 = 1136;
+    struct pipe_resource *big = screen->resource_create(screen, &tmpl);
+    struct pipe_surface *bsurf = big ? pipe->create_surface(pipe, big, &stmpl) : NULL;
+    if (bsurf) {
+        struct pipe_framebuffer_state bfb = { .width = 640, .height = 1136, .layers = 1, .nr_cbufs = 1 };
+        bfb.cbufs[0] = bsurf;
+        pipe->set_framebuffer_state(pipe, &bfb);
+        struct pipe_viewport_state bvp = vp;
+        bvp.scale[0] = bvp.translate[0] = 320;
+        bvp.scale[1] = bvp.translate[1] = 568;
+        pipe->set_viewport_states(pipe, 0, 1, &bvp);
+        t0 = os_time_get_nano();
+        struct pipe_fence_handle *bf = NULL;
+        for (int i = 0; i < 60; i++) {
+            pipe->clear(pipe, PIPE_CLEAR_COLOR0, NULL, &blue, 0, 0);
+            util_draw_arrays(pipe, MESA_PRIM_TRIANGLES, 0, 3);
+            if (bf)
+                screen->fence_reference(screen, &bf, NULL);
+            pipe->flush(pipe, &bf, 0);
+        }
+        bool bdone = bf && screen->fence_finish(screen, NULL, bf, 10000000000ull);
+        double bms = ms_since(t0);
+        say("5. GPU at %.1f MHz: 60 frames of 640x1136 (clear + triangle) in %.1f ms: %.1f ms a frame, %.0f fps%s",
+            hz / 1e6, bms, bms / 60, 60000 / bms, bdone ? "" : " (last fence NOT signalled)");
+        if (!bdone)
+            failures++;
+        screen->fence_reference(screen, &bf, NULL);
+    } else {
+        say("5. no 640x1136 target; speed test skipped");
+    }
+
     pipe->destroy(pipe);
     screen->destroy(screen);
     say("gputri: %s (%d failures)", failures ? "FAILED" : "ALL OK", failures);
