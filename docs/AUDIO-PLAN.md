@@ -754,3 +754,20 @@ that the HAL's data reaches; the IO lines give its min..max during sound.
 One line dumps 24 samples just ahead of the DMA, to see whether the
 waveform is clean. The advertised IO buffer is 1024 frames (was 512), for
 more slack per HAL cycle on the slow CPU.
+
+### Run H1p (2026-12-19): still choppy; paused here
+
+    MSMAudio ring: 74 77 65 54 -806 -1666 -560 1432 2212 1077 -180 -326 262 791 757 496 ...
+    MSMAudio io 2030ms: ..., 47999 Hz, lead 0..3843 frames, peak 9033
+
+The waveform the HAL writes looks like clean audio (no format garbage).
+Its lead reaches 3131-3843 frames, about safety offset (2048) + IO buffer
+(1024): both settings are honoured. But the minimum lead during sound is 0:
+at times the HAL's data does not reach past the DMA, i.e. it misses its
+deadline (or a sound's tail ends; the metric does not tell these apart).
+Most likely the HAL's IO thread is late on the one slow CPU. Next, when
+audio resumes: count underruns exactly (e.g. the DMA reaching a span the
+HAL has not written since the last wrap), see what holds the CPU (SMP core
+1, CPU clock, the real-time eraser's 100 ms full-ring scans), and try a
+larger IO buffer / safety offset.
+Paused 2026-12-19 at the user's request.
