@@ -740,3 +740,17 @@ drift from it and the HAL writes in the wrong place. Now the timestamps
 come from the DMA itself (its read offset every 20 ms, ring boundaries
 interpolated in host time), and each IO line gives the DMA's measured rate
 in Hz, since the last line and overall.
+
+### Run H1o (2026-12-19): the DMA plays at exactly 48 kHz; still choppy
+
+    MSMAudio io 8077ms: ..., 47999 Hz (48001 Hz overall), written 1262, peak 2141
+
+Measured against mach time, the DMA reads 48000 +-2 Hz: the clocks are
+right, and the timestamps (now from the DMA) are not the problem. The HAL
+never set another format (16-bit stereo as published). "written" counts
+non-zero samples, not how far ahead the HAL is, so it is replaced by the
+lead: right after the eraser, every 100 ms, the farthest ahead of the DMA
+that the HAL's data reaches; the IO lines give its min..max during sound.
+One line dumps 24 samples just ahead of the DMA, to see whether the
+waveform is clean. The advertised IO buffer is 1024 frames (was 512), for
+more slack per HAL cycle on the slow CPU.

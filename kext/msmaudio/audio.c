@@ -53,7 +53,7 @@ enum {
  * crystal, so the computed timestamps stay locked to the DMA. */
 #define RING_FRAMES     8192u
 #define RING_BYTES      (RING_FRAMES * BYTES_PER_FRAME)
-#define IO_FRAMES       512u          /* "io buffer frame size" */
+#define IO_FRAMES       1024u         /* "io buffer frame size" (512 until H1o: choppy on the slow CPU) */
 #define SAFETY_FRAMES   2048u         /* "output safety offset": a quarter of the ring */
 #define STREAM_ID       1u            /* output */
 #define IN_STREAM_ID    2u            /* input: silence. VirtualAudio refuses a "Codec" device
@@ -85,6 +85,9 @@ struct msmaudio {
                                  * scans never saw the HAL's writes) */
     void *ring_map;
     uint32_t gain_sets;         /* volume/mute sets logged */
+    uint32_t max_lead;          /* the farthest ahead of the DMA the HAL's data has reached, frames */
+    uint32_t min_lead;          /* the least the HAL's data reached ahead of the DMA in a scan with sound */
+    int dumped;
     uint32_t peak;              /* the loudest output sample the HAL has written, all runs */
     uint32_t loud_scans;        /* ring scans that found any sound */
     uint32_t written;           /* the most ring samples the HAL had overwritten (marker gone) in a scan */
@@ -135,21 +138,45 @@ static void scan_ring(struct msmaudio *d)
     volatile int16_t *ring = d->ring_wc;
     if (!ring)
         return;
-    uint32_t peak = 0, written = 0;
+    int32_t pos = d->hw ? hw_position() : -1;
+    uint32_t peak = 0, written = 0, lead = 0;
     for (uint32_t i = 0; i < RING_FRAMES * CHANNELS; i++) {
         int32_t v = ring[i];
-        if (v != RING_MARKER)
-            written++;
+        if (v == RING_MARKER)
+            continue;
+        written++;
         uint32_t a = (uint32_t)(v < 0 ? -v : v);
-        if (a > peak && v != RING_MARKER)
+        if (a > peak)
             peak = a;
+        if (pos >= 0) {
+            /* frames ahead of the DMA's read offset (the scan runs right
+             * after the eraser, so what is behind has been cleared) */
+            uint32_t ahead = ((i * 2u) + RING_BYTES - (uint32_t)pos) % RING_BYTES / BYTES_PER_FRAME;
+            if (ahead < RING_FRAMES / 2 && ahead > lead)
+                lead = ahead;
+        }
     }
     if (written > d->written)
         d->written = written;
+    if (lead > d->max_lead)
+        d->max_lead = lead;
+    if (written && lead < d->min_lead)
+        d->min_lead = lead;
     if (peak)
         d->loud_scans++;
     if (peak > d->peak)
         d->peak = peak;
+    /* once: 24 left samples just ahead of the DMA, to see the waveform */
+    if (peak > 2000 && !d->dumped && pos >= 0) {
+        d->dumped = 1;
+        int32_t v[24];
+        uint32_t f0 = (uint32_t)pos / BYTES_PER_FRAME;
+        for (int k = 0; k < 24; k++)
+            v[k] = ring[((f0 + 64 + (uint32_t)k) % RING_FRAMES) * CHANNELS];
+        IOLog("MSMAudio ring: %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+              v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14],
+              v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23]);
+    }
 }
 
 /* The eraser: overwrite (with the inaudible marker) what the DMA has just
@@ -198,10 +225,11 @@ static void clock_thread(void *arg, int wait_result)
     uint64_t total = (uint64_t)(last_pos > 0 ? last_pos : 0);   /* bytes the DMA has read this run */
     uint64_t line_bytes = total, line_t = last_t;
     while (ts && d->gen == gen) {
-        if (++tick % 25 == 0)   /* twice a second */
-            scan_ring(d);
+        ++tick;
         if (d->hw)
             erase_behind(d);
+        if (tick % 5 == 0)      /* every 100 ms, after the eraser */
+            scan_ring(d);
         uint64_t now = mach_absolute_time();
         if (dma) {
             int32_t pos = hw_position();
@@ -240,8 +268,9 @@ static void clock_thread(void *arg, int wait_result)
             absolutetime_to_nanoseconds(now - t_start, &ns_all);
             uint32_t hz_line = ns_line ? (uint32_t)((total - line_bytes) / BYTES_PER_FRAME * 1000000000ull / ns_line) : 0;
             uint32_t hz_all = ns_all ? (uint32_t)(total / BYTES_PER_FRAME * 1000000000ull / ns_all) : 0;
-            IOLog("MSMAudio io %ums: %u calls, DMA at %d, %u Hz (%u Hz overall), written %u, peak %u\n",
-                  (uint32_t)(ns_all / 1000000u), d->ncalls, dma ? last_pos : -1, hz_line, hz_all, d->written, d->peak);
+            IOLog("MSMAudio io %ums: %u calls, DMA at %d, %u Hz (%u overall), lead %u..%u frames, peak %u\n",
+                  (uint32_t)(ns_all / 1000000u), d->ncalls, dma ? last_pos : -1, hz_line, hz_all, d->min_lead == ~0u ? 0 : d->min_lead,
+                  d->max_lead, d->peak);
             line_bytes = total;
             line_t = now;
         }
@@ -267,6 +296,9 @@ static IOReturn ma_start_io(struct msmaudio *d)
             ((volatile int16_t *)d->ring_wc)[i] = RING_MARKER;
     }
     d->erased = 0;
+    d->min_lead = ~0u;
+    d->max_lead = 0;
+    d->dumped = 0;
     if (d->hw && d->ring_wc)    /* never without the eraser's view */
         hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
     d->t0 = mach_absolute_time();
@@ -599,8 +631,9 @@ static int publish(struct msmaudio *d)
     set_num(d, "transport type", TRANSPORT_BUILTIN);
     set_num(d, "clock domain", 0);
     set_num(d, "io buffer frame size", IO_FRAMES);
-    set_num(d, "output safety offset", IO_FRAMES / 2);
-    set_num(d, "input safety offset", IO_FRAMES / 2);
+    /* How far ahead of the hardware the HAL writes, frames (H1n: 2048) */
+    set_num(d, "output safety offset", SAFETY_FRAMES);
+    set_num(d, "input safety offset", SAFETY_FRAMES);
     set_num(d, "output latency", 0);
     set_num(d, "input latency", 0);
     IORegistryEntry_setPropertyBool(d, "wants output trap", 0);
@@ -625,14 +658,6 @@ static int publish(struct msmaudio *d)
          * 'nsrt' from this key (GetFixed64RegistryProperty "sample rate",
          * 32.32). Without it the rate read 0 and every sound failed (H1k/H1l). */
         IORegistryEntry_setPropertyNum(d, "sample rate", RATE_32_32, 64);
-        /* How far ahead of the hardware the HAL writes (frames). Unset, it
-         * was 0: the HAL kept about 650 frames written ahead, and on one slow
-         * CPU its writes often came after the DMA had passed, so they were
-         * erased unplayed (run H1m: choppy, distorted). A quarter ring. */
-        set_num(d, "output safety offset", SAFETY_FRAMES);
-        set_num(d, "input safety offset", SAFETY_FRAMES);
-        set_num(d, "output latency", 0);
-        set_num(d, "input latency", 0);
         IORegistryEntry_setPropertyObj(d, "output streams", outs);
         IORegistryEntry_setPropertyObj(d, "input streams", ins);
 #define NEXT_ID (OSArray_getCount(ctls) + 1)
