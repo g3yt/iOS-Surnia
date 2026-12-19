@@ -729,3 +729,14 @@ from _GetDevicePropertyData, 'saft'/'ltnc'), which MSMAudio did not set:
 0. On the one slow CPU the HAL's writes then often land after the DMA has
 passed, and the eraser clears them unplayed. MSMAudio now publishes a
 safety offset of 2048 frames (a quarter ring, 43 ms) and latency 0.
+
+### Run H1n (2026-12-19): still choppy
+
+The safety offset changed nothing visible (written ahead still ~1280
+samples). The DMA offsets every "2 s" moved by -4256, -5088, +2896 bytes,
+where 2.000 s at 48 kHz is -9216 (mod ring): the ticks are approximate, but
+if the hardware does not play at exactly 48 kHz, the computed timestamps
+drift from it and the HAL writes in the wrong place. Now the timestamps
+come from the DMA itself (its read offset every 20 ms, ring boundaries
+interpolated in host time), and each IO line gives the DMA's measured rate
+in Hz, since the last line and overall.

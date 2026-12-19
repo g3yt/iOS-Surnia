@@ -175,6 +175,15 @@ static void erase_behind(struct msmaudio *d)
     d->erased = to;
 }
 
+/*
+ * The clock. With the speaker playing, the timestamps come from the DMA:
+ * every 20 ms the thread reads the DMA's read offset, adds what it moved
+ * (whole rings it missed are taken from the time that passed), and at each
+ * ring boundary writes (n * ring, the host time of that boundary,
+ * interpolated between two reads). So the HAL's timeline follows what the
+ * hardware really plays (run H1n: computed timestamps, still choppy). With
+ * no hardware, the timestamps are computed from the kernel clock.
+ */
 static void clock_thread(void *arg, int wait_result)
 {
     struct msmaudio *d = arg;
@@ -183,25 +192,58 @@ static void clock_thread(void *arg, int wait_result)
     uint64_t n = 0;
     uint32_t tick = 0;
     uint32_t lines = 0;
+    int dma = d->hw && d->ring_wc;
+    int32_t last_pos = dma ? hw_position() : 0;
+    uint64_t last_t = mach_absolute_time(), t_start = last_t;
+    uint64_t total = (uint64_t)(last_pos > 0 ? last_pos : 0);   /* bytes the DMA has read this run */
+    uint64_t line_bytes = total, line_t = last_t;
     while (ts && d->gen == gen) {
         if (++tick % 25 == 0)   /* twice a second */
             scan_ring(d);
-        /* Progress every 2 s of IO, from this (real-time) thread: if
-         * user space stalls, these still reach the kernel log, which the
-         * shim's post-mortem recovers after a warm reset (H1f, H1i froze). */
-        if (tick % 100 == 0 && lines < 40) {
-            lines++;
-            IOLog("MSMAudio io %us: %u calls, DMA at %d, written %u, peak %u\n", tick / 50, d->ncalls,
-                  d->hw ? hw_position() : -1, d->written, d->peak);
-        }
         if (d->hw)
             erase_behind(d);
         uint64_t now = mach_absolute_time();
-        while (now >= d->t0 + (n + 1) * d->period) {
-            n++;
-            d->wraps++;
-            ts->sample_time = n * RING_FRAMES;
-            ts->host_time = d->t0 + n * d->period;
+        if (dma) {
+            int32_t pos = hw_position();
+            if (pos >= 0 && (uint32_t)pos < RING_BYTES) {
+                uint32_t delta = ((uint32_t)pos + RING_BYTES - (uint32_t)last_pos) % RING_BYTES;
+                uint64_t expect = (now - last_t) * RING_BYTES / d->period;   /* nominal bytes */
+                while (expect > (uint64_t)delta + RING_BYTES / 2)
+                    delta += RING_BYTES;
+                uint64_t next = (total / RING_BYTES + 1) * RING_BYTES;
+                while (delta && next <= total + delta) {
+                    n = next / RING_BYTES;
+                    d->wraps++;
+                    ts->sample_time = n * RING_FRAMES;
+                    ts->host_time = last_t + (now - last_t) * (next - total) / delta;
+                    next += RING_BYTES;
+                }
+                total += delta;
+                last_pos = pos;
+                last_t = now;
+            }
+        } else {
+            while (now >= d->t0 + (n + 1) * d->period) {
+                n++;
+                d->wraps++;
+                ts->sample_time = n * RING_FRAMES;
+                ts->host_time = d->t0 + n * d->period;
+            }
+        }
+        /* Every 2 s of IO: progress, and the DMA's rate measured against the
+         * kernel clock since the last line and since the start (Hz). From this
+         * real-time thread these reach the kernel log even if user space stalls. */
+        if (tick % 100 == 0 && lines < 40) {
+            lines++;
+            uint64_t ns_line, ns_all;
+            absolutetime_to_nanoseconds(now - line_t, &ns_line);
+            absolutetime_to_nanoseconds(now - t_start, &ns_all);
+            uint32_t hz_line = ns_line ? (uint32_t)((total - line_bytes) / BYTES_PER_FRAME * 1000000000ull / ns_line) : 0;
+            uint32_t hz_all = ns_all ? (uint32_t)(total / BYTES_PER_FRAME * 1000000000ull / ns_all) : 0;
+            IOLog("MSMAudio io %ums: %u calls, DMA at %d, %u Hz (%u Hz overall), written %u, peak %u\n",
+                  (uint32_t)(ns_all / 1000000u), d->ncalls, dma ? last_pos : -1, hz_line, hz_all, d->written, d->peak);
+            line_bytes = total;
+            line_t = now;
         }
         IOSleep(20);
     }
