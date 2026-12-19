@@ -31,6 +31,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 
 #include "gli_priv.h"
 
@@ -82,6 +83,14 @@ static struct stex tab[MAXSTEX];
 static unsigned ntab;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned uploads, readbacks;
+static double upload_ms, readback_ms;     /* totals since the last log line */
+
+static double now_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return tv.tv_sec * 1e3 + tv.tv_usec / 1e3;
+}
 
 /* The engine's own entries of the slots it hooks, filled by gli_iosurface_fill. */
 static void (*o_bind_texture)(GLIContext, GLenum, GLuint);
@@ -124,6 +133,7 @@ static void drop(struct stex *t)
  * t->invert). The caller holds lock and has the texture bound. */
 static void upload(struct stex *t)
 {
+    double t0 = now_ms();
     if (IOSurfaceLock(t->s, kIOSurfaceLockReadOnly, NULL) != 0)
         return;
     const uint8_t *base = IOSurfaceGetBaseAddress(t->s);
@@ -155,14 +165,19 @@ static void upload(struct stex *t)
     IOSurfaceUnlock(t->s, kIOSurfaceLockReadOnly, NULL);
     free(flip);
     t->seed = IOSurfaceGetSeed(t->s);
-    if (uploads++ < 8 || uploads % 500 == 0)
-        gli_log("iosurface: upload %u: %s %u, %dx%d, format %#x/%#x, seed %u", uploads,
-                t->target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", t->name, t->w, t->h, t->fmt, t->type, t->seed);
+    upload_ms += now_ms() - t0;
+    if (uploads++ < 8 || uploads % 500 == 0) {
+        gli_log("iosurface: upload %u: %s %u, %dx%d, format %#x/%#x, seed %u; %.1f ms in uploads since the last", uploads,
+                t->target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", t->name, t->w, t->h, t->fmt, t->type, t->seed,
+                upload_ms);
+        upload_ms = 0;
+    }
 }
 
 /* The framebuffer's colour into the surface (current context = t->fb_ctx). */
 static void readback(struct stex *t)
 {
+    double t0 = now_ms();
     GLint prev = get_int(GL_READ_FRAMEBUFFER_BINDING_), row_len = get_int(GL_PACK_ROW_LENGTH_),
           align = get_int(GL_PACK_ALIGNMENT);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, t->fbo);
@@ -187,9 +202,12 @@ static void readback(struct stex *t)
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, row_len);
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, align);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
-    if (readbacks++ < 8 || readbacks % 500 == 0)
-        gli_log("iosurface: readback %u: framebuffer %u -> %dx%d surface, seed %u", readbacks, t->fbo, t->w, t->h,
-                t->seed);
+    readback_ms += now_ms() - t0;
+    if (readbacks++ < 8 || readbacks % 300 == 0) {
+        gli_log("iosurface: readback %u: framebuffer %u -> %dx%d surface, seed %u; %.1f ms in readbacks since the last",
+                readbacks, t->fbo, t->w, t->h, t->seed, readback_ms);
+        readback_ms = 0;
+    }
 }
 
 /* gliSetInteger 0x38e. 0 = done (OpenGLES's test is "nonzero failed"). */

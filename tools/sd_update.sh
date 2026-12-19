@@ -118,12 +118,18 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         install -o 0 -g 0 -m 755 "$HERE/out/GLDemo" "$VOL/Applications/GLDemo.app/GLDemo"
         install -o 0 -g 0 -m 644 "$HERE/gpu/test/GLDemo-Info.plist" "$VOL/Applications/GLDemo.app/Info.plist"
         /usr/bin/python3 -I "$HERE/tools/addapp.py" "$VOL" /Applications/GLDemo.app
-        printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
+        # backboardd too (GPU plan step 5: CoreAnimation composites on the GPU),
+        # unless `sudo SURNIA_CA_GPU=off tools/sd_update.sh` (back to the CPU).
+        if [ "${SURNIA_CA_GPU:-on}" = off ]; then
+            printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
+        else
+            printf 'GLDemo\nbackboardd\n' > "$VOL/private/var/surnia-gl-allow"
+        fi
         chmod 644 "$VOL/private/var/surnia-gl-allow"
         # Created when missing, never emptied here: the run's logs are copied
         # to out/card-logs further down (the app rewrites its own log; the
         # engine's grows).
-        for f in surnia-gldemo.txt surnia-gl-GLDemo.txt; do
+        for f in surnia-gldemo.txt surnia-gl-GLDemo.txt surnia-gl-backboardd.txt; do
             [ -f "$VOL/private/var/$f" ] || touch "$VOL/private/var/$f"
         done
         chown 501:501 "$VOL/private/var/surnia-gldemo.txt" "$VOL/private/var/surnia-gl-GLDemo.txt"

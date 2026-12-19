@@ -280,7 +280,7 @@ boot, log /private/var/surnia-iosurftest.txt):
 
 Next:
 
-1. Let backboardd use the engine (an entry in `/private/var/surnia-gl-allow`);
-   the revert is to remove it.
+1. iosurftest PASSED (run C1: 0 wrong pixels, 18.9 ms a 640x1136 frame of upload + draw + readback). backboardd now uses the engine (sd_update lists it in `/private/var/surnia-gl-allow`;
+   `sudo SURNIA_CA_GPU=off tools/sd_update.sh` reverts it).
 2. Make the copies zero-copy by importing IOSurface memory into the GPU
    (kernel).
