@@ -157,3 +157,15 @@ What this means for surnia (replaces the G1-G4 approach above):
   - A command stream written in user space was submitted, its fence was waited on, and both GPU writes were seen through the write-combined mapping (51 us).
   - 1000 submits took 150 ms (149 us each: the lock, IOMalloc, copyin and the ring flush); the GPU retired the last one 10 ms after the loop ended.
   - Speed is fine for Mesa, which submits about once per frame. It can be trimmed later with preallocated submit buffers.
+
+## Step 3: libdrm stand-in, Mesa renders on the phone (2026-12-19, gpu/drm, gpu/test/gputri.c)
+
+- gpu/drm/libdrm_surnia.c: the drm\* calls over MSMGPU's user client. Mesa patch 0005 maps buffers through it (IOConnectMapMemory) instead of mmap.
+- **Run G3a:** "cannot get version". Mesa works on a dup() of the fd; connections are now found by the pipe's identity (st_dev/st_ino), not the fd number.
+- **Run G3b:** segfault after the screen was created. Added a crash handler (backtrace into the log) and collection of ReportCrash reports.
+- **Run G3c:** the crash was in glsl_array_type from tgsi_to_nir: GLSL's type cache is set up by the GL state tracker, which gputri does not use. gputri now calls glsl_type_singleton_init_or_ref (step 4's GL frontend does this itself).
+- **Run G3d: step 3 DONE.** gputri ALL OK: Mesa's freedreno, unmodified apart from the patches, drew a red triangle on blue on the Adreno 306.
+  - Screen in 1373 ms (first-time setup, mostly ir3/NIR init on the slow CPU); shaders compiled by ir3 on the phone in 13.7 ms.
+  - Clear + draw + flush, fence signalled after 53.9 ms (GPU at 19.2 MHz XO).
+  - Readback: corner ffff0000 (blue), center ff0000ff (red); 1352 red pixels (the triangle's area is about 1310), 0 of any other colour. The apex is at the bottom, as expected for gallium's top-left origin without GL's flip.
+- Next: step 4, the GLEngine bundle (gli\* over Mesa's GL state tracker), and raising the GPU clock (CX vote).
