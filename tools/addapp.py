@@ -10,8 +10,17 @@ not from /Applications itself. This adds (or refreshes) the app's entry under
 cache lists in InfoPlistCachedKeys, "Path", "ApplicationType" = "System",
 "CodeInfoIdentifier" and a new "SequenceNumber" (the cache's own, bumped). The first change keeps the original
 next to it as .surnia-orig. No cache yet (a root never booted): nothing to
-do, the first boot's scan finds the app. Standard library only.
+do, the first boot's scan finds the app.
+
+SpringBoard itself asks LaunchServices ([LSApplicationWorkspace
+installedApplications]), whose database (Caches/com.apple.LaunchServices-
+NNN.csstore) is seeded from MobileInstallation's cache once per system
+version and never again. A store that does not name the app is moved aside
+(.surnia-old), so the next boot seeds a new one that does (2026-12-19: GL
+Demo was in installd's cache and missing from the Home Screen).
+Standard library only.
 """
+import glob
 import os
 import plistlib
 import shutil
@@ -26,8 +35,23 @@ def main(argv):
     if not os.path.exists(cache):
         print('%s: no installation cache yet; the first boot will find %s' % (root, app))
         return
+    register(cache, root, app)
+    bid = read_info(root, app)['CFBundleIdentifier']
+    for store in glob.glob(os.path.join(os.path.dirname(cache), 'com.apple.LaunchServices-*.csstore')):
+        with open(store, 'rb') as f:
+            if bid.encode() in f.read():
+                continue
+        os.replace(store, store + '.surnia-old')
+        print('%s: does not list %s; moved aside, the next boot seeds a new one' % (store, bid))
+
+
+def read_info(root, app):
     with open(os.path.join(root, app.lstrip('/'), 'Info.plist'), 'rb') as f:
-        info = plistlib.load(f)
+        return plistlib.load(f)
+
+
+def register(cache, root, app):
+    info = read_info(root, app)
     with open(cache, 'rb') as f:
         raw = f.read()
     d = plistlib.loads(raw)
