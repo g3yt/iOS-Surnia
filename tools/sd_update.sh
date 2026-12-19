@@ -21,7 +21,8 @@
 # VirtualAudio's error messages are otherwise seen nowhere. iOS's syslogd
 # writes syslog.conf's outputs only when started with "-bsd_out 1", so its
 # launchd plist gets those arguments (run A2's file stayed empty without),
-# and sets VirtualAudio's log level (logpriority "details"; VALOG=<level>|off),
+# and sets VirtualAudio's log level (off by default since run C2: syslogd took
+# 13% of the CPU; VALOG=details or another level turns it on),
 # and turns on backboardd's touch log, written to
 # /private/var/surnia-backboardd.txt (tools/bblog.py)
 # and sets ForceNoBuddy so SpringBoard skips the first-run Setup app
@@ -176,13 +177,13 @@ chmod 644 "$SYSLOG"
 # key logpriority = error|warning|note|info|details|minutiae, and the trace*
 # category keys, below). mediaserverd
 # runs as mobile; "details" shows device creation step by step (run A5's
-# deadlock). VALOG=<level> after sudo picks another; VALOG=off removes it.
+# deadlock). Off unless VALOG=<level> is given (sudo VALOG=details tools/sd_update.sh).
 VAPREF="$VOL/private/var/mobile/Library/Preferences/com.apple.audio.virtualaudio.plist"
-if [ "${VALOG:-details}" = off ]; then
+if [ "${VALOG:-off}" = off ]; then
     rm -f "$VAPREF"
 else
     mkdir -p "$(dirname "$VAPREF")"
-    /usr/bin/python3 -I - "$VAPREF" "${VALOG:-details}" <<'PY'
+    /usr/bin/python3 -I - "$VAPREF" "${VALOG:-off}" <<'PY'
 import plistlib, sys
 # Messages above "warning" also need their category's trace key set to 1
 # (RunTimeDefaults.cpp: a number, boolean or numeric string; run A6 showed
