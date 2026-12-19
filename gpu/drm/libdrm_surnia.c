@@ -4,9 +4,11 @@
  * IOKit. The kernel speaks Linux's msm DRM ABI (msmdrm.h), so this layer is
  * thin:
  *
- *  - an fd stands for a connection: drmSurniaOpen opens MSMGPU and a
- *    /dev/null fd (a real descriptor, so Mesa's fstat/close keep working),
- *    and a small table maps the one to the other;
+ *  - an fd stands for a connection: drmSurniaOpen opens MSMGPU and a pipe,
+ *    whose read end is the fd. Connections are found by the pipe's
+ *    identity (fstat st_dev/st_ino), not the fd number: Mesa works on a
+ *    dup() of the fd it is given (fd_device_new_dup; run G3a failed on the
+ *    number), and every dup of the pipe has the same identity;
  *  - drmIoctl / drmCommandWrite[Read]: DRM_COMMAND_BASE + n is selector n,
  *    the generic GEM_CLOSE is MSMGPU_SEL_GEM_CLOSE, the struct goes in (and
  *    back out for IOWR ioctls); the IOReturn becomes an errno;
@@ -26,6 +28,7 @@
 #include <string.h>
 #include <sys/ioccom.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "xf86drm.h"
@@ -59,17 +62,20 @@ kern_return_t IOConnectUnmapMemory(mach_port_t conn, uint32_t type, task_port_t 
 #define DRM_CMD_BASE      0x40
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { int fd; mach_port_t conn; } conns[8];
+static struct { dev_t dev; ino_t ino; mach_port_t conn; } conns[8];
 struct mapping { vm_address_t addr; uint32_t handle; mach_port_t conn; };
 static struct mapping *maps;
 static unsigned nmaps, capmaps;
 
 static mach_port_t conn_of(int fd)
 {
+    struct stat st;
+    if (fstat(fd, &st))
+        return 0;
     mach_port_t c = 0;
     pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < sizeof conns / sizeof conns[0]; i++)
-        if (conns[i].conn && conns[i].fd == fd)
+        if (conns[i].conn && conns[i].dev == st.st_dev && conns[i].ino == st.st_ino)
             c = conns[i].conn;
     pthread_mutex_unlock(&lock);
     return c;
@@ -113,15 +119,25 @@ int drmSurniaOpen(void)
         errno = to_errno(kr);
         return -1;
     }
-    int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
-    if (fd < 0) {
+    int p[2];
+    struct stat st;
+    if (pipe(p)) {
+        IOServiceClose(c);
+        return -1;
+    }
+    close(p[1]);
+    int fd = p[0];
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (fstat(fd, &st)) {
+        close(fd);
         IOServiceClose(c);
         return -1;
     }
     pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < sizeof conns / sizeof conns[0]; i++)
         if (!conns[i].conn) {
-            conns[i].fd = fd;
+            conns[i].dev = st.st_dev;
+            conns[i].ino = st.st_ino;
             conns[i].conn = c;
             pthread_mutex_unlock(&lock);
             return fd;
