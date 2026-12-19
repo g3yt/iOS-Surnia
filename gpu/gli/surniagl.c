@@ -702,14 +702,13 @@ EXPORT int gliPresentViewES(GLIContext c)
          * 4 inserted), +0x3c its CAImageQueue, +0x40 the layer, +0x4c the
          * begun buffer, +0x64 bit 0 opaque, 1 visible, 2 asynchronous. The
          * queue's +0x30 is the context its pings go to (0: none). */
-        static long (*unconsumed)(void *);
-        if (!unconsumed)
-            unconsumed = (long (*)(void *))dlsym(RTLD_DEFAULT, "CAImageQueueGetUnconsumedImageCount");
+        /* (CAImageQueueGetUnconsumedImageCount on this queue crashed GL Demo,
+         * 2026-12-19: plain reads only.) */
         void *q = (void *)(uintptr_t)w[0x3c / 4];
-        gli_log("swap %u: rc %d, flags %#x -> %#x, buffer %#x -> %#x, bits %#x, queue %p ctx %#x unconsumed %ld, "
+        gli_log("swap %u: rc %d, flags %#x -> %#x, buffer %#x -> %#x, bits %#x, queue %p ctx %#x, "
                 "surface %u x %u at %p",
                 v->frames, ok, before34, w[0x34 / 4], before4c, w[0x4c / 4], ((const volatile uint8_t *)w)[0x64], q,
-                q ? ((const volatile uint32_t *)q)[0x30 / 4] : 0, q && unconsumed ? unconsumed(q) : -1L,
+                q ? ((const volatile uint32_t *)q)[0x30 / 4] : 0,
                 (unsigned)IOSurfaceGetWidth(s), (unsigned)IOSurfaceGetHeight(s), IOSurfaceGetBaseAddress(s));
     }
     v->copy_ms += ms_now() - t0;
