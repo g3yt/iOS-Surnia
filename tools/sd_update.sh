@@ -35,8 +35,8 @@
 # launchd plist gets those arguments (run A2's file stayed empty without),
 # and sets VirtualAudio's log level (off by default since run C2: syslogd took
 # 13% of the CPU; VALOG=details or another level turns it on),
-# and turns on backboardd's touch log, written to
-# /private/var/surnia-backboardd.txt (tools/bblog.py)
+# and points backboardd's stderr at /private/var/surnia-backboardd.txt, with
+# its touch log off unless SURNIA_TOUCH_LOG=on (tools/bblog.py)
 # and sets ForceNoBuddy so SpringBoard skips the first-run Setup app
 # (tools/nobuddy.py)
 # and patches lockdownd so it reports the device as activated locally,
@@ -167,7 +167,8 @@ else
     [ ! -e "$HAL/VirtualAudio.plugin" ] || { echo "VirtualAudio.plugin still in $HAL" >&2; exit 1; }
     VA="VirtualAudio.plugin moved to HAL.surnia-off (off; was $WAS)"
 fi
-/usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL"
+# `SURNIA_TOUCH_LOG=on`: backboardd logs every touch event (heavy: off by default)
+/usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL" "${SURNIA_TOUCH_LOG:-off}"
 /usr/bin/python3 -I "$HERE/tools/nobuddy.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/activate.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/tallapps.py" "$VOL"

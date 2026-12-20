@@ -37,7 +37,8 @@ struct mts_report {
     uint32_t version;              /* MTS_REPORT_VERSION */
     uint32_t seq;                  /* changes with every touch report and button change */
     uint16_t max_x, max_y;         /* sensor range; 0 while the touchscreen is not ready */
-    uint8_t n, buttons, ready, reserved;
+    uint8_t n, buttons, ready;
+    uint8_t pending;               /* version 2: reports queued after this one */
     struct mts_contact c[MTS_MAX_CONTACTS];
 };
 

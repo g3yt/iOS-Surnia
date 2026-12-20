@@ -192,7 +192,7 @@ static void say(const char *s)
 /* Dispatch one event to backboardd, timing the call: the send blocks when
  * backboardd is not taking events off its port (its queue holds only a
  * few messages), which the log should show. */
-static unsigned dispatched, slow;
+static unsigned dispatched, slow, skipped, dispatch_ms;
 
 static void dispatch(IOHIDEventSystemClientRef sys, IOHIDEventRef e, const char *what)
 {
@@ -200,6 +200,7 @@ static void dispatch(IOHIDEventSystemClientRef sys, IOHIDEventRef e, const char 
     IOHIDEventSystemClientDispatchEvent(sys, e);
     unsigned dt = uptime_ms() - t0;
     dispatched++;
+    dispatch_ms += dt;
     if (dispatched == 1)
         SAY("surnia_hidd: first event (%s) dispatched in %u ms\n", what, dt);
     if (dt >= 50 && slow < 40) {
@@ -413,8 +414,9 @@ static void report_counts(void)
     next_ms = now + 10000u;
     last_dispatched = dispatched;
     lines++;
-    SAY("surnia_hidd: sent %u events; listener saw %u (digitizer %u, keyboard %u, other %u)\n", dispatched,
-        seen_total, seen_digitizer, seen_keyboard, seen_other);
+    SAY("surnia_hidd: sent %u events (%u ms dispatching), %u stale moves skipped; listener saw %u (digitizer %u, "
+        "keyboard %u, other %u)\n", dispatched, dispatch_ms, skipped, seen_total, seen_digitizer, seen_keyboard,
+        seen_other);
 }
 
 /* ---- main ---- */
@@ -485,6 +487,19 @@ int main(void)
         if (r.ready && !ready) {
             SAY("surnia_hidd: touchscreen %ux%u\n", r.max_x, r.max_y);
             ready = 1;
+        }
+        /* Behind (more reports queued): a report that only moves the same
+         * fingers is skipped for the newer one; downs, ups and buttons
+         * always go out. backboardd and the app get fewer, fresher moves. */
+        if (have && r.pending && r.n == last.n && r.buttons == last.buttons) {
+            int same = 1;
+            for (unsigned i = 0; i < r.n && i < MTS_MAX_CONTACTS; i++)
+                same &= r.c[i].slot == last.c[i].slot;
+            if (same) {
+                skipped++;
+                last.seq = r.seq;
+                continue;
+            }
         }
         if (!have || r.seq != last.seq) {
             if (have)

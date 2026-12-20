@@ -447,6 +447,7 @@ void ts_copy_report(void *svc, struct mts_report *r)
             return;
         }
     *r = s->q[s->qtail++ % 16u];
+    r->pending = (uint8_t)(s->qhead - s->qtail);
     lck_mtx_unlock(s->lock);
 }
 

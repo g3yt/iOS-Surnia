@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""bblog.py VOLUME: turn on backboardd's touch log on a surnia root card.
+"""bblog.py VOLUME [on|off]: backboardd's stderr to a file on a surnia root
+card, and its touch log on or off (default off).
+
+The touch log is about 8 lines per touch event, each written to the file and
+through syslogd (to its file and the console): run C11's syslogd used 72 s of
+CPU and backboardd, whose main thread handles the touches, formatted them all.
+Turn it on only to debug touches.
+
 
 backboardd (10B329) logs through its own categories. A category is on when
 its name is in the BackBoardLogging array of the com.apple.backboardd
@@ -31,6 +38,7 @@ MOBILE = 501
 
 def main():
     vol = sys.argv[1]
+    on = len(sys.argv) > 2 and sys.argv[2] == "on"
     pref = os.path.join(vol, "private/var/mobile/Library/Preferences/com.apple.backboardd.plist")
     prefs = {}
     fmt = plistlib.FMT_BINARY
@@ -39,8 +47,8 @@ def main():
             data = f.read()
         fmt = plistlib.FMT_XML if data.lstrip().startswith(b"<") else plistlib.FMT_BINARY
         prefs = plistlib.loads(data)
-    cats = list(prefs.get("BackBoardLogging", []))
-    if "touch" not in cats:
+    cats = [c for c in prefs.get("BackBoardLogging", []) if c != "touch"]
+    if on:
         cats.append("touch")
     prefs["BackBoardLogging"] = cats
     with open(pref, "wb") as f:
@@ -71,7 +79,7 @@ def main():
         open(log, "wb").close()
     os.chown(log, MOBILE, MOBILE)
     os.chmod(log, 0o644)
-    print("backboardd: touch log on, stderr to %s" % LOG)
+    print("backboardd: touch log %s, stderr to %s" % ("on" if on else "off", LOG))
 
 
 if __name__ == "__main__":
