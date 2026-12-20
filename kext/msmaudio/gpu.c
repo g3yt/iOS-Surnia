@@ -185,6 +185,9 @@ static uint32_t gpu_hz = 19200000u;
 #define BIMC_DDR_RCGR   0x32004
 #define BIMC_GPU_RCGR   0x31028
 
+static int bus_refused = -1;      /* votes refused, -1: not voted */
+static uint32_t bus_before[2];
+
 static void bus_up(void)
 {
     static const struct { uint32_t type, id, khz; const char *name; } bus[] = {
@@ -193,10 +196,15 @@ static void bus_up(void)
         { RPM_CLK1, 0, 133333u, "pcnoc" },
     };
     uint32_t d0 = R(BIMC_DDR_RCGR + 4), g0 = R(BIMC_GPU_RCGR + 4);
+    bus_before[0] = d0;
+    bus_before[1] = g0;
+    bus_refused = 0;
     for (unsigned i = 0; i < sizeof(bus) / sizeof(bus[0]); i++) {
         const uint32_t kv[1][2] = { { RPM_KEY_KHZ, bus[i].khz } };
-        if (rpm_vote(bus[i].type, bus[i].id, kv, 1))
+        if (rpm_vote(bus[i].type, bus[i].id, kv, 1)) {
             IOLog("msmgpu: %s %u kHz vote refused\n", bus[i].name, bus[i].khz);
+            bus_refused++;
+        }
     }
     IODelay(100);
     IOLog("msmgpu: bus votes done; bimc_ddr RCG cfg %08x -> %08x, bimc_gpu RCG cfg %08x -> %08x\n", d0,
@@ -515,4 +523,6 @@ void gpu_hw_report(void)
           "submitted %u retired %u, resets %u\n",
           h.stage, gpu_hz / 1000000u, h.hw_version, h.ring_phys, h.fence_phys, (int)h.me_init_us, h.seqno, gpu_hw_retired(),
           h.resets);
+    IOLog("msmgpu: bus votes: %d refused; bimc_ddr RCG cfg %08x (boot %08x), bimc_gpu RCG cfg %08x (boot %08x)\n",
+          bus_refused, R(BIMC_DDR_RCGR + 4), bus_before[0], R(BIMC_GPU_RCGR + 4), bus_before[1]);
 }

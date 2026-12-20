@@ -272,12 +272,31 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
     if (gpu_retired(seq))
         return kIOReturnSuccess;
     uint64_t start = gpu_now_ns();
-    /* Most fences retire within microseconds of the wait starting: spin briefly. */
-    for (int i = 0; i < 20; i++) {
-        IODelay(5);
-        if (gpu_retired(seq))
+    /* Spin up to 20 ms: a frame's GPU work fits, and a sleep here may last a
+     * scheduler tick (run C15: every frame waited 19-34 ms, alike for GMEM
+     * and sysmem rendering). Timed: every 500 waits, their average and how
+     * many needed the sleeps. */
+    static uint32_t waits, slept;
+    static uint64_t wait_ns, max_ns;
+    for (int i = 0; i < 2000; i++) {
+        if (gpu_retired(seq)) {
+            uint64_t d = gpu_now_ns() - start;
+            wait_ns += d;
+            if (d > max_ns)
+                max_ns = d;
+            if (++waits % 500 == 0) {
+                LOG("waits: last 500 took %u us on average, %u us longest; %u past the 20 ms spin",
+                    (uint32_t)(wait_ns / 500000u), (uint32_t)(max_ns / 1000u), slept);
+                wait_ns = max_ns = 0;
+                slept = 0;
+            }
             return kIOReturnSuccess;
+        }
+        if (!(i & 15) && gpu_now_ns() >= deadline_ns)
+            return kIOReturnTimeout;    /* a "busy?" poll (zero timeout): no spin */
+        IODelay(10);
     }
+    slept++;
     for (;;) {
         uint64_t now = gpu_now_ns();
         if (gpu_retired(seq))
