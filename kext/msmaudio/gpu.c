@@ -185,6 +185,35 @@ static uint32_t gpu_hz = 19200000u;
 #define BIMC_DDR_RCGR   0x32004
 #define BIMC_GPU_RCGR   0x31028
 
+/*
+ * The GPU's port into BIMC (gcc-msm8916.c bimc_gpu_clk_src, CMD 0x31028,
+ * parents xo 0 / gpll0 1 / bimc_pll 2; its branches gcc_bimc_gfx_clk 0x31024
+ * and gcc_bimc_gpu_clk 0x31040). Run C16 read its CFG as 0: the XO, 19.2
+ * MHz, with every GPU memory access through it: ~27 ms a frame. 400 MHz is
+ * gpll0 / 2 in mainline's table (CFG src 1, div 2*2-1).
+ */
+#define BIMC_GPU_CFG_400   0x103u
+#define BIMC_GFX_CBCR      0x31024
+#define BIMC_GPU_CBCR      0x31040
+
+static void gpu_port_up(void)
+{
+    uint32_t cfg0 = R(BIMC_GPU_RCGR + 4);
+    R(BIMC_GPU_RCGR + 4) = (cfg0 & ~0x71Fu) | BIMC_GPU_CFG_400;
+    R(BIMC_GPU_RCGR) |= 1u;                     /* UPDATE */
+    int i;
+    for (i = 0; i < 500 && (R(BIMC_GPU_RCGR) & 1u); i++)
+        IODelay(1);
+    if (R(BIMC_GPU_RCGR) & 1u) {
+        IOLog("msmgpu: bimc_gpu 400 MHz update stuck (CMD %08x); back to cfg %08x\n", R(BIMC_GPU_RCGR), cfg0);
+        R(BIMC_GPU_RCGR + 4) = cfg0;
+        R(BIMC_GPU_RCGR) |= 1u;
+        return;
+    }
+    IOLog("msmgpu: bimc_gpu at 400 MHz (cfg %08x -> %08x, %d us); gfx CBCR %08x, gpu CBCR %08x\n", cfg0,
+          R(BIMC_GPU_RCGR + 4), i, R(BIMC_GFX_CBCR), R(BIMC_GPU_CBCR));
+}
+
 static int bus_refused = -1;      /* votes refused, -1: not voted */
 static uint32_t bus_before[2];
 
@@ -236,6 +265,7 @@ static void clock_up(void)
     }
     gpu_hz = 400000000u;
     bus_up();
+    gpu_port_up();
     IOLog("msmgpu: MX/CX at SUPER_TURBO; gfx3d at 400 MHz (CFG %08x, %d us)\n", R(GFX3D_CFG), i);
 }
 
@@ -523,6 +553,8 @@ void gpu_hw_report(void)
           "submitted %u retired %u, resets %u\n",
           h.stage, gpu_hz / 1000000u, h.hw_version, h.ring_phys, h.fence_phys, (int)h.me_init_us, h.seqno, gpu_hw_retired(),
           h.resets);
-    IOLog("msmgpu: bus votes: %d refused; bimc_ddr RCG cfg %08x (boot %08x), bimc_gpu RCG cfg %08x (boot %08x)\n",
-          bus_refused, R(BIMC_DDR_RCGR + 4), bus_before[0], R(BIMC_GPU_RCGR + 4), bus_before[1]);
+    IOLog("msmgpu: bus votes: %d refused; bimc_ddr RCG cfg %08x (boot %08x), bimc_gpu RCG cmd %08x cfg %08x (boot %08x), "
+          "gfx CBCR %08x, gpu CBCR %08x\n",
+          bus_refused, R(BIMC_DDR_RCGR + 4), bus_before[0], R(BIMC_GPU_RCGR), R(BIMC_GPU_RCGR + 4), bus_before[1],
+          R(BIMC_GFX_CBCR), R(BIMC_GPU_CBCR));
 }
