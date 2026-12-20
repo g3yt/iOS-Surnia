@@ -38,6 +38,19 @@
 #define CB_LEN    0x2000u
 #define NCB       2
 
+/* Its clocks (mainline gcc-msm8916.c): APCS_SMMU_CLOCK_BRANCH_ENA_VOTE bits,
+ * each branch's halt register bit 31 = off. Without the cfg clock a read of
+ * the bank registers aborts on the bus (run N1a: a panic at boot); G0b voted
+ * cfg and tcu before its read. Translation also needs the GPU's TBU and the
+ * TCU's AHB clock. */
+#define GCC_VOTE_PHYS 0x01845000u                 /* +0x00c */
+#define GCC_HALT_PHYS 0x01812000u
+#define VOTE_OFF      0x00cu
+static const struct { const char *name; uint32_t bit, halt; } smmu_clk[] = {
+    { "smmu_cfg", 12, 0x038 }, { "gfx_tcu", 2, 0x020 }, { "gfx_tbu", 3, 0x010 }, { "gtcu_ahb", 13, 0x044 },
+};
+#define NCLK (sizeof smmu_clk / sizeof smmu_clk[0])
+
 #define CB_SCTLR      0x000
 #define CB_TTBR0      0x020
 #define CB_TTBR1      0x028
@@ -198,8 +211,40 @@ static void log_faults(const char *when)
 
 /* Steps 1-3 (registers, tables, translation on). The GPU proof is the
  * caller's (gpusvc.c); it calls gpu_smmu_result with what it saw. */
+/* Votes the SMMU's clocks on and waits for each to run; 0 when all do. */
+static int clocks_on(void)
+{
+    volatile uint32_t *vote = (volatile uint32_t *)(uintptr_t)ml_io_map(GCC_VOTE_PHYS, 0x1000);
+    volatile uint32_t *halt = (volatile uint32_t *)(uintptr_t)ml_io_map(GCC_HALT_PHYS, 0x1000);
+    if (!vote || !halt)
+        return -1;
+    uint32_t bits = 0;
+    for (unsigned i = 0; i < NCLK; i++)
+        bits |= 1u << smmu_clk[i].bit;
+    uint32_t before = vote[VOTE_OFF / 4];
+    vote[VOTE_OFF / 4] = before | bits;
+    __asm__ volatile("dsb sy" ::: "memory");
+    int off = 0;
+    for (int t = 0; t < 200; t++) {
+        off = 0;
+        for (unsigned i = 0; i < NCLK; i++)
+            off |= (halt[smmu_clk[i].halt / 4] >> 31) << i;
+        if (!off)
+            break;
+        IODelay(10);
+    }
+    LOG("clocks: vote %08x -> %08x; %s %08x, %s %08x, %s %08x, %s %08x", before, vote[VOTE_OFF / 4],
+        smmu_clk[0].name, halt[smmu_clk[0].halt / 4], smmu_clk[1].name, halt[smmu_clk[1].halt / 4],
+        smmu_clk[2].name, halt[smmu_clk[2].halt / 4], smmu_clk[3].name, halt[smmu_clk[3].halt / 4]);
+    return off ? -1 : 0;
+}
+
 int gpu_smmu_prepare(void)
 {
+    if (clocks_on()) {
+        LOG("a clock did not start: not touched, left in bypass");
+        return s.state = -5;
+    }
     s.cb = (volatile uint8_t *)(uintptr_t)ml_io_map(CB_PHYS, CB_LEN);
     if (!s.cb)
         return s.state = -1;

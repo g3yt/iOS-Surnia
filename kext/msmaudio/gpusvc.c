@@ -338,7 +338,7 @@ out:
  */
 #define SMMU_W 0x600DCAFEu
 
-static void smmu_selftest(void)
+static __attribute__((unused)) void smmu_selftest(void)
 {
     if (gpu_smmu_prepare())
         return;
@@ -412,8 +412,12 @@ static int gsvc_start(struct gsvc *s, void *provider)
     }
     g.ready = 1;
     selftest();
+#ifndef GPU_NO_SMMU         /* `make NO_SMMU=1`: the safe image, out/surnia-sd-safe.img */
     if (g.selftest == 1)
         smmu_selftest();
+#else
+    LOG("smmu: not tried (built with NO_SMMU)");
+#endif
     gpu_report();
     IOService_registerService(s, 0);
     return 1;
