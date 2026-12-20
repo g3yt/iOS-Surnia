@@ -30,7 +30,7 @@ PROPS = {
     b"ro.debuggable": b"1",
     b"persist.sys.usb.config": b"mtp,adb",
 }
-CMDLINE_ADD = b" enforcing=0 androidboot.selinux=permissive"
+CMDLINE_ADD = b" enforcing=0 androidboot.selinux=permissive rpm_smd.debug_mask=3 log_buf_len=4M"
 
 # A user build's adbd always drops to the shell user (no ALLOW_ADBD_ROOT),
 # and ignores androidboot.selinux. So: init switches SELinux to permissive

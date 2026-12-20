@@ -423,3 +423,12 @@ bootimg: $(OUT)/shim.bin $(OUT)/payload.bin $(if $(ROOTFS),$(OUT)/rootfs.pk)
 
 clean:
 	rm -rf $(OUT)
+
+# /dev/mem register reader for root on the phone's stock Android
+# (tools/android_debug_boot.py); adb push out/peek /data/local/tmp/
+android-peek: out/peek
+out/peek: tools/android/peek.c
+	@mkdir -p out
+	arm-none-eabi-gcc -march=armv7-a -marm -Os -static -nostdlib -ffreestanding -fno-builtin -Wl,-e,_start -Wl,-Ttext=0x10000 $< -o $@
+	arm-none-eabi-strip $@
+.PHONY: android-peek
