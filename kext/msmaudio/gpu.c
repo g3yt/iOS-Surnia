@@ -743,6 +743,23 @@ void gpu_port_clocks(uint32_t khz[3])
     khz[2] = measure_khz(82);   /* gcc_gfx_tbu */
 }
 
+/* The BIMC (DDR) clock vote, through the RPM ("clk2" 0, kHz), and the
+ * clocks it moves: bimc, bimc_gpu, bimc_gfx, gfx_tbu (kHz). For the
+ * start-up sweep (gpusvc.c bimc_sweep). */
+int gpu_bimc_vote(uint32_t khz)
+{
+    const uint32_t kv[1][2] = { { RPM_KEY_KHZ, khz } };
+    return rpm_vote(RPM_CLK2, 0, kv, 1);
+}
+
+void gpu_bus_clocks(uint32_t khz[4])
+{
+    khz[0] = measure_khz(340);
+    khz[1] = measure_khz(343);
+    khz[2] = measure_khz(45);
+    khz[3] = measure_khz(82);
+}
+
 void gpu_hw_report(void)
 {
     measure_report();
