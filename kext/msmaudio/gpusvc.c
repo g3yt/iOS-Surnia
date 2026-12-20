@@ -277,7 +277,7 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
      * and sysmem rendering). Timed: every 500 waits, their average and how
      * many needed the sleeps. */
     static uint32_t waits, slept;
-    static uint64_t wait_ns, max_ns;
+    static uint64_t wait_ns, max_ns, t_last, busy_last;
     for (int i = 0; i < 2000; i++) {
         if (gpu_retired(seq)) {
             uint64_t d = gpu_now_ns() - start;
@@ -285,8 +285,18 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
             if (d > max_ns)
                 max_ns = d;
             if (++waits % 500 == 0) {
-                LOG("waits: last 500 took %u us on average, %u us longest; %u past the 20 ms spin",
-                    (uint32_t)(wait_ns / 500000u), (uint32_t)(max_ns / 1000u), slept);
+                /* the GPU's busy cycles over the same span: busy MHz =
+                 * cycles per microsecond of wall time */
+                uint64_t now = gpu_now_ns(), busy = gpu_hw_busy_cycles();
+                uint32_t span_ms = t_last ? (uint32_t)((now - t_last) / 1000000u) : 0;
+                uint32_t mcyc = t_last ? (uint32_t)((busy - busy_last) / 1000000u) : 0;
+                LOG("waits: last 500 took %u us on average, %u us longest; %u past the 20 ms spin; "
+                    "GPU busy %u M cycles in %u ms (%u M in the waits' %u ms)",
+                    (uint32_t)(wait_ns / 500000u), (uint32_t)(max_ns / 1000u), slept, mcyc, span_ms,
+                    span_ms ? (uint32_t)((uint64_t)mcyc * (wait_ns / 1000000u) / span_ms) : 0,
+                    (uint32_t)(wait_ns / 1000000u));
+                t_last = now;
+                busy_last = busy;
                 wait_ns = max_ns = 0;
                 slept = 0;
             }

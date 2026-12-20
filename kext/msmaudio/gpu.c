@@ -265,15 +265,32 @@ static void clock_up(void)
     }
     gpu_hz = 400000000u;
     bus_up();
-#ifndef GPU_NO_PORT                 /* make NO_PORT=1: the fallback image */
-    gpu_port_up();
-#endif
+    /* gpu_port_up() is not called: run C17 set bimc_gpu to gpll0/2 and every
+     * GPU memory access got ~10x slower (self-test 441 -> 5077 us, frames
+     * 330 ms, display black). Its CFG reading 0 does not mean 19.2 MHz: the
+     * RPM runs that clock (mainline marks it CLK_GET_RATE_NOCACHE). */
     IOLog("msmgpu: MX/CX at SUPER_TURBO; gfx3d at 400 MHz (CFG %08x, %d us)\n", R(GFX3D_CFG), i);
 }
 
 uint32_t gpu_hw_freq(void)
 {
     return gpu_hz;
+}
+
+/* GPU busy cycles (RBBM_PERFCTR_PWR_1, on since RBBM_RBBM_CTL 0x30000;
+ * mainline's a3xx busy counter), 64 bits. */
+#define RBBM_PERFCTR_PWR_1_LO 0x00ec
+#define RBBM_PERFCTR_PWR_1_HI 0x00ed
+uint64_t gpu_hw_busy_cycles(void)
+{
+    if (!h.up)
+        return 0;
+    uint32_t hi, lo;
+    do {
+        hi = h.gpu[RBBM_PERFCTR_PWR_1_HI];
+        lo = h.gpu[RBBM_PERFCTR_PWR_1_LO];
+    } while (hi != h.gpu[RBBM_PERFCTR_PWR_1_HI]);
+    return (uint64_t)hi << 32 | lo;
 }
 
 static int power_up(void)
