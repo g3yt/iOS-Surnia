@@ -75,6 +75,7 @@ struct smd_chan {
 #define RPM_KEY_SWEN   0x6e657773u  /* "swen": software enable */
 #define RPM_KEY_UV     0x00007675u  /* "uv": microvolts */
 #define RPM_KEY_MA     0x0000616du  /* "ma": load, mA */
+#define RPM_KEY_BW     0x00007762u  /* "bw": bus bandwidth, bytes/s, 64-bit */
 #define RPM_SET_ACTIVE 0u
 #define RPM_SET_SLEEP  1u
 
@@ -100,7 +101,7 @@ int smd_send(const struct rpm_bus *b, const struct smd_chan *c, const uint32_t *
 int smd_recv(const struct rpm_bus *b, const struct smd_chan *c, uint32_t *buf, uint32_t max, unsigned timeout_ms);
 
 /* An RPM request of n key/value pairs into out (RPM_REQ_WORDS(n) words); its length in bytes. */
-#define RPM_REQ_WORDS(n) (7u + 3u * (n))
+#define RPM_REQ_WORDS(n) (7u + 4u * (n))
 uint32_t rpm_build(uint32_t *out, uint32_t msg_id, uint32_t set, uint32_t type, uint32_t id, const uint32_t (*kv)[2],
                    unsigned n);
 

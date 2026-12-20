@@ -32,6 +32,32 @@ PROPS = {
 }
 CMDLINE_ADD = b" enforcing=0 androidboot.selinux=permissive"
 
+# A user build's adbd always drops to the shell user (no ALLOW_ADBD_ROOT),
+# and ignores androidboot.selinux. So: init switches SELinux to permissive
+# itself, and runs a root helper that executes /data/local/tmp/cmd.sh (pushed
+# by adb as the shell user) and writes its output to /data/local/tmp/out.txt.
+INIT_RC_ADD = b"""
+on early-init
+    setenforce 0
+
+service surniadbg /system/bin/sh /sbin/surnia-dbg.sh
+    class core
+    user root
+    group root
+    seclabel u:r:init:s0
+"""
+DBG_SH = b"""#!/system/bin/sh
+while true; do
+  if [ -f /data/local/tmp/cmd.sh ]; then
+    mv /data/local/tmp/cmd.sh /data/local/tmp/cmd.run
+    /system/bin/sh /data/local/tmp/cmd.run > /data/local/tmp/out.tmp 2>&1
+    chmod 666 /data/local/tmp/out.tmp
+    mv /data/local/tmp/out.tmp /data/local/tmp/out.txt
+  fi
+  sleep 1
+done
+"""
+
 
 def pad(n, page):
     return (page - n % page) % page
@@ -86,6 +112,27 @@ def fix_props(body):
     return b"\n".join(lines) + b"\n"
 
 
+def permissive_policy(p):
+    """Every SELinux type permissive: the policy's permissive-type bitmap
+    (right after the policy capabilities, near the file's start) set for
+    type values 0-4095. A user build's init refuses setenforce 0."""
+    if struct.unpack_from("<I", p, 0)[0] != 0xF97CFF8C:
+        raise SystemExit("sepolicy: bad magic")
+    off = 8 + struct.unpack_from("<I", p, 4)[0]
+    ver = struct.unpack_from("<I", p, off)[0]
+    if ver < 23:
+        raise SystemExit("sepolicy: version %d has no permissive map" % ver)
+    off += 16
+    for which in ("capabilities", "permissive"):
+        mu, hb, cnt = struct.unpack_from("<3I", p, off)
+        if mu != 64:
+            raise SystemExit("sepolicy: odd bitmap")
+        if which == "permissive":
+            nodes = b"".join(struct.pack("<IQ", 64 * i, 0xFFFFFFFFFFFFFFFF) for i in range(64))
+            return p[:off] + struct.pack("<3I", 64, 4096, 64) + nodes + p[off + 12 + 12 * cnt:]
+        off += 12 + 12 * cnt
+
+
 def main():
     src, dst = sys.argv[1], sys.argv[2]
     d = open(src, "rb").read()
@@ -109,6 +156,18 @@ def main():
             print(entries[i][2].decode(errors="replace"))
     if not found:
         raise SystemExit("ramdisk: no default.prop")
+    for i, (f, name, body) in enumerate(entries):
+        if name == b"init.rc":
+            entries[i] = (f, name, body + INIT_RC_ADD)
+            break
+    else:
+        raise SystemExit("ramdisk: no init.rc")
+    for i, (f, name, body) in enumerate(entries):
+        if name == b"sepolicy":
+            entries[i] = (f, name, permissive_policy(body))
+    ino = max(f[0] for f, _, _ in entries) + 1
+    newf = [ino, 0o100750, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    entries.insert(len(entries) - 1, (newf, b"sbin/surnia-dbg.sh", DBG_SH))
     newrd = gzip.compress(cpio_write(entries), 9)
     hdr = bytearray(d[:page])
     cmd = hdr[64:64 + 512].split(b"\0")[0]

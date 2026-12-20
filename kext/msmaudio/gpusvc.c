@@ -560,7 +560,7 @@ static void mem_bench(void)
 #define NPROBE 5
 static const uint32_t probe_cfg[NPROBE] = { 0, 0x10f, 0x107, 0x103, 0x103 };
 static const char *const probe_name[NPROBE] = { "XO", "100", "200", "400", "400 ungated" };
-static uint32_t pr_clk[NPROBE][3], pr_wr[NPROBE], pr_rd[NPROBE], pr_ok[NPROBE], pr_bw[NPROBE], pr_bok[NPROBE];
+static uint32_t pr_clk[NPROBE][4], pr_wr[NPROBE], pr_rd[NPROBE], pr_ok[NPROBE], pr_bw[NPROBE], pr_bok[NPROBE];
 static int pr_n = -1;
 /* Run C29: at 100-400 MHz (set after the GPU's start) a small write landed
  * in 10 us (5.3 ms at XO) and 1 MB reads took 2.3-4.2 ms (11.4 at XO). But
@@ -585,7 +585,7 @@ static uint32_t timed_submit(struct gbo *ibo, uint32_t bytes, struct gbo *dst, u
     return us ? us : 1;
 }
 
-static void port_probe(void)
+static __attribute__((unused)) void port_probe(void)
 {
     struct gbo *rd = gpu_bo_new(SWEEP_BYTES, MSM_BO_WC), *wib = gpu_bo_new(PAGE, MSM_BO_WC),
                *dst = gpu_bo_new(PAGE, MSM_BO_WC), *bib = gpu_bo_new(SWEEP_BYTES + PAGE, MSM_BO_WC),
@@ -684,6 +684,9 @@ out:
 
 static void bimc_sweep_log(void)
 {
+    if (pr_n == -2)
+        LOG("rpm clocks: bimc %u bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz", pr_clk[0][0], pr_clk[0][1], pr_clk[0][2],
+            pr_clk[0][3]);
     for (int i = 0; i < pr_n; i++)
         LOG("port probe %s: bimc_gpu %u gfx_tbu %u kHz; write %u us (%s), 1 MB read %u us, 64 KB write %u us (%s)%s",
             probe_name[i], pr_clk[i][0], pr_clk[i][2], pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i],
@@ -729,8 +732,12 @@ static int gsvc_start(struct gsvc *s, void *provider)
     LOG("smmu: not tried (built with NO_SMMU)");
 #endif
     mem_bench();
-    if (g.selftest == 1)
-        port_probe();
+    if (g.selftest == 1) {
+        /* Run C32: no forcing (C17-C31 went black); what the RPM set after
+         * the bandwidth vote, measured. */
+        gpu_bus_clocks(pr_clk[0]);
+        pr_n = -2;
+    }
     gpu_report();
     IOService_registerService(s, 0);
     return 1;

@@ -234,6 +234,13 @@ static void test_build_reply(void)
     for (unsigned i = 0; i < 13; i++)
         EQ(out[i], want[i]);
 
+    /* "bw" is 64-bit: the value, then a zero word */
+    const uint32_t bw[1][2] = { { RPM_KEY_BW, 3200000000u } };
+    EQ(rpm_build(out, 9, RPM_SET_ACTIVE, 0x766c7362u, 0, bw, 1), 44);
+    const uint32_t wantbw[] = { 0x00716572u, 36, 9, 0, 0x766c7362u, 0, 16, 0x7762, 8, 3200000000u, 0 };
+    for (unsigned i = 0; i < 11; i++)
+        EQ(out[i], wantbw[i]);
+
     const uint32_t ok[] = { 0x00716572u, 12, 0x2367736du, 4, 7 };
     EQ(rpm_reply(ok, sizeof(ok), 7), 0);
     EQ(rpm_reply(ok, sizeof(ok), 8), RPM_ERR_REPLY);
@@ -267,7 +274,7 @@ static void test_open_and_requests(void)
     for (uint32_t id = 1; id <= 5; id++)
         EQ(rpm_request(&bus, &c, id, id & 1u, RPM_TYPE_LDOA, 16, kv, 3), 0);
     EQ(sim_requests, 5);
-    EQ(last_len, 4u * RPM_REQ_WORDS(3));
+    EQ(last_len, 4u * (7u + 3u * 3u));
     EQ(last_req[2], 5);
     EQ(last_req[3], 1);
     EQ(last_req[4], RPM_TYPE_LDOA);

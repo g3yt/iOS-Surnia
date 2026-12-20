@@ -182,6 +182,8 @@ static uint32_t gpu_hz = 19200000u;
 #define RPM_CLK1        0x316b6c63u     /* "clk1": bus clocks */
 #define RPM_CLK2        0x326b6c63u     /* "clk2": memory clocks */
 #define RPM_KEY_KHZ     0x007a484bu     /* "KHz" */
+#define RPM_BSLV        0x766c7362u     /* "bslv": bus slave bandwidth */
+#define RPM_KEY_BW      0x00007762u     /* "bw": bytes/s, 64-bit (rpmcore.c) */
 #define BIMC_DDR_RCGR   0x32004
 #define BIMC_GPU_RCGR   0x31028
 
@@ -303,6 +305,19 @@ static void bus_up(void)
     bus_before[0] = d0;
     bus_before[1] = g0;
     bus_refused = 0;
+    /* Run C32, stock Android 5.1 on this phone (rpm_smd debug_mask): before
+     * its "clk2" 0 kHz votes (400000/532939, as ours) it sends the EBI
+     * slave's bandwidth, "bslv" 0 "bw" (64-bit bytes/s, 0.8-2.8 GB/s), and
+     * the RPM then runs BIMC at 400/533 MHz with bimc_gpu, bimc_gfx and
+     * gfx_tbu at half that (200/266.5 MHz). We never sent "bw": BIMC stayed
+     * at the boot loader's 800 MHz (GPLL0) and bimc_gpu at 19.2 MHz. */
+    {
+        const uint32_t bw[1][2] = { { RPM_KEY_BW, 3200000000u } };
+        if (rpm_vote(RPM_BSLV, 0, bw, 1)) {
+            IOLog("msmgpu: EBI bandwidth vote refused\n");
+            bus_refused++;
+        }
+    }
     for (unsigned i = 0; i < sizeof(bus) / sizeof(bus[0]); i++) {
         const uint32_t kv[1][2] = { { RPM_KEY_KHZ, bus[i].khz } };
         if (rpm_vote(bus[i].type, bus[i].id, kv, 1)) {

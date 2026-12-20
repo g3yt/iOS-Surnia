@@ -246,20 +246,24 @@ int smd_recv(const struct rpm_bus *b, const struct smd_chan *c, uint32_t *buf, u
 uint32_t rpm_build(uint32_t *out, uint32_t msg_id, uint32_t set, uint32_t type, uint32_t id, const uint32_t (*kv)[2],
                    unsigned n)
 {
-    uint32_t data = 12u * n;
+    uint32_t w = 7u;
+    for (unsigned i = 0; i < n; i++) {
+        /* "bw" (bus bandwidth, bytes/s) is 64-bit: the value, then 0 */
+        uint32_t len = kv[i][0] == RPM_KEY_BW ? 8u : 4u;
+        out[w++] = kv[i][0];
+        out[w++] = len;
+        out[w++] = kv[i][1];
+        if (len == 8u)
+            out[w++] = 0;
+    }
     out[0] = RPM_SERVICE_REQ;
-    out[1] = 20u + data;
+    out[1] = 4u * w - 8u;
     out[2] = msg_id;
     out[3] = set;
     out[4] = type;
     out[5] = id;
-    out[6] = data;
-    for (unsigned i = 0; i < n; i++) {
-        out[7 + 3 * i] = kv[i][0];
-        out[8 + 3 * i] = 4u;
-        out[9 + 3 * i] = kv[i][1];
-    }
-    return 4u * RPM_REQ_WORDS(n);
+    out[6] = 4u * w - 28u;
+    return 4u * w;
 }
 
 int rpm_reply(const uint32_t *pkt, uint32_t len, uint32_t msg_id)
