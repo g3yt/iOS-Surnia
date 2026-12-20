@@ -402,6 +402,7 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
             fb_scanout_wait(r.ssync.index);
         else
             fb_scanout_fence(r.ssync.index, gpu_last_submitted(), gpu_retired);
+        rc = kIOReturnSuccess;  /* run C20: left unset, so the engine saw a refusal */
         break;
     case MSMGPU_SEL_VERSION:
         r.version.major = MSMGPU_VERSION_MAJOR;

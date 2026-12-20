@@ -566,8 +566,79 @@ void gpu_hw_dump(const char *why)
     }
 }
 
+/*
+ * The GCC's clock measurement circuit (linux-msm debugcc, platforms/msm8936.c:
+ * the MSM8939's GCC, the MSM8916's sibling; the selectors are taken as the
+ * same, checked by gfx3d reading the 400 MHz programmed). The debug mux at
+ * GCC_DEBUG_CLK_CTL (selector in bits 0-8, divider 4 in bits 12-15, on with
+ * bit 16) feeds a counter that runs for a number of XO/4 ticks. Run C20:
+ * full-screen GPU reads and writes ran at 200-250 MB/s, about a twentieth of
+ * the DDR's; this tells which clock on the way is slow. Reads only (the
+ * debug mux and the XO/4 branch are restored).
+ */
+#define GCC_DEBUG_CLK_CTL 0x74000
+#define GCC_FREQ_MEASURE_CTL 0x74004
+#define GCC_FREQ_MEASURE_STATUS 0x74008
+#define GCC_XO_DIV4_CBCR 0x30034
+
+static int measure_ticks(uint32_t ticks, uint32_t *count)
+{
+    R(GCC_FREQ_MEASURE_CTL) = ticks;
+    for (int i = 0; R(GCC_FREQ_MEASURE_STATUS) & (1u << 25); i++)
+        if (i > 200000)
+            return -1;
+    R(GCC_FREQ_MEASURE_CTL) = ticks | (1u << 20);
+    IODelay(100);
+    for (int i = 0; !(R(GCC_FREQ_MEASURE_STATUS) & (1u << 25)); i++) {
+        if (i > 1000)
+            return -1;
+        IODelay(50);
+    }
+    *count = R(GCC_FREQ_MEASURE_STATUS) & 0x1ffffffu;
+    R(GCC_FREQ_MEASURE_CTL) = ticks;
+    return 0;
+}
+
+/* kHz; 0 = off (not running), -1u = the counter did not answer. */
+static uint32_t measure_khz(uint32_t sel)
+{
+    uint32_t dbg = R(GCC_DEBUG_CLK_CTL), xo4 = R(GCC_XO_DIV4_CBCR), shortc = 0, full = 0;
+    R(GCC_DEBUG_CLK_CTL) = (dbg & ~0x1ffffu & ~0xf000u) | (sel & 0x1ffu) | (3u << 12) | (1u << 16);
+    R(GCC_XO_DIV4_CBCR) = xo4 | 1u;
+    int bad = measure_ticks(0x1000, &shortc) || measure_ticks(0x10000, &full);
+    R(GCC_XO_DIV4_CBCR) = xo4;
+    R(GCC_DEBUG_CLK_CTL) = dbg;
+    if (bad)
+        return 0xffffffffu;
+    if (full == shortc)
+        return 0;
+    uint64_t hz = ((uint64_t)full * 10u + 15u) * 4800000u / (0x10000u * 10u + 35u) * 4u;
+    return (uint32_t)(hz / 1000u);
+}
+
+static void measure_report(void)
+{
+    static const struct { const char *name; uint16_t sel; } clk[] = {
+        { "gfx3d", 490 }, { "gmem", 496 }, { "bimc_gpu", 343 }, { "bimc_gfx", 45 },
+        { "bimc", 340 }, { "ddr_ch0", 346 }, { "gfx_tbu", 82 }, { "gfx_tcu", 83 },
+    };
+    char line[200];
+    uint32_t n = 0;
+    for (unsigned i = 0; i < sizeof clk / sizeof clk[0]; i++) {
+        uint32_t k = measure_khz(clk[i].sel);
+        if (k == 0xffffffffu)
+            n += (uint32_t)snprintf(line + n, sizeof line - n, " %s ?", clk[i].name);
+        else
+            n += (uint32_t)snprintf(line + n, sizeof line - n, " %s %u.%u", clk[i].name, k / 1000u, k % 1000u / 100u);
+        if (n >= sizeof line)
+            break;
+    }
+    IOLog("msmgpu: clocks measured (MHz; 0 = gated):%s\n", line);
+}
+
 void gpu_hw_report(void)
 {
+    measure_report();
     IOLog("msmgpu: hw stage %d, %u MHz, RBBM_HW_VERSION %08x, ring %08x (32 KB), fence %08x, ME_INIT %d us, "
           "submitted %u retired %u, resets %u\n",
           h.stage, gpu_hz / 1000000u, h.hw_version, h.ring_phys, h.fence_phys, (int)h.me_init_us, h.seqno, gpu_hw_retired(),
