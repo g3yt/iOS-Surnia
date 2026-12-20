@@ -100,8 +100,9 @@ static double sum_wait_ms, max_wait_ms;     /* their wait for the GPU */
 static double sum_flush_ms;                 /* of which Mesa's flush (CPU: commands, tiles, submit) */
 /* Mesa freedreno's debug flags: FD_DBG_SYSMEM (bit 9) renders straight into
  * the target ("bypass") instead of tile by tile through GMEM. Run C13: 12-20
- * frames/s, 20-33 ms a frame waiting for the GPU. For now the engine
- * alternates the two every summary window (5 s) to compare them. */
+ * frames/s, 20-33 ms a frame waiting for the GPU. Run C14 alternated the
+ * two every 5 s: equally slow (GPU 15-37 ms either way), sysmem with
+ * artifacts, so Mesa's default (GMEM) stays; the mode is still logged. */
 extern int fd_mesa_debug;
 #define FD_DBG_SYSMEM_ (1 << 9)
 
@@ -693,7 +694,6 @@ static void write_back(GLIContext c)
                 sum_frames ? (sum_wait_ms - sum_flush_ms) / sum_frames : 0.0, max_wait_ms);
         sum_frames = 0;
         sum_wait_ms = max_wait_ms = sum_flush_ms = 0;
-        fd_mesa_debug ^= FD_DBG_SYSMEM_;   /* the other way for the next window */
         gli_log("iosurface: last %.1f s: %u readbacks (%.1f/s, %.1f ms each, %u at a delete), %u uploads (%.1f ms each); "
                 "%.0f%% of the time copying",
                 s, sum_rb, sum_rb / s, sum_rb ? sum_rb_ms / sum_rb : 0.0, sum_rb_delete, sum_up,

@@ -170,6 +170,39 @@ int rpm_vote(uint32_t type, uint32_t id, const uint32_t (*kv)[2], unsigned n);  
 
 static uint32_t gpu_hz = 19200000u;
 
+/*
+ * The memory buses, through the RPM (mainline clk-smd-rpm.c, msm8916):
+ * BIMC (DDR) is "clk2" 0, SNOC "clk1" 1, PCNOC "clk1" 0, rates in kHz
+ * ("KHz"). Nothing voted them, and the GPU took 15-37 ms for ~10 draws a
+ * frame in both GMEM and sysmem rendering (run C14), as if starved of
+ * memory bandwidth. The RPM grants the nearest level it has. Logged: GCC's
+ * bimc_ddr_clk_src (0x32004) and bimc_gpu_clk_src (0x31028) RCGs, before
+ * and after.
+ */
+#define RPM_CLK1        0x316b6c63u     /* "clk1": bus clocks */
+#define RPM_CLK2        0x326b6c63u     /* "clk2": memory clocks */
+#define RPM_KEY_KHZ     0x007a484bu     /* "KHz" */
+#define BIMC_DDR_RCGR   0x32004
+#define BIMC_GPU_RCGR   0x31028
+
+static void bus_up(void)
+{
+    static const struct { uint32_t type, id, khz; const char *name; } bus[] = {
+        { RPM_CLK2, 0, 533333u, "bimc" },
+        { RPM_CLK1, 1, 266667u, "snoc" },
+        { RPM_CLK1, 0, 133333u, "pcnoc" },
+    };
+    uint32_t d0 = R(BIMC_DDR_RCGR + 4), g0 = R(BIMC_GPU_RCGR + 4);
+    for (unsigned i = 0; i < sizeof(bus) / sizeof(bus[0]); i++) {
+        const uint32_t kv[1][2] = { { RPM_KEY_KHZ, bus[i].khz } };
+        if (rpm_vote(bus[i].type, bus[i].id, kv, 1))
+            IOLog("msmgpu: %s %u kHz vote refused\n", bus[i].name, bus[i].khz);
+    }
+    IODelay(100);
+    IOLog("msmgpu: bus votes done; bimc_ddr RCG cfg %08x -> %08x, bimc_gpu RCG cfg %08x -> %08x\n", d0,
+          R(BIMC_DDR_RCGR + 4), g0, R(BIMC_GPU_RCGR + 4));
+}
+
 /* 400 MHz, after the voltage votes; the rate gpu_hw_freq reports. */
 static void clock_up(void)
 {
@@ -194,6 +227,7 @@ static void clock_up(void)
         return;
     }
     gpu_hz = 400000000u;
+    bus_up();
     IOLog("msmgpu: MX/CX at SUPER_TURBO; gfx3d at 400 MHz (CFG %08x, %d us)\n", R(GFX3D_CFG), i);
 }
 
