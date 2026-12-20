@@ -95,6 +95,8 @@ static unsigned uploads, readbacks;
 static double upload_ms, readback_ms;     /* totals since the last log line */
 static double sum_t0, sum_up_ms, sum_rb_ms; /* the 5 s summary */
 static unsigned sum_up, sum_rb, sum_rb_delete;
+static unsigned sum_frames;                 /* frames ended (0x2c1) */
+static double sum_wait_ms, max_wait_ms;     /* their wait for the GPU */
 
 static double now_ms(void)
 {
@@ -677,6 +679,10 @@ static void write_back(GLIContext c)
         sum_t0 = now;
     else if (now - sum_t0 >= 5000) {
         double s = (now - sum_t0) / 1e3;
+        gli_log("iosurface: last %.1f s: %u frames (%.1f/s), GPU wait at a frame's end %.1f ms average, %.1f ms "
+                "longest", s, sum_frames, sum_frames / s, sum_frames ? sum_wait_ms / sum_frames : 0.0, max_wait_ms);
+        sum_frames = 0;
+        sum_wait_ms = max_wait_ms = 0;
         gli_log("iosurface: last %.1f s: %u readbacks (%.1f/s, %.1f ms each, %u at a delete), %u uploads (%.1f ms each); "
                 "%.0f%% of the time copying",
                 s, sum_rb, sum_rb / s, sum_rb ? sum_rb_ms / sum_rb : 0.0, sum_rb_delete, sum_up,
@@ -743,10 +749,16 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
         pthread_mutex_unlock(&lock);
     }
     /* A scan-out frame must be finished before msmfb flips to it. */
+    double w0 = now_ms();
     if (scans[0].res || scans[1].res)
         ((void (GLAPIENTRYP)(void))P("glFinish"))();
     else
         ((void (GLAPIENTRYP)(void))P("glFlush"))();
+    double w = now_ms() - w0;
+    sum_frames++;
+    sum_wait_ms += w;
+    if (w > max_wait_ms)
+        max_wait_ms = w;
 }
 
 /* Called by gli_fill_dispatch's caller after the dispatch is filled. */
