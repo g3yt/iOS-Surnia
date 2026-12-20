@@ -214,6 +214,31 @@ static __attribute__((unused)) void gpu_port_up(void)
           R(BIMC_GPU_RCGR + 4), i, R(BIMC_GFX_CBCR), R(BIMC_GPU_CBCR));
 }
 
+static uint32_t measure_khz(uint32_t sel);
+#define SEL_BIMC_GPU 343u               /* GCC debug mux: gcc_bimc_gpu_clk */
+
+/*
+ * The GPU's BIMC port through the RPM (run C21): bimc_gpu_clk_src measured
+ * 19.2 MHz (gcc_bimc_gpu, gcc_bimc_gfx and gcc_gfx_tbu alike), and GPU
+ * memory traffic ran at 200-250 MB/s. The RPM owns that clock: mainline's
+ * clk-smd-rpm.c has bimc_gpu as "clk2" id 2 on the MSM8917 and MSM8936
+ * (this RPM's family). Writing the GCC RCG directly (run C17) slowed every
+ * GPU access ~10x: the RPM sets up the port along with the clock. Refused
+ * by an RPM without it: then nothing changes.
+ */
+#define BIMC_GPU_VOTE_KHZ 400000u
+
+static void port_vote(void)
+{
+    uint32_t before = measure_khz(SEL_BIMC_GPU);
+    const uint32_t kv[1][2] = { { RPM_KEY_KHZ, BIMC_GPU_VOTE_KHZ } };
+    int rc = rpm_vote(RPM_CLK2, 2, kv, 1);
+    IODelay(200);
+    uint32_t after = measure_khz(SEL_BIMC_GPU);
+    IOLog("msmgpu: bimc_gpu (RPM clk2 2) %u kHz vote %s; measured %u -> %u kHz, RCG cfg %08x\n", BIMC_GPU_VOTE_KHZ,
+          rc ? "REFUSED" : "accepted", before, after, R(BIMC_GPU_RCGR + 4));
+}
+
 static int bus_refused = -1;      /* votes refused, -1: not voted */
 static uint32_t bus_before[2];
 
@@ -265,6 +290,7 @@ static void clock_up(void)
     }
     gpu_hz = 400000000u;
     bus_up();
+    port_vote();
     /* gpu_port_up() is not called: run C17 set bimc_gpu to gpll0/2 and every
      * GPU memory access got ~10x slower (self-test 441 -> 5077 us, frames
      * 330 ms, display black). Its CFG reading 0 does not mean 19.2 MHz: the
