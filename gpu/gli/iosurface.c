@@ -259,6 +259,7 @@ static unsigned frames;
  * frame's end, the screen (CoreAnimation renders it last; its framebuffer
  * is unbound by then, run C8). */
 static uint32_t last_target;
+static GLuint last_target_tex;
 static GLIContext last_target_ctx;
 static int scan_failed;                 /* the kernel or Mesa said no: copies from then on */
 
@@ -413,6 +414,26 @@ static int bind_scanout(struct stex *t, struct scan *sc)
     t->scanout = 1;
     t->made = 1;
     return 0;
+}
+
+/* A shown full-screen surface's texture t becomes (or stays) its flip
+ * buffer. Lock held, context c current. */
+static void try_scanout(GLIContext c, struct stex *t)
+{
+    if (t->scanout || t->fmt != GL_BGRA_EXT_ || t->w < 320 || t->h < 320 || scan_failed)
+        return;
+    int fresh = !scan_of(t->sid);
+    struct scan *sc = scan_claim(gli_share_of(c), t->sid, t->w, t->h);
+    if (!sc)
+        return;
+    GLint prev = get_int(GL_TEXTURE_BINDING_2D_);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, t->name);
+    /* a newly paired buffer starts with the surface's pixels: CoreAnimation
+     * redraws only what changed. Framebuffers with the texture attached
+     * follow it (Mesa's _mesa_update_fbo_texture). */
+    if (!bind_scanout(t, sc) && fresh)
+        upload(t);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)prev);
 }
 
 /* gliSetInteger 0x38e. 0 = done (OpenGLES's test is "nonzero failed"). */
@@ -576,21 +597,11 @@ static void h_fb_texture2d(GLIContext c, GLenum fb_target, GLenum attachment, GL
         struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, tex);
         if (t && t->fmt == GL_BGRA_EXT_ && t->w >= 320 && t->h >= 320) {
             last_target = t->sid;
+            last_target_tex = tex;
             last_target_ctx = c;
         }
-        if (t && !t->scanout && t->fmt == GL_BGRA_EXT_ && t->w >= 320 && t->h >= 320 && was_displayed(t->sid)) {
-            int fresh = !scan_of(t->sid);
-            struct scan *sc = scan_claim(gli_share_of(c), t->sid, t->w, t->h);
-            if (sc) {
-                GLint prev = get_int(GL_TEXTURE_BINDING_2D_);
-                ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, tex);
-                /* a newly paired buffer starts with the surface's pixels:
-                 * CoreAnimation redraws only what changed */
-                if (!bind_scanout(t, sc) && fresh)
-                    upload(t);
-                ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)prev);
-            }
-        }
+        if (t && was_displayed(t->sid))
+            try_scanout(c, t);
         pthread_mutex_unlock(&lock);
     }
     o_fb_texture2d(c, fb_target, attachment, textarget, tex, level);
@@ -707,17 +718,30 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
     /* the full-screen surface drawn into last is the one about to be shown */
     pthread_mutex_lock(&lock);
     frames++;
-    if (last_target && last_target_ctx == c) {
-        if (!was_displayed(last_target))
-            gli_log("iosurface: surface %u is shown (frame %u)", last_target, frames);
-        note_displayed(last_target);
+    uint32_t shown = last_target && last_target_ctx == c ? last_target : 0;
+    GLuint shown_tex = last_target_tex;
+    if (shown) {
+        if (!was_displayed(shown))
+            gli_log("iosurface: surface %u is shown (frame %u)", shown, frames);
+        note_displayed(shown);
         for (int k = 0; k < 2; k++)
-            if (scans[k].res && scans[k].sid == last_target)
+            if (scans[k].res && scans[k].sid == shown)
                 scans[k].shown = frames;
     }
     last_target = 0;
     pthread_mutex_unlock(&lock);
     write_back(c);
+    /* After the readback (this frame's pixels are in the surface): the
+     * shown surface's texture moves into its flip buffer, starting with
+     * those pixels. CoreAnimation keeps its framebuffers, so the attach
+     * (h_fb_texture2d) may never come again (run C9). */
+    if (shown) {
+        pthread_mutex_lock(&lock);
+        struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, shown_tex);
+        if (t && t->sid == shown)
+            try_scanout(c, t);
+        pthread_mutex_unlock(&lock);
+    }
     /* A scan-out frame must be finished before msmfb flips to it. */
     if (scans[0].res || scans[1].res)
         ((void (GLAPIENTRYP)(void))P("glFinish"))();
