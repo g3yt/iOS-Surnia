@@ -42,12 +42,23 @@ typedef int64_t msm_s64 __attribute__((aligned(4)));
 /* Selectors past the msm commands: the generic DRM ioctls freedreno uses. */
 #define MSMGPU_SEL_GEM_CLOSE  0x40  /* struct drm_gem_close, in */
 #define MSMGPU_SEL_VERSION    0x41  /* struct msmgpu_version, out */
-#define MSMGPU_SEL_COUNT      0x42
+#define MSMGPU_SEL_GEM_SCANOUT 0x42 /* struct msmgpu_scanout, in/out */
+#define MSMGPU_SEL_COUNT      0x43
 
 #define MSMGPU_MMAP_SHIFT     12    /* MSM_INFO_GET_OFFSET = handle << 12 */
 
 struct msmgpu_version {
     uint32_t major, minor, patch;
+};
+
+/* A display surface (IOSurface id) rendered straight into a flip buffer:
+ * a buffer handle for that memory, its row pitch and size (kext/msmfb's
+ * fb_scanout_claim; GPU plan step 5). */
+struct msmgpu_scanout {
+    uint32_t surface_id;                    /* in */
+    uint32_t handle, pitch;                 /* out */
+    uint32_t width, height;                 /* in: the surface's size, which must be the display's */
+    uint32_t index;                         /* out: the flip buffer */
 };
 
 #ifndef _DRM_H_                 /* Linux's drm.h (Mesa's drm-uapi) has the same struct */

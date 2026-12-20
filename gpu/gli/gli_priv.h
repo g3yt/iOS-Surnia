@@ -5,6 +5,7 @@
 #ifndef GLI_PRIV_H
 #define GLI_PRIV_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "util/glheader.h"
@@ -42,6 +43,14 @@ void *gli_share_of(GLIContext c);
 int gli_iosurface_attach(GLIContext c, const GLint *v);
 int gli_iosurface_invert(GLIContext c, const GLint *v);
 void gli_iosurface_end_frame(GLIContext c, const GLint *v);
+struct pipe_frontend_screen;
+struct st_egl_image;
+bool gli_iosurface_get_image(struct pipe_frontend_screen *fs, void *image, struct st_egl_image *out);
+bool gli_iosurface_validate_image(struct pipe_frontend_screen *fs, void *image);
+
+/* surniagl.c: the GPU connection and screen (after the first context) */
+int gli_drm_fd(void);
+struct pipe_screen *gli_pipe_screen(void);
 void gli_iosurface_fill(void **dispatch);
 
 /* timing.c: where the time goes (installed after the other hooks) */

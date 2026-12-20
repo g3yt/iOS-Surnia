@@ -409,6 +409,56 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
     return kIOReturnSuccess;
 }
 
+/*
+ * GPU scan-out (GPU plan step 5): the GL engine renders backboardd's two
+ * display surfaces straight into the flip buffers (msmaudio's
+ * MSMGPU_SEL_GEM_SCANOUT claims one per surface), so a swap of a claimed
+ * surface is only a flip: no copy, which took ~450 ms a frame for the GPU's
+ * write-combined surfaces (runs C5, C6). Claims end when the GPU client that
+ * made them closes (fb_scanout_release).
+ */
+static struct fbdev *scan_dev;
+static uint32_t scan_surface[2], scan_next, scan_flips;
+
+/* in: out[2], out[3] the surface's width and height (must be the display's).
+ * out: GPU/physical address of the surface's first pixel, row pitch, width,
+ * height, flip buffer index. 0, or -1 (no display, another size, or a
+ * geometry the plain copy would not do). */
+int fb_scanout_claim(uint32_t surface_id, uint32_t out[5])
+{
+    struct fbdev *d = scan_dev;
+    if (!d || !surface_id || out[2] != d->g.disp_w || out[3] != d->g.disp_h)
+        return -1;
+    struct fb_surface sf = { .width = d->g.disp_w, .height = d->g.disp_h, .bytes_per_row = d->g.disp_w * 4u,
+                             .bytes_per_elem = 4, .pixel_format = 0x42475241u /* 'BGRA' */,
+                             .length = d->g.disp_w * 4u * d->g.disp_h };
+    struct fb_rect whole = { 0, 0, (int32_t)d->g.disp_w, (int32_t)d->g.disp_h };
+    struct fb_copy c;
+    if (fb_plan_copy(&d->g, &sf, &whole, &whole, &c) != FB_PLAN_OK || !c.covers_display)
+        return -1;
+    lck_mtx_lock(d->swap_lock);
+    int k = surface_id == scan_surface[0] ? 0 : surface_id == scan_surface[1] ? 1 : -1;
+    if (k < 0) {
+        k = (int)scan_next;
+        scan_next ^= 1u;
+        scan_surface[k] = surface_id;
+    }
+    out[0] = d->flip_phys[k] + c.dst_off;
+    out[1] = c.dst_pitch;
+    out[2] = d->g.disp_w;
+    out[3] = d->g.disp_h;
+    out[4] = (uint32_t)k;
+    lck_mtx_unlock(d->swap_lock);
+    return 0;
+}
+
+/* Word stores: a swap sees a claim or none (msmfb's slot has no room for
+ * more; the claimer logs, kext/msmaudio/gpuuc.c). */
+void fb_scanout_release(void)
+{
+    scan_surface[0] = scan_surface[1] = 0;
+}
+
 IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
 {
     struct fbdev *d = &c->d;
@@ -424,6 +474,15 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
     int base = fb_base_layer(&s);
     uint32_t bg = fb_bg_pixel(&s), unpack = MDP_UNPACK_XRGB8888, fmt = FB_FMT_BGRA;
     IOReturn r = kIOReturnSuccess;
+    int k = base < 0 || fb_extra_layers(&s, base) || !s.surface[base] ? -1
+          : s.surface[base] == scan_surface[0] ? 0 : s.surface[base] == scan_surface[1] ? 1 : -1;
+    if (k >= 0) {               /* the GPU already drew it there */
+        flip_to(d, k, unpack);
+        scan_flips++;
+        swap_stats(t1 - t0, mach_absolute_time() - t1);
+        lck_mtx_unlock(d->swap_lock);
+        return kIOReturnSuccess;
+    }
     if (base < 0) {
         fill32(d->flip_va[buf], bg, d->g.stride * d->g.disp_h);
     } else {
@@ -648,6 +707,7 @@ __attribute__((optimize("Os"))) static int hw_init(struct clcd *c)
         d->flip_va[i] = va + i * FB_FLIP_SLOT;
     }
     d->front = -1;
+    scan_dev = d;
     nanoseconds_to_absolutetime(FRAME_NS, &d->period);
     probe_frame_counter(d);
 

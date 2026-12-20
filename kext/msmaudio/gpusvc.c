@@ -141,6 +141,10 @@ static int pool_alloc(uint32_t n, uint32_t *first)
 
 static void bo_free_now(struct gbo *bo)
 {
+    if (bo->external) {
+        IOFree(bo, sizeof(*bo));
+        return;
+    }
     uint32_t first = (bo->phys - g.phys) / PAGE, n = bo->size / PAGE;
     set_bits(first, n, 0);
     g.used -= n;
@@ -189,6 +193,19 @@ struct gbo *gpu_bo_new(uint32_t size, uint32_t flags)
     return bo;
 }
 
+struct gbo *gpu_bo_wrap(uint32_t phys, uint32_t size)
+{
+    struct gbo *bo = IOMalloc(sizeof(*bo));
+    if (!bo)
+        return 0;
+    bzero(bo, sizeof(*bo));
+    bo->phys = phys;
+    bo->size = (size + PAGE - 1u) & ~(PAGE - 1u);
+    bo->flags = MSM_BO_WC;
+    bo->external = 1;
+    return bo;
+}
+
 void gpu_bo_put(struct gbo *bo)
 {
     if (!bo)
@@ -225,10 +242,14 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
     uint64_t f0 = gpu_now_ns();
     uint32_t fbytes = 0;
     for (unsigned i = 0; i < n; i++) {
+        if (!ib[i]->va)
+            continue;
         flush_dcache((uint32_t)(uintptr_t)ib[i]->va, ib[i]->size, 0);
         fbytes += ib[i]->size;
     }
     for (unsigned i = 0; i < nbos; i++) {
+        if (!bos[i]->va)
+            continue;           /* external (a flip buffer): the CPU never writes it cached */
         flush_dcache((uint32_t)(uintptr_t)bos[i]->va, bos[i]->size, 0);
         fbytes += bos[i]->size;
     }

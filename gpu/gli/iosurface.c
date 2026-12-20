@@ -32,8 +32,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 #include "gli_priv.h"
+#include "frontend/api.h"
+#include "frontend/winsys_handle.h"
+#include "pipe/p_screen.h"
+#include "pipe/p_state.h"
+#include "util/u_inlines.h"
+#include "xf86drm.h"
 
 typedef struct __IOSurface *IOSurfaceRef;
 IOSurfaceRef IOSurfaceLookup(uint32_t id);
@@ -76,6 +83,8 @@ struct stex {
     GLIContext fb_ctx;
     GLuint fbo;
     int dirty;
+    uint32_t sid;               /* the IOSurface id */
+    int scanout;                /* lives in a display flip buffer: never uploaded or read back */
 };
 
 #define MAXSTEX 256
@@ -217,6 +226,132 @@ static void readback(struct stex *t)
     }
 }
 
+/*
+ * Scan-out (GPU plan step 5, native): backboardd's display surfaces are
+ * rendered straight into msmfb's flip buffers, which the display scans out:
+ * no readback, no copy at the swap. When a display-sized 'BGRA' surface
+ * becomes a framebuffer's colour attachment, the kernel pairs it with a flip
+ * buffer (MSMGPU_SEL_GEM_SCANOUT: a buffer handle for that memory); the
+ * engine wraps the handle as a Mesa resource and binds it to the texture
+ * through the EGLImage path (glEGLImageTargetTexture2DOES with one of
+ * scans[] as the image). Each later texture of the same surface binds the
+ * same resource, so a surface's pixels persist from frame to frame as
+ * CoreAnimation expects. msmfb flips to the paired buffer at that surface's
+ * swap; the frame's end (0x2c1) waits for the GPU first.
+ */
+#define MSMGPU_SEL_GEM_SCANOUT 0x42
+struct msmgpu_scanout {                 /* kext/msmaudio/msmdrm.h */
+    uint32_t surface_id, handle, pitch, width, height, index;
+};
+static struct scan {
+    uint32_t sid;
+    struct pipe_resource *res;
+} scans[2];
+static int scan_failed;                 /* the kernel or Mesa said no: copies from then on */
+
+bool gli_iosurface_get_image(struct pipe_frontend_screen *fs, void *image, struct st_egl_image *out)
+{
+    struct scan *sc = image;
+    if (sc != &scans[0] && sc != &scans[1])
+        return false;
+    if (!sc->res)
+        return false;
+    pipe_resource_reference(&out->texture, sc->res);    /* the caller drops it */
+    out->format = sc->res->format;
+    out->level = 0;
+    out->layer = 0;
+    out->internalformat = GL_RGBA;
+    return true;
+}
+
+bool gli_iosurface_validate_image(struct pipe_frontend_screen *fs, void *image)
+{
+    return (image == &scans[0] && scans[0].res) || (image == &scans[1] && scans[1].res);
+}
+
+static struct scan *scan_of(uint32_t sid)
+{
+    for (int k = 0; k < 2; k++)
+        if (sid && scans[k].sid == sid && scans[k].res)
+            return &scans[k];
+    return NULL;
+}
+
+/* Pairs surface sid (w x h) with a flip buffer; the scan entry, or NULL. */
+static struct scan *scan_claim(uint32_t sid, int w, int h)
+{
+    struct scan *sc = scan_of(sid);
+    if (sc || scan_failed)
+        return sc;
+    static int checked;
+    if (!checked++ && access("/private/var/surnia-gl-noscanout", F_OK) == 0) {
+        gli_log("iosurface: scan-out off (/private/var/surnia-gl-noscanout)");
+        scan_failed = 1;
+        return NULL;
+    }
+    struct pipe_screen *ps = gli_pipe_screen();
+    if (!ps || gli_drm_fd() < 0)
+        return NULL;
+    struct msmgpu_scanout req = { .surface_id = sid, .width = (uint32_t)w, .height = (uint32_t)h };
+    int rc = drmCommandWriteRead(gli_drm_fd(), MSMGPU_SEL_GEM_SCANOUT, &req, sizeof req);
+    if (rc) {
+        static int said;
+        if (!said++)
+            gli_log("iosurface: surface %u (%dx%d): no scan-out (%d)", sid, w, h, rc);
+        return NULL;            /* not the display's size: an ordinary surface */
+    }
+    struct pipe_resource tmpl;
+    memset(&tmpl, 0, sizeof tmpl);
+    tmpl.target = PIPE_TEXTURE_2D;
+    tmpl.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+    tmpl.width0 = (uint32_t)w;
+    tmpl.height0 = (uint16_t)h;
+    tmpl.depth0 = 1;
+    tmpl.array_size = 1;
+    tmpl.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SCANOUT | PIPE_BIND_SHARED;
+    struct winsys_handle wh;
+    memset(&wh, 0, sizeof wh);
+    wh.type = WINSYS_HANDLE_TYPE_KMS;
+    wh.handle = req.handle;
+    wh.stride = req.pitch;
+    wh.offset = 0;
+    wh.modifier = 0;            /* DRM_FORMAT_MOD_LINEAR */
+    struct pipe_resource *res = ps->resource_from_handle(ps, &tmpl, &wh, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
+    if (!res) {
+        gli_log("iosurface: Mesa would not take flip buffer %u (pitch %u): copies instead", req.index, req.pitch);
+        scan_failed = 1;
+        return NULL;
+    }
+    sc = &scans[req.index & 1u];
+    if (sc->res) {
+        /* the buffer had another surface: that one goes back to copies */
+        for (unsigned i = 0; i < ntab; i++)
+            if (tab[i].s && tab[i].sid == sc->sid)
+                tab[i].scanout = 0;
+        pipe_resource_reference(&sc->res, NULL);
+    }
+    sc->sid = sid;
+    sc->res = res;
+    gli_log("iosurface: surface %u (%dx%d) renders into flip buffer %u (pitch %u, handle %u): no copies",
+            sid, w, h, req.index, req.pitch, req.handle);
+    return sc;
+}
+
+/* The texture bound to GL_TEXTURE_2D becomes the scan-out memory. */
+static int bind_scanout(struct stex *t, struct scan *sc)
+{
+    ((void (GLAPIENTRYP)(GLenum, void *))P("glEGLImageTargetTexture2DOES"))(GL_TEXTURE_2D, sc);
+    GLenum e = ((GLenum (GLAPIENTRYP)(void))P("glGetError"))();
+    if (e) {
+        gli_log("iosurface: glEGLImageTargetTexture2DOES: error %#x: copies instead", e);
+        scan_failed = 1;
+        return -1;
+    }
+    t->scanout = 1;
+    t->made = 1;
+    return 0;
+}
+
 /* gliSetInteger 0x38e. 0 = done (OpenGLES's test is "nonzero failed"). */
 int gli_iosurface_attach(GLIContext c, const GLint *v)
 {
@@ -260,6 +395,7 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
     t->target = target;
     t->name = name;
     t->s = s;
+    t->sid = id;
     t->w = w;
     t->h = h;
     t->bpe = (int)IOSurfaceGetBytesPerElement(s);
@@ -279,7 +415,9 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
         t->made = 1;
         t->seed = IOSurfaceGetSeed(s);
     } else {
-        upload(t);
+        struct scan *sc = t->fmt == GL_BGRA_EXT_ ? scan_of(id) : NULL;
+        if (!sc || bind_scanout(t, sc))
+            upload(t);
     }
     pthread_mutex_unlock(&lock);
     gli_log("iosurface: surface %u ('%c%c%c%c', %dx%d, %zu bytes a row) backs %s %u (gl %#x/%#x/%#x)", id,
@@ -315,7 +453,7 @@ static void h_bind_texture(GLIContext c, GLenum target, GLuint name)
         return;
     pthread_mutex_lock(&lock);
     struct stex *t = find(gli_share_of(c), target, name);
-    if (t && IOSurfaceGetSeed(t->s) != t->seed)
+    if (t && !t->scanout && IOSurfaceGetSeed(t->s) != t->seed)
         upload(t);
     pthread_mutex_unlock(&lock);
 }
@@ -329,7 +467,7 @@ static void h_delete_textures(GLIContext c, GLsizei n, const GLuint *names)
             struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, names[i]);
             if (!t)
                 continue;
-            if (t->dirty && t->fb_ctx == c) {
+            if (t->dirty && t->fb_ctx == c && !t->scanout) {
                 readback(t);    /* drawn, not flushed yet: deliver it before it goes */
                 sum_rb_delete++;
             }
@@ -367,6 +505,23 @@ static void note_attachment(GLIContext c, GLenum fb_target, GLenum attachment, G
 static void h_fb_texture2d(GLIContext c, GLenum fb_target, GLenum attachment, GLenum textarget, GLuint tex,
                            GLint level)
 {
+    /* A display-sized 'BGRA' surface drawn into: render it where the
+     * display reads it (scan-out above), before the attachment is made. */
+    if (ntab && tex && attachment == GL_COLOR_ATTACHMENT0_ && textarget == GL_TEXTURE_2D && !scan_failed) {
+        gli_enter(c);
+        pthread_mutex_lock(&lock);
+        struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, tex);
+        if (t && !t->scanout && t->fmt == GL_BGRA_EXT_ && t->w >= 320 && t->h >= 320) {
+            struct scan *sc = scan_claim(t->sid, t->w, t->h);
+            if (sc) {
+                GLint prev = get_int(GL_TEXTURE_BINDING_2D_);
+                ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, tex);
+                bind_scanout(t, sc);
+                ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)prev);
+            }
+        }
+        pthread_mutex_unlock(&lock);
+    }
     o_fb_texture2d(c, fb_target, attachment, textarget, tex, level);
     if (ntab)
         note_attachment(c, fb_target, attachment, GL_TEXTURE_2D, tex);
@@ -389,7 +544,7 @@ static void h_delete_framebuffers(GLIContext c, GLsizei n, const GLuint *names)
                 struct stex *t = &tab[k];
                 if (!t->s || t->fb_ctx != c || t->fbo != names[i] || !names[i])
                     continue;
-                if (t->dirty) {
+                if (t->dirty && !t->scanout) {
                     readback(t);
                     sum_rb_delete++;
                 }
@@ -431,7 +586,8 @@ static void write_back(GLIContext c)
             draw = (GLuint)get_int(GL_FRAMEBUFFER_BINDING_);
             got_draw = 1;
         }
-        readback(t);
+        if (!t->scanout)
+            readback(t);
         t->dirty = draw == t->fbo;      /* still the draw target: more may come */
     }
     double now = now_ms();
@@ -478,7 +634,11 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
         gli_log("iosurface: end of frame %u (framebuffer %d, token %d, layer %d)", n, v[0], v[1], v[2]);
     gli_enter(c);
     write_back(c);
-    ((void (GLAPIENTRYP)(void))P("glFlush"))();
+    /* A scan-out frame must be finished before msmfb flips to it. */
+    if (scans[0].res || scans[1].res)
+        ((void (GLAPIENTRYP)(void))P("glFinish"))();
+    else
+        ((void (GLAPIENTRYP)(void))P("glFlush"))();
 }
 
 /* Called by gli_fill_dispatch's caller after the dispatch is filled. */

@@ -333,3 +333,29 @@ flip buffer on each swap. The GPU SMMU therefore has to translate. The stages:
   swap on GPU completion; the engine ignored it, so frames were never
   delivered. Now 0x2c1 is the end of a frame: drawn surfaces are delivered,
   then glFlush (msmfb flips at SwapEnd and needs no signal).
+
+### Run C6 (2026-12-20): the copies were the limit; scan-out
+
+Frames flowed steadily but at about 1 fps. surniamon showed backboardd's render
+thread at 23.5 s of CPU in 52 s, inside msmfb's put_layer: each swap copied the
+GPU's write-combined 640x1136 surface into a flip buffer through an uncached
+mapping (about 450 ms). Reading it through a cleaned cached mapping (5d6b985)
+changed nothing visible (XNU maps the surface's pages with their own cache
+mode). Every CPU pass over GPU output is slow for the same reason.
+
+**Scan-out:** the GPU renders backboardd's two display surfaces straight into
+msmfb's flip buffers.
+
+- When a display-sized 'BGRA' surface becomes a colour attachment, the engine
+  asks the kernel (MSMGPU_SEL_GEM_SCANOUT) to pair it with a flip buffer.
+- msmfb's fb_scanout_claim returns the buffer's address and pitch; msmaudio
+  wraps that as an external buffer handle (gpu_bo_wrap, never freed to the
+  pool).
+- The engine imports it (resource_from_handle, linear) and binds it to every
+  texture of that surface through the EGLImage path (the frontend's
+  get_egl_image; glEGLImageTargetTexture2DOES).
+- A frame's end (0x2c1) waits for the GPU (glFinish); msmfb's swap of a
+  paired surface is only a flip.
+- No readback, no copy. Claims end when the GPU client closes. msmfb's slot
+  is full to 20 bytes.
+- Off switch: `sudo SURNIA_SCANOUT=off tools/sd_update.sh`.

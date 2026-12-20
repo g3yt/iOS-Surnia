@@ -120,6 +120,13 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         /usr/bin/python3 -I "$HERE/tools/addapp.py" "$VOL" /Applications/GLDemo.app
         # backboardd too (GPU plan step 5: CoreAnimation composites on the GPU),
         # unless `sudo SURNIA_CA_GPU=off tools/sd_update.sh` (back to the CPU).
+        # `SURNIA_SCANOUT=off`: backboardd's frames are copied (readback +
+        # msmfb copy) instead of rendered into the flip buffers.
+        if [ "${SURNIA_SCANOUT:-on}" = off ]; then
+            touch "$VOL/private/var/surnia-gl-noscanout"
+        else
+            rm -f "$VOL/private/var/surnia-gl-noscanout"
+        fi
         if [ "${SURNIA_CA_GPU:-on}" = off ]; then
             printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
         else

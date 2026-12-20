@@ -42,6 +42,7 @@ struct guc {
     struct gbo **tab;       /* handle h is tab[h - 1] */
     uint32_t cap;
     uint32_t submits;
+    int scanout;            /* claimed flip buffers (released at close) */
 };
 
 #define MAX_HANDLES 65536u
@@ -66,6 +67,7 @@ static const struct { uint8_t in, out; } shape[MSMGPU_SEL_COUNT] = {
     [DRM_MSM_SUBMITQUEUE_QUERY] = { sizeof(struct drm_msm_submitqueue_query), 1 },
     [MSMGPU_SEL_GEM_CLOSE] = { sizeof(struct drm_gem_close), 0 },
     [MSMGPU_SEL_VERSION] = { 0, 1 },
+    [MSMGPU_SEL_GEM_SCANOUT] = { sizeof(struct msmgpu_scanout), 1 },
 };
 
 static struct gbo *lookup(struct guc *u, uint32_t h)
@@ -270,12 +272,13 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
         struct drm_msm_submitqueue_query query;
         struct drm_gem_close close;
         struct msmgpu_version version;
+        struct msmgpu_scanout scanout;
         uint32_t id;
     } r;
     uint32_t in = shape[sel].in;
     if (a->scalar_in_count || a->struct_in_size < in || (in && !a->struct_in))
         return kIOReturnBadArgument;
-    uint32_t len = in ? in : sizeof(r.version);
+    uint32_t len = sel == MSMGPU_SEL_GEM_SCANOUT ? sizeof(r.scanout) : in ? in : sizeof(r.version);
     bzero(&r, sizeof(r));
     if (in)
         memcpy(&r, a->struct_in, in);
@@ -363,6 +366,31 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
         rc = kIOReturnSuccess;
         break;
     }
+    case MSMGPU_SEL_GEM_SCANOUT: {
+        uint32_t o[5] = { 0, 0, r.scanout.width, r.scanout.height, 0 };
+        if (fb_scanout_claim(r.scanout.surface_id, o)) {
+            rc = kIOReturnNotFound;
+            break;
+        }
+        struct gbo *bo = gpu_bo_wrap(o[0], o[1] * o[3]);
+        if (!bo) {
+            rc = kIOReturnNoMemory;
+            break;
+        }
+        rc = handle_new(u, bo, &r.scanout.handle);
+        if (rc) {
+            gpu_bo_put(bo);
+            break;
+        }
+        u->scanout = 1;
+        LOG("scan-out: surface %u renders into flip buffer %u at %08x (pitch %u, %ux%u), handle %u",
+            r.scanout.surface_id, o[4], o[0], o[1], o[2], o[3], r.scanout.handle);
+        r.scanout.pitch = o[1];
+        r.scanout.width = o[2];
+        r.scanout.height = o[3];
+        r.scanout.index = o[4];
+        break;
+    }
     case MSMGPU_SEL_VERSION:
         r.version.major = MSMGPU_VERSION_MAJOR;
         r.version.minor = MSMGPU_VERSION_MINOR;
@@ -401,6 +429,10 @@ static IOReturn guc_clientMemoryForType(struct guc *u, uint32_t type, IOOptionBi
 
 static void close_all(struct guc *u)
 {
+    if (u->scanout) {
+        fb_scanout_release();
+        u->scanout = 0;
+    }
     gpu_lock();
     struct gbo **tab = u->tab;
     uint32_t cap = u->cap;

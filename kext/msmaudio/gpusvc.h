@@ -11,7 +11,9 @@
 struct gbo {
     uint32_t phys, size, flags;
     uint32_t fence;         /* last submit that used it (0 = never) */
-    uint8_t *va;            /* the pool's cached kernel mapping; only for zeroing and the self-test */
+    uint8_t *va;            /* the pool's cached kernel mapping; only for zeroing and the self-test
+                               (NULL for external memory) */
+    uint32_t external;      /* memory not from the pool (a flip buffer): never freed to it */
     struct gbo *next;       /* the zombie list, once closed while busy */
 };
 
@@ -22,6 +24,7 @@ int gpu_ready(void);
 /* Both take the lock themselves. */
 struct gbo *gpu_bo_new(uint32_t size, uint32_t flags);
 void gpu_bo_put(struct gbo *bo);        /* freed once its last submit retires */
+struct gbo *gpu_bo_wrap(uint32_t phys, uint32_t size);   /* external memory the GPU may use */
 
 /* With the lock held: n command buffers (bo, byte offset, byte size; already
  * validated), and every buffer the submit uses (their fences are set).

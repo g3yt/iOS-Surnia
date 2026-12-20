@@ -362,6 +362,11 @@ static int fs_get_param(struct pipe_frontend_screen *fs, enum st_manager_param p
     return 0;
 }
 
+static int drm_fd = -1;
+
+int gli_drm_fd(void) { return drm_fd; }
+struct pipe_screen *gli_pipe_screen(void) { return fscreen ? fscreen->screen : NULL; }
+
 /* The GPU screen, once per process (under lock). */
 static struct pipe_frontend_screen *get_screen(void)
 {
@@ -385,6 +390,9 @@ static struct pipe_frontend_screen *get_screen(void)
         return NULL;
     fs->screen = ps;
     fs->get_param = fs_get_param;
+    fs->get_egl_image = gli_iosurface_get_image;           /* scan-out surfaces (iosurface.c) */
+    fs->validate_egl_image = gli_iosurface_validate_image;
+    drm_fd = fd;
     int missing = gli_resolve_procs();
     gli_log("screen %s; %d of the dispatch's functions are not in Mesa", ps->get_name(ps), missing);
     fscreen = fs;
