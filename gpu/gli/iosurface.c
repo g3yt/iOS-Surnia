@@ -97,6 +97,13 @@ static double sum_t0, sum_up_ms, sum_rb_ms; /* the 5 s summary */
 static unsigned sum_up, sum_rb, sum_rb_delete;
 static unsigned sum_frames;                 /* frames ended (0x2c1) */
 static double sum_wait_ms, max_wait_ms;     /* their wait for the GPU */
+static double sum_flush_ms;                 /* of which Mesa's flush (CPU: commands, tiles, submit) */
+/* Mesa freedreno's debug flags: FD_DBG_SYSMEM (bit 9) renders straight into
+ * the target ("bypass") instead of tile by tile through GMEM. Run C13: 12-20
+ * frames/s, 20-33 ms a frame waiting for the GPU. For now the engine
+ * alternates the two every summary window (5 s) to compare them. */
+extern int fd_mesa_debug;
+#define FD_DBG_SYSMEM_ (1 << 9)
 
 static double now_ms(void)
 {
@@ -679,10 +686,14 @@ static void write_back(GLIContext c)
         sum_t0 = now;
     else if (now - sum_t0 >= 5000) {
         double s = (now - sum_t0) / 1e3;
-        gli_log("iosurface: last %.1f s: %u frames (%.1f/s), GPU wait at a frame's end %.1f ms average, %.1f ms "
-                "longest", s, sum_frames, sum_frames / s, sum_frames ? sum_wait_ms / sum_frames : 0.0, max_wait_ms);
+        gli_log("iosurface: last %.1f s (%s): %u frames (%.1f/s); at a frame's end %.1f ms average (flush %.1f, GPU "
+                "%.1f), %.1f ms longest",
+                s, (fd_mesa_debug & FD_DBG_SYSMEM_) ? "sysmem" : "gmem", sum_frames, sum_frames / s,
+                sum_frames ? sum_wait_ms / sum_frames : 0.0, sum_frames ? sum_flush_ms / sum_frames : 0.0,
+                sum_frames ? (sum_wait_ms - sum_flush_ms) / sum_frames : 0.0, max_wait_ms);
         sum_frames = 0;
-        sum_wait_ms = max_wait_ms = 0;
+        sum_wait_ms = max_wait_ms = sum_flush_ms = 0;
+        fd_mesa_debug ^= FD_DBG_SYSMEM_;   /* the other way for the next window */
         gli_log("iosurface: last %.1f s: %u readbacks (%.1f/s, %.1f ms each, %u at a delete), %u uploads (%.1f ms each); "
                 "%.0f%% of the time copying",
                 s, sum_rb, sum_rb / s, sum_rb ? sum_rb_ms / sum_rb : 0.0, sum_rb_delete, sum_up,
@@ -750,10 +761,10 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
     }
     /* A scan-out frame must be finished before msmfb flips to it. */
     double w0 = now_ms();
+    ((void (GLAPIENTRYP)(void))P("glFlush"))();
+    sum_flush_ms += now_ms() - w0;
     if (scans[0].res || scans[1].res)
         ((void (GLAPIENTRYP)(void))P("glFinish"))();
-    else
-        ((void (GLAPIENTRYP)(void))P("glFlush"))();
     double w = now_ms() - w0;
     sum_frames++;
     sum_wait_ms += w;
