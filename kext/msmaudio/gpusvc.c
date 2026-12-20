@@ -276,6 +276,8 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
 static uint32_t mb_us[5];               /* MB/s: read, write, copy (cached); WC write, WC read (mem_bench) */
 
 static void bimc_sweep_log(void);
+static int port_kept;
+static uint32_t port_boot_cfg, port_reverted;
 
 static void wait_stat(uint64_t d, int slow)
 {
@@ -300,6 +302,13 @@ static void wait_stat(uint64_t d, int slow)
         "GPU busy %u k cycles",
         waits, (uint32_t)((now - t_last) / 1000000u), sub - sub_last, (uint32_t)(wait_ns / 1000u / waits),
         (uint32_t)(max_ns / 1000u), slept, (uint32_t)(wait_ns / 1000000u), (uint32_t)((busy - busy_last) / 1000u));
+    if (port_kept > 0 && waits && wait_ns / waits > 80000000ull) {
+        gpu_port_cfg(port_boot_cfg);
+        port_kept = 0;
+        port_reverted = (uint32_t)(now / 1000000000ull);
+        LOG("port watchdog: waits averaged %u ms: bimc_gpu back to the boot setting (cfg %03x)",
+            (uint32_t)(wait_ns / waits / 1000000u), port_boot_cfg);
+    }
     static int mb_said;
     if (mb_said < 3)
         bimc_sweep_log();
@@ -551,8 +560,16 @@ static void mem_bench(void)
 #define NPROBE 5
 static const uint32_t probe_cfg[NPROBE] = { 0, 0x10f, 0x107, 0x103, 0x103 };
 static const char *const probe_name[NPROBE] = { "XO", "100", "200", "400", "400 ungated" };
-static uint32_t pr_clk[NPROBE][3], pr_wr[NPROBE], pr_rd[NPROBE], pr_ok[NPROBE];
+static uint32_t pr_clk[NPROBE][3], pr_wr[NPROBE], pr_rd[NPROBE], pr_ok[NPROBE], pr_bw[NPROBE], pr_bok[NPROBE];
 static int pr_n = -1;
+/* Run C29: at 100-400 MHz (set after the GPU's start) a small write landed
+ * in 10 us (5.3 ms at XO) and 1 MB reads took 2.3-4.2 ms (11.4 at XO). But
+ * kept at a faster setting (C24) frames went ~10x slower and the display
+ * black. Now a 1 MB GPU write is tested too, 200 MHz is kept when it passes
+ * everything, and wait_stat's watchdog puts the boot setting back if the
+ * GPU's waits average over 80 ms in a 5 s window. */
+#define PORT_KEEP 2                     /* probe index kept: 200 MHz */
+
 
 static uint32_t timed_submit(struct gbo *ibo, uint32_t bytes, struct gbo *dst, uint64_t limit_ns)
 {
@@ -571,11 +588,22 @@ static uint32_t timed_submit(struct gbo *ibo, uint32_t bytes, struct gbo *dst, u
 static void port_probe(void)
 {
     struct gbo *rd = gpu_bo_new(SWEEP_BYTES, MSM_BO_WC), *wib = gpu_bo_new(PAGE, MSM_BO_WC),
-               *dst = gpu_bo_new(PAGE, MSM_BO_WC);
-    if (!rd || !wib || !dst) {
+               *dst = gpu_bo_new(PAGE, MSM_BO_WC), *bib = gpu_bo_new(SWEEP_BYTES + PAGE, MSM_BO_WC),
+               *big = gpu_bo_new(SWEEP_BYTES, MSM_BO_WC);
+    if (!rd || !wib || !dst || !bib || !big) {
         LOG("port probe: no buffers");
         goto out;
     }
+    /* 16 x PKT3(CP_MEM_WRITE): an address and 16383 words each, ~1 MB */
+    uint32_t *bw = (uint32_t *)bib->va, nb = 0;
+    for (uint32_t p = 0; p < 16; p++) {
+        bw[nb++] = 0xC0000000u | (0x3fffu << 16) | (CP_MEM_WRITE << 8);
+        bw[nb++] = big->phys + p * 16383u * 4u;
+        for (uint32_t k = 0; k < 16383u; k++)
+            bw[nb++] = p * 16383u + k;
+    }
+    flush_dcache((uint32_t)(uintptr_t)bw, nb * 4u, 0);
+    volatile uint32_t *bv = (volatile uint32_t *)big->va;
     uint32_t *ib = (uint32_t *)rd->va;
     for (uint32_t i = 0; i < SWEEP_BYTES / 4u; i += 0x4000u) {
         ib[i] = 0xC0000000u | (0x3ffeu << 16) | (CP_NOP << 8);    /* PKT3(CP_NOP, 0x3fff): 64 KB */
@@ -601,12 +629,19 @@ static void port_probe(void)
         flush_dcache((uint32_t)(uintptr_t)dv, 32, 0);
         pr_ok[i] = dv[0] == 0x5ee00000u + (uint32_t)i;
         pr_rd[i] = pr_wr[i] ? timed_submit(rd, SWEEP_BYTES, NULL, 300000000ull) : 0;
+        bv[16u * 16383u - 1u] = 0;
+        flush_dcache((uint32_t)(uintptr_t)(bv + 16u * 16383u - 1u), 4, 0);
+        __asm__ volatile("dsb sy" ::: "memory");
+        pr_bw[i] = pr_rd[i] ? timed_submit(bib, nb * 4u, big, 300000000ull) : 0;
+        flush_dcache((uint32_t)(uintptr_t)(bv + 16u * 16383u - 1u), 4, 0);
+        pr_bok[i] = bv[16u * 16383u - 1u] == 16u * 16383u - 1u;
         pr_n = i + 1;
         LOG("port probe %s (cfg %03x, gating %x): bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz; write %u us (%s), 1 MB "
             "read %u us",
             probe_name[i], i ? probe_cfg[i] : boot, i == 4 ? 0 : gate, pr_clk[i][0], pr_clk[i][1], pr_clk[i][2],
             pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i]);
-        if (!pr_wr[i] || !pr_rd[i]) {
+        LOG("port probe %s: 1 MB write %u us (%s)", probe_name[i], pr_bw[i], pr_bok[i] ? "landed" : "NOT landed");
+        if (!pr_wr[i] || !pr_rd[i] || !pr_bw[i]) {
             gpu_port_cfg(boot);
             gpu_port_gating(gate);
             gpu_hw_recover();
@@ -614,9 +649,19 @@ static void port_probe(void)
             goto out;
         }
     }
-    gpu_port_cfg(boot);
     gpu_port_gating(gate);
-    LOG("port probe: done, boot setting back (cfg %03x, gating %x)", boot, gate);
+    port_boot_cfg = boot;
+    if (pr_ok[PORT_KEEP] && pr_bok[PORT_KEEP] && pr_wr[PORT_KEEP] < 1000u && pr_bw[PORT_KEEP] < 30000u &&
+        pr_rd[PORT_KEEP] * 2u < pr_rd[0]) {
+        gpu_port_cfg(probe_cfg[PORT_KEEP]);
+        port_kept = PORT_KEEP;
+        LOG("port probe: keeping %s MHz (watchdog: back to cfg %03x if waits average over 80 ms)",
+            probe_name[PORT_KEEP], boot);
+    } else {
+        gpu_port_cfg(boot);
+        port_kept = 0;
+        LOG("port probe: done, boot setting back (cfg %03x, gating %x)", boot, gate);
+    }
 out:
     if (rd)
         gpu_bo_put(rd);
@@ -624,13 +669,20 @@ out:
         gpu_bo_put(wib);
     if (dst)
         gpu_bo_put(dst);
+    if (bib)
+        gpu_bo_put(bib);
+    if (big)
+        gpu_bo_put(big);
 }
 
 static void bimc_sweep_log(void)
 {
     for (int i = 0; i < pr_n; i++)
-        LOG("port probe %s: bimc_gpu %u gfx_tbu %u kHz; write %u us (%s), 1 MB read %u us", probe_name[i],
-            pr_clk[i][0], pr_clk[i][2], pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i]);
+        LOG("port probe %s: bimc_gpu %u gfx_tbu %u kHz; write %u us (%s), 1 MB read %u us, 1 MB write %u us (%s)%s",
+            probe_name[i], pr_clk[i][0], pr_clk[i][2], pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i],
+            pr_bw[i], pr_bok[i] ? "landed" : "NOT landed", i == port_kept ? " KEPT" : "");
+    if (port_reverted)
+        LOG("port watchdog: went back to the boot setting %u s after start", port_reverted);
 }
 
 void gpu_report(void)
