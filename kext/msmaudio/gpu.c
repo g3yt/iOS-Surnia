@@ -803,15 +803,18 @@ static void dump_rows(const char *what, uint32_t phys, volatile uint32_t *v, uin
             any |= w[k] && w[k] != 0xdeafbeadu && (w[k] & 0xffffff00u) != 0xdeadbe00u;
         }
         if (any)
+        {
             IOLog("msmgpu: regs %s %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n", what, phys + 4u * i, w[0], w[1],
                   w[2], w[3], w[4], w[5], w[6], w[7]);
+            IOSleep(50);    /* run C34: a burst of rows overran the kernel's message buffer before syslogd read it */
+        }
     }
 }
 
-static void reg_dump(void)
+void gpu_reg_dump(void)
 {
-    static int done;
-    if (done++ || !h.gpu || !h.gcc)
+    IOLog("msmgpu: regs: dumping (gpu %p, gcc %p, bimc port %p)\n", h.gpu, h.gcc, bimc_m[GFX_QPORT]);
+    if (!h.gpu || !h.gcc)
         return;
     dump_rows("rbbm", 0x01c00000u, h.gpu, 0x110);
     dump_rows("uche", 0x01c03a00u, h.gpu + 0xe80, 0x40);
@@ -829,7 +832,6 @@ static void reg_dump(void)
 void gpu_hw_report(void)
 {
     measure_report();
-    reg_dump();
     IOLog("msmgpu: BIMC gpu port at start: BKE en %08x gp %08x gc %08x thh %08x prio %08x rd %08x\n", qos_start[0],
           qos_start[1], qos_start[2], qos_start[3], qos_start[4], qos_start[5]);
     qos_log("(gpu) now", GFX_QPORT);
