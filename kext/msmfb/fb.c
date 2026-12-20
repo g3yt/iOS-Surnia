@@ -418,9 +418,11 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
  * made them closes (fb_scanout_release).
  */
 static struct fbdev *scan_dev;
-static uint32_t scan_surface[2], scan_next, scan_flips;
+static uint32_t scan_surface[2], scan_flips;
 
-/* in: out[2], out[3] the surface's width and height (must be the display's).
+/* in: out[2], out[3] the surface's width and height (must be the display's),
+ * out[4] the flip buffer to give it when it has none (the claimer knows
+ * which of its surfaces is gone).
  * out: GPU/physical address of the surface's first pixel, row pitch, width,
  * height, flip buffer index. 0, or -1 (no display, another size, or a
  * geometry the plain copy would not do). */
@@ -439,8 +441,7 @@ int fb_scanout_claim(uint32_t surface_id, uint32_t out[5])
     lck_mtx_lock(d->swap_lock);
     int k = surface_id == scan_surface[0] ? 0 : surface_id == scan_surface[1] ? 1 : -1;
     if (k < 0) {
-        k = (int)scan_next;
-        scan_next ^= 1u;
+        k = (int)(out[4] & 1u);
         scan_surface[k] = surface_id;
     }
     out[0] = d->flip_phys[k] + c.dst_off;

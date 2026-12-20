@@ -359,3 +359,21 @@ msmfb's flip buffers.
 - No readback, no copy. Claims end when the GPU client closes. msmfb's slot
   is full to 20 bytes.
 - Off switch: `sudo SURNIA_SCANOUT=off tools/sd_update.sh`.
+
+### Run C7 (2026-12-20): scan-out works, then a non-display surface took a buffer
+
+For the first ~28 s, swaps of backboardd's screen were flips, at 8 us each
+instead of a copy. Then CoreAnimation rendered into another full-screen
+surface it never shows (67). It was paired with flip buffer 1 and pushed out
+the screen's surface 1. Surface 1 went back to copies (93 ms average, up to
+1 s) while its textures kept drawing into buffer 1, which caused the
+corruption. Later CA's pending "error 500" was read as an EGLImage failure,
+which switched scan-out off.
+
+Fixes:
+- Only surfaces seen at a frame's end (0x2c1, the bound draw framebuffer)
+  are paired with a flip buffer.
+- The engine picks the buffer to reuse (the one shown least recently).
+- An evicted surface's textures get their own storage back.
+- A newly paired buffer starts with the surface's pixels.
+- Pending GL errors are drained before the EGLImage bind.

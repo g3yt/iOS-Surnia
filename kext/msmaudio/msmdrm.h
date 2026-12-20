@@ -58,7 +58,7 @@ struct msmgpu_scanout {
     uint32_t surface_id;                    /* in */
     uint32_t handle, pitch;                 /* out */
     uint32_t width, height;                 /* in: the surface's size, which must be the display's */
-    uint32_t index;                         /* out: the flip buffer */
+    uint32_t index;                         /* in: the buffer wanted if new; out: the flip buffer */
 };
 
 #ifndef _DRM_H_                 /* Linux's drm.h (Mesa's drm-uapi) has the same struct */

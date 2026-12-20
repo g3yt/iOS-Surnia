@@ -367,7 +367,7 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
         break;
     }
     case MSMGPU_SEL_GEM_SCANOUT: {
-        uint32_t o[5] = { 0, 0, r.scanout.width, r.scanout.height, 0 };
+        uint32_t o[5] = { 0, 0, r.scanout.width, r.scanout.height, r.scanout.index };
         if (fb_scanout_claim(r.scanout.surface_id, o)) {
             rc = kIOReturnNotFound;
             break;

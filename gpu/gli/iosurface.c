@@ -246,7 +246,15 @@ struct msmgpu_scanout {                 /* kext/msmaudio/msmdrm.h */
 static struct scan {
     uint32_t sid;
     struct pipe_resource *res;
+    unsigned shown;             /* the frame it was last shown at */
 } scans[2];
+/* Surfaces seen as the screen at a frame's end (0x2c1): only those are
+ * scanned out. CoreAnimation also renders full-screen surfaces it never
+ * shows (run C7: surface 67 took a flip buffer from the screen's surface 1,
+ * whose textures went on drawing into it, and the screen went back to
+ * copies). */
+static uint32_t displayed[4];
+static unsigned frames;
 static int scan_failed;                 /* the kernel or Mesa said no: copies from then on */
 
 bool gli_iosurface_get_image(struct pipe_frontend_screen *fs, void *image, struct st_egl_image *out)
@@ -269,6 +277,31 @@ bool gli_iosurface_validate_image(struct pipe_frontend_screen *fs, void *image)
     return (image == &scans[0] && scans[0].res) || (image == &scans[1] && scans[1].res);
 }
 
+static int was_displayed(uint32_t sid)
+{
+    for (int i = 0; i < 4; i++)
+        if (sid && displayed[i] == sid)
+            return 1;
+    return 0;
+}
+
+static void note_displayed(uint32_t sid)
+{
+    if (!sid || was_displayed(sid))
+        return;
+    memmove(&displayed[1], &displayed[0], sizeof displayed - sizeof displayed[0]);
+    displayed[0] = sid;
+}
+
+/* The texture bound to GL_TEXTURE_2D gets storage of its own again, with the
+ * surface's pixels (it was the flip buffer). Lock held. */
+static void unbind_scanout(struct stex *t)
+{
+    t->scanout = 0;
+    t->made = 0;
+    upload(t);
+}
+
 static struct scan *scan_of(uint32_t sid)
 {
     for (int k = 0; k < 2; k++)
@@ -278,7 +311,7 @@ static struct scan *scan_of(uint32_t sid)
 }
 
 /* Pairs surface sid (w x h) with a flip buffer; the scan entry, or NULL. */
-static struct scan *scan_claim(uint32_t sid, int w, int h)
+static struct scan *scan_claim(void *share, uint32_t sid, int w, int h)
 {
     struct scan *sc = scan_of(sid);
     if (sc || scan_failed)
@@ -292,7 +325,9 @@ static struct scan *scan_claim(uint32_t sid, int w, int h)
     struct pipe_screen *ps = gli_pipe_screen();
     if (!ps || gli_drm_fd() < 0)
         return NULL;
-    struct msmgpu_scanout req = { .surface_id = sid, .width = (uint32_t)w, .height = (uint32_t)h };
+    /* new: the buffer whose surface was shown least recently (or none) */
+    unsigned want = !scans[0].res ? 0 : !scans[1].res ? 1 : scans[0].shown <= scans[1].shown ? 0 : 1;
+    struct msmgpu_scanout req = { .surface_id = sid, .width = (uint32_t)w, .height = (uint32_t)h, .index = want };
     int rc = drmCommandWriteRead(gli_drm_fd(), MSMGPU_SEL_GEM_SCANOUT, &req, sizeof req);
     if (rc) {
         static int said;
@@ -324,14 +359,32 @@ static struct scan *scan_claim(uint32_t sid, int w, int h)
     }
     sc = &scans[req.index & 1u];
     if (sc->res) {
-        /* the buffer had another surface: that one goes back to copies */
-        for (unsigned i = 0; i < ntab; i++)
-            if (tab[i].s && tab[i].sid == sc->sid)
-                tab[i].scanout = 0;
+        /* The buffer had another surface: that one's textures get their own
+         * storage back (the ones this share group can reach), else they
+         * would go on drawing into the buffer. */
+        GLint prev = get_int(GL_TEXTURE_BINDING_2D_);
+        unsigned moved = 0, stuck = 0;
+        for (unsigned i = 0; i < ntab; i++) {
+            struct stex *o = &tab[i];
+            if (!o->s || o->sid != sc->sid || !o->scanout)
+                continue;
+            if (o->share == share) {
+                ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, o->name);
+                unbind_scanout(o);
+                moved++;
+            } else {
+                o->scanout = 0;
+                stuck++;
+            }
+        }
+        ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)prev);
+        gli_log("iosurface: flip buffer %u: surface %u leaves it for %u (%u textures moved, %u not reachable)",
+                req.index, sc->sid, sid, moved, stuck);
         pipe_resource_reference(&sc->res, NULL);
     }
     sc->sid = sid;
     sc->res = res;
+    sc->shown = frames;
     gli_log("iosurface: surface %u (%dx%d) renders into flip buffer %u (pitch %u, handle %u): no copies",
             sid, w, h, req.index, req.pitch, req.handle);
     return sc;
@@ -340,8 +393,13 @@ static struct scan *scan_claim(uint32_t sid, int w, int h)
 /* The texture bound to GL_TEXTURE_2D becomes the scan-out memory. */
 static int bind_scanout(struct stex *t, struct scan *sc)
 {
+    /* errors still pending are CoreAnimation's (its "rendering error 500"
+     * is one; run C7 took that one for ours) */
+    GLenum (GLAPIENTRYP get_error)(void) = (GLenum (GLAPIENTRYP)(void))P("glGetError");
+    for (int i = 0; i < 8 && get_error(); i++)
+        ;
     ((void (GLAPIENTRYP)(GLenum, void *))P("glEGLImageTargetTexture2DOES"))(GL_TEXTURE_2D, sc);
-    GLenum e = ((GLenum (GLAPIENTRYP)(void))P("glGetError"))();
+    GLenum e = get_error();
     if (e) {
         gli_log("iosurface: glEGLImageTargetTexture2DOES: error %#x: copies instead", e);
         scan_failed = 1;
@@ -511,12 +569,16 @@ static void h_fb_texture2d(GLIContext c, GLenum fb_target, GLenum attachment, GL
         gli_enter(c);
         pthread_mutex_lock(&lock);
         struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, tex);
-        if (t && !t->scanout && t->fmt == GL_BGRA_EXT_ && t->w >= 320 && t->h >= 320) {
-            struct scan *sc = scan_claim(t->sid, t->w, t->h);
+        if (t && !t->scanout && t->fmt == GL_BGRA_EXT_ && t->w >= 320 && t->h >= 320 && was_displayed(t->sid)) {
+            int fresh = !scan_of(t->sid);
+            struct scan *sc = scan_claim(gli_share_of(c), t->sid, t->w, t->h);
             if (sc) {
                 GLint prev = get_int(GL_TEXTURE_BINDING_2D_);
                 ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, tex);
-                bind_scanout(t, sc);
+                /* a newly paired buffer starts with the surface's pixels:
+                 * CoreAnimation redraws only what changed */
+                if (!bind_scanout(t, sc) && fresh)
+                    upload(t);
                 ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)prev);
             }
         }
@@ -633,6 +695,19 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
     if (n++ < 4 || n % 1000 == 0)
         gli_log("iosurface: end of frame %u (framebuffer %d, token %d, layer %d)", n, v[0], v[1], v[2]);
     gli_enter(c);
+    /* the surface drawn into now is the one about to be shown */
+    GLuint draw = (GLuint)get_int(GL_FRAMEBUFFER_BINDING_);
+    pthread_mutex_lock(&lock);
+    frames++;
+    for (unsigned i = 0; i < ntab; i++)
+        if (tab[i].s && tab[i].fb_ctx == c && tab[i].fbo == draw && draw) {
+            note_displayed(tab[i].sid);
+            for (int k = 0; k < 2; k++)
+                if (scans[k].res && scans[k].sid == tab[i].sid)
+                    scans[k].shown = frames;
+            break;
+        }
+    pthread_mutex_unlock(&lock);
     write_back(c);
     /* A scan-out frame must be finished before msmfb flips to it. */
     if (scans[0].res || scans[1].res)
