@@ -273,7 +273,7 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
  * cycles (RBBM PWR_1) over the window. While the GPU is the bottleneck it is
  * busy through the waits, so busy cycles / wait time ~ its clock.
  */
-static uint32_t sweep_us[4], sweep_khz[4][3], sweep_kept = 0xffu;
+static uint32_t mb_us[5];               /* MB/s: read, write, copy (cached); WC write, WC read (mem_bench) */
 
 static void wait_stat(uint64_t d, int slow)
 {
@@ -298,12 +298,10 @@ static void wait_stat(uint64_t d, int slow)
         "GPU busy %u k cycles",
         waits, (uint32_t)((now - t_last) / 1000000u), sub - sub_last, (uint32_t)(wait_ns / 1000u / waits),
         (uint32_t)(max_ns / 1000u), slept, (uint32_t)(wait_ns / 1000000u), (uint32_t)((busy - busy_last) / 1000u));
-    static int sweep_said;
-    if (sweep_kept != 0xffu && sweep_said++ < 3)
-        LOG("port sweep (1 MB CP read, us; bimc_gpu/gfx_tbu kHz): boot %u (%u/%u), 100 MHz %u (%u/%u), 200 MHz %u "
-            "(%u/%u), 400 MHz %u (%u/%u); kept setting %u",
-            sweep_us[0], sweep_khz[0][0], sweep_khz[0][2], sweep_us[1], sweep_khz[1][0], sweep_khz[1][2], sweep_us[2],
-            sweep_khz[2][0], sweep_khz[2][2], sweep_us[3], sweep_khz[3][0], sweep_khz[3][2], sweep_kept);
+    static int mb_said;
+    if (mb_said++ < 3)
+        LOG("memory (CPU, MB/s): cached read %u, write %u, copy %u; GPU pool (write-combined) write %u, read %u",
+            mb_us[0], mb_us[1], mb_us[2], mb_us[3], mb_us[4]);
     t_last = now;
     busy_last = busy;
     sub_last = sub;
@@ -456,90 +454,80 @@ out:
 }
 
 /*
- * Start-up sweep of the GPU's memory-side clock (run C23): every GPU memory
- * access ran at 200-250 MB/s with gfx3d 400, gmem 400 and bimc 800 MHz
- * measured right and the BIMC port's limiter off. The bimc_gpu RCG (cfg 0:
- * XO) clocks gcc_bimc_gfx/gpu and, measured, the SMMU's gfx_tbu: all at
- * 19.2 MHz. Run C17 set it to 400 MHz once and things got slower, but that
- * was never measured directly. Here: the CP reads a 1 MB command buffer of
- * NOPs (through the same VBIF, TBU and BIMC path as all GPU memory traffic)
- * at XO, 100, 200 and 400 MHz; the fastest is kept only when it is at
- * least 1.5x the XO time, else the boot setting comes back. A hang at any
- * setting: the GPU recovered, the boot setting back, the sweep stopped.
+ * Memory bandwidth as the CPU sees it (run C24). Raising bimc_gpu (runs C17
+ * and C24: the sweep kept a faster setting) made frames ~10x slower and the
+ * display black, so that clock stays as the boot chain left it. The GPU's
+ * reads and writes run at 200-250 MB/s; is the DDR itself that slow? Word
+ * loops (not memcpy) over 4 MB of cached memory, and over 1 MB of the GPU
+ * pool (write-combined to the CPU, as texture uploads write it).
  */
-#define SWEEP_BYTES (1u << 20)
-#define CP_NOP 0x10u
-
-static uint32_t sweep_run(struct gbo *ibo)
+static uint32_t mbps(uint32_t bytes, uint64_t ns)
 {
-    uint32_t best = 0xffffffffu;
-    for (int r = 0; r < 3; r++) {
-        uint32_t off = 0, bytes = SWEEP_BYTES;
-        struct gbo *bos[1] = { ibo };
-        uint64_t t0 = gpu_now_ns();
-        gpu_lock();
-        uint32_t seq = gpu_submit_locked(&ibo, &off, &bytes, 1, bos, 1);
-        gpu_unlock();
-        if (!seq || gpu_wait(seq, t0 + 300000000ull) != kIOReturnSuccess)
-            return 0;
-        uint32_t us = (uint32_t)((gpu_now_ns() - t0) / 1000u);
-        if (us < best)
-            best = us;
-    }
-    return best;
+    return ns ? (uint32_t)((uint64_t)bytes * 1000u / ns) : 0;   /* bytes/ns * 1000 = MB/s */
 }
 
-static void port_sweep(void)
+static uint32_t sum_words(const volatile uint32_t *p, uint32_t n)
 {
-    static const uint32_t cfg[] = { 0, 0x10f, 0x107, 0x103 };   /* XO; gpll0 (800) / 8, / 4, / 2 */
-    static const char *const name[] = { "boot", "100 MHz", "200 MHz", "400 MHz" };
-    struct gbo *ibo = gpu_bo_new(SWEEP_BYTES, MSM_BO_WC);
-    if (!ibo) {
-        LOG("port sweep: no buffer");
-        return;
+    uint32_t s = 0;
+    for (uint32_t i = 0; i < n; i += 8)
+        s += p[i] + p[i + 1] + p[i + 2] + p[i + 3] + p[i + 4] + p[i + 5] + p[i + 6] + p[i + 7];
+    return s;
+}
+
+static void set_words(volatile uint32_t *p, uint32_t n, uint32_t v)
+{
+    for (uint32_t i = 0; i < n; i += 8) {
+        p[i] = v; p[i + 1] = v; p[i + 2] = v; p[i + 3] = v;
+        p[i + 4] = v; p[i + 5] = v; p[i + 6] = v; p[i + 7] = v;
     }
-    uint32_t *ib = (uint32_t *)ibo->va;
-    for (uint32_t i = 0; i < SWEEP_BYTES / 4u; i += 0x4000u) {
-        ib[i] = 0xC0000000u | (0x3ffeu << 16) | (CP_NOP << 8);   /* PKT3(CP_NOP, 0x3fff): 64 KB */
-        for (uint32_t k = 1; k < 0x4000u; k++)
-            ib[i + k] = 0;
+}
+
+static void copy_words(volatile uint32_t *d, const volatile uint32_t *s, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i += 8) {
+        d[i] = s[i]; d[i + 1] = s[i + 1]; d[i + 2] = s[i + 2]; d[i + 3] = s[i + 3];
+        d[i + 4] = s[i + 4]; d[i + 5] = s[i + 5]; d[i + 6] = s[i + 6]; d[i + 7] = s[i + 7];
     }
-    flush_dcache((uint32_t)(uintptr_t)ib, SWEEP_BYTES, 0);
-    __asm__ volatile("dsb sy" ::: "memory");
-    uint32_t boot = gpu_port_cfg(0), us[4] = { 0, 0, 0, 0 }, khz[3];   /* reads the boot CFG (XO either way) */
-    int best = 0;
-    for (int i = 0; i < 4; i++) {
-        gpu_port_cfg(i ? cfg[i] : boot);
-        IODelay(50);
-        gpu_port_clocks(khz);
-        us[i] = sweep_run(ibo);
-        sweep_us[i] = us[i];
-        sweep_khz[i][0] = khz[0];
-        sweep_khz[i][1] = khz[1];
-        sweep_khz[i][2] = khz[2];
-        LOG("port sweep %s (cfg %03x): bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz; 1 MB CP read %u us (%u MB/s)",
-            name[i], i ? cfg[i] : boot, khz[0], khz[1], khz[2], us[i], us[i] ? (uint32_t)(1000000u / us[i]) : 0);
-        if (!us[i]) {
-            LOG("port sweep: the GPU did not finish at %s; recovering, boot setting back", name[i]);
-            gpu_port_cfg(boot);
-            gpu_hw_recover();
-            sweep_kept = 0;
-            gpu_bo_put(ibo);
-            return;
-        }
-        if (us[i] < us[best])
-            best = i;
+}
+
+static volatile uint32_t mb_sink;
+
+static void mem_bench(void)
+{
+    enum { BIG = 4u << 20, WCB = 1u << 20 };
+    volatile uint32_t *c = IOMalloc(BIG);
+    if (c) {
+        set_words(c, BIG / 4u, 1);
+        uint64_t t0 = gpu_now_ns();
+        for (int r = 0; r < 4; r++)
+            mb_sink += sum_words(c, BIG / 4u);
+        uint64_t t1 = gpu_now_ns();
+        for (int r = 0; r < 4; r++)
+            set_words(c, BIG / 4u, (uint32_t)r);
+        uint64_t t2 = gpu_now_ns();
+        for (int r = 0; r < 4; r++)
+            copy_words(c + BIG / 8u, c, BIG / 8u);
+        uint64_t t3 = gpu_now_ns();
+        mb_us[0] = mbps(4u * BIG, t1 - t0);
+        mb_us[1] = mbps(4u * BIG, t2 - t1);
+        mb_us[2] = mbps(4u * (BIG / 2u), t3 - t2);   /* bytes copied */
+        IOFree((void *)c, BIG);
     }
-    if (best && us[best] * 3u < us[0] * 2u) {
-        gpu_port_cfg(cfg[best]);
-        sweep_kept = (uint32_t)best;
-        LOG("port sweep: keeping %s (%u us vs %u at boot)", name[best], us[best], us[0]);
-    } else {
-        gpu_port_cfg(boot);
-        sweep_kept = 0;
-        LOG("port sweep: boot setting kept (best %s %u us, boot %u us)", name[best], us[best], us[0]);
+    struct gbo *w = gpu_bo_new(WCB, MSM_BO_WC);
+    if (w) {
+        volatile uint32_t *p = (volatile uint32_t *)w->va;
+        uint64_t t0 = gpu_now_ns();
+        for (int r = 0; r < 4; r++)
+            set_words(p, WCB / 4u, (uint32_t)r);
+        uint64_t t1 = gpu_now_ns();
+        mb_sink += sum_words(p, WCB / 16u);     /* 256 KB: uncached reads are slow */
+        uint64_t t2 = gpu_now_ns();
+        mb_us[3] = mbps(4u * WCB, t1 - t0);
+        mb_us[4] = mbps(WCB / 4u, t2 - t1);
+        gpu_bo_put(w);
     }
-    gpu_bo_put(ibo);
+    LOG("memory (CPU, MB/s): cached read %u, write %u, copy %u; GPU pool (write-combined) write %u, read %u",
+        mb_us[0], mb_us[1], mb_us[2], mb_us[3], mb_us[4]);
 }
 
 void gpu_report(void)
@@ -578,8 +566,7 @@ static int gsvc_start(struct gsvc *s, void *provider)
 #else
     LOG("smmu: not tried (built with NO_SMMU)");
 #endif
-    if (g.selftest == 1)
-        port_sweep();
+    mem_bench();
     gpu_report();
     IOService_registerService(s, 0);
     return 1;
