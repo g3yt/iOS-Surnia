@@ -572,6 +572,9 @@ EXPORT int gliSetInteger(GLIContext c, GLint pname, const GLint *value)
         return gli_iosurface_attach(c, value);
     case 0x399:
         return gli_iosurface_invert(c, value);
+    case 0x2c1:                 /* swap notification: the end of a CoreAnimation frame */
+        gli_iosurface_end_frame(c, value);
+        return GLI_OK;
     default:
         if (others++ < 16)
             gli_log("gliSetInteger %#x (%d): ignored", pname, value[0]);

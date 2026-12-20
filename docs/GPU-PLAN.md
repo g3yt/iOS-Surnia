@@ -316,3 +316,20 @@ flip buffer on each swap. The GPU SMMU therefore has to translate. The stages:
 - **N4:** CAEAGLLayer apps render straight into their layer's surface;
   later, MDP scan-out directly from the surface (MDP SMMU), with no msmfb
   copy.
+
+### Runs N1b/C4 (2026-12-20): SMMU translating; why backboardd showed so few frames
+
+- **N1b:** with its clocks voted on (N1a panicked reading the unclocked
+  banks), the GPU SMMU translates: the GPU's write to a remapped page
+  landed in the target page, there were no faults, and everything ran with
+  translation on (state 1).
+- **The stall was not shader compiles.** GL calls took 0-3% of backboardd's time,
+  with about 50-85 draws every 5 s, yet only one glFlush and about 10 black
+  swaps. CoreAnimation ends a GPU frame with OpenGLES's
+  `swapNotification:forTransaction:onLayer:`, which reaches the engine as
+  `gliSetInteger 0x2c1 {framebuffer id, swap token, layer}` (OpenGLES calls
+  IOMobileFramebufferSwapSignal itself only when the engine does not take
+  notifications). Apple's driver submits the frame there and signals the
+  swap on GPU completion; the engine ignored it, so frames were never
+  delivered. Now 0x2c1 is the end of a frame: drawn surfaces are delivered,
+  then glFlush (msmfb flips at SwapEnd and needs no signal).

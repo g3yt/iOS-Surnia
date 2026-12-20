@@ -462,6 +462,25 @@ static void h_finish(GLIContext c)
     o_finish(c);
 }
 
+/*
+ * gliSetInteger 0x2c1, OpenGLES's swapNotification:forTransaction:onLayer:
+ * (and sendNotification:, for IOSurfaceAccelerator tokens): {framebuffer id,
+ * swap token, layer}. CoreAnimation sends it at the end of each frame
+ * instead of a glFlush: Apple's driver submits the frame there and signals
+ * the display's swap when the GPU is done. Here: the frame goes to the GPU
+ * and drawn surfaces are delivered before this returns, ahead of the swap
+ * (msmfb flips at SwapEnd and needs no signal).
+ */
+void gli_iosurface_end_frame(GLIContext c, const GLint *v)
+{
+    static unsigned n;
+    if (n++ < 4 || n % 1000 == 0)
+        gli_log("iosurface: end of frame %u (framebuffer %d, token %d, layer %d)", n, v[0], v[1], v[2]);
+    gli_enter(c);
+    write_back(c);
+    ((void (GLAPIENTRYP)(void))P("glFlush"))();
+}
+
 /* Called by gli_fill_dispatch's caller after the dispatch is filled. */
 void gli_iosurface_fill(void **d)
 {
