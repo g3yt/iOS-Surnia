@@ -495,6 +495,6 @@ int main(void)
             have = 1;
         }
         report_counts();
-        usleep(8000);
+        /* the read waits in the kernel for the next report (version 2) */
     }
 }

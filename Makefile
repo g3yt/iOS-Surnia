@@ -180,7 +180,7 @@ KEXT_OBJS := $(addprefix $(OUT)/kext/,$(KEXT_C:.c=.o)) $(addprefix $(OUT)/kext/s
 # (fb.c's put_layer), AES and the SD transfers (sdhc, aesdev) keep -O2. -Os comes
 # after -O2 and wins. armv7ve: the A53 divides in hardware, so no libgcc
 # __udivsi3/__divsi3 (1.4 KB).
-KEXT_SMALL := uc.c kmod.c iomap.c tscore.c ts.c tsuc.c rpmcore.c rpm.c qup.c bl.c bat.c fbcore.c sdcore.c sdblk.c
+KEXT_SMALL := fb.c uc.c kmod.c iomap.c tscore.c ts.c tsuc.c rpmcore.c rpm.c qup.c bl.c bat.c fbcore.c sdcore.c sdblk.c
 $(addprefix $(OUT)/kext/,$(KEXT_SMALL:.c=.o)) $(addprefix $(OUT)/kext/shim_,$(KEXT_SHIM:.c=.o)): KEXT_OPT := -Os
 KEXT_LIBGCC := $(shell $(CC) $(KEXT_ARCH) -print-libgcc-file-name)
 KEXT_HDRS := $(wildcard $(KEXT_DIR)/*.h) $(INC)/fbmem.h $(INC)/mdp.h $(INC)/soc.h $(INC)/lib.h

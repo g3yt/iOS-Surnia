@@ -14,7 +14,10 @@
 #include <stdint.h>
 
 #define MTS_SEL_READ      0u
-#define MTS_REPORT_VERSION 1u
+/* 2: MTS_SEL_READ returns the reports in order, each once (16 queued),
+ * and waits for the next when none is new (an interrupted wait returns the
+ * latest state again) */
+#define MTS_REPORT_VERSION 2u
 #define MTS_MAX_CONTACTS  10u
 
 /* buttons */

@@ -59,7 +59,23 @@ struct ts_state {
     uint8_t ready;             /* bring-up done: max_x/max_y valid */
     /* log pacing */
     uint32_t logged;
+    /* the reports not yet read, oldest first (under lock): a tap's down and
+     * up both reach the daemon even when they come between two of its reads */
+    struct mts_report q[16];
+    uint32_t qhead, qtail;
 };
+
+static void fill_report(struct ts_state *s, struct mts_report *r);
+
+/* A new state: queued for the reader, who is woken. Lock held. */
+static void push_report(struct ts_state *s)
+{
+    s->seq++;
+    fill_report(s, &s->q[s->qhead++ % 16u]);
+    if (s->qhead - s->qtail > 16u)
+        s->qtail = s->qhead - 16u;     /* the oldest goes */
+    IOLockWakeup(s->lock, &s->qhead, 0);
+}
 
 struct mts {
     vfn *vptr;
@@ -357,7 +373,7 @@ static void ts_report(struct ts_state *s)
     for (unsigned i = 0; i < n; i++)
         s->c[i] = c[i];
     s->n = n;
-    s->seq++;
+    push_report(s);
     ts_log(s, before);
     lck_mtx_unlock(s->lock);
 }
@@ -389,7 +405,7 @@ static void poll_buttons(struct ts_state *s)
     lck_mtx_lock(s->lock);
     LOG("buttons %02x -> %02x", s->buttons, b);
     s->buttons = b;
-    s->seq++;
+    push_report(s);
     lck_mtx_unlock(s->lock);
 }
 
@@ -419,13 +435,25 @@ static void ts_thread(void *arg, int wait_result)
     }
 }
 
-/* The latest state, for the user client (tsuc.c). */
+/* The next report, in order, for the user client (tsuc.c): waits for one. */
 void ts_copy_report(void *svc, struct mts_report *r)
 {
     struct ts_state *s = &((struct mts *)svc)->s;
+    lck_mtx_lock(s->lock);
+    while (s->qtail == s->qhead)
+        if (IOLockSleep(s->lock, &s->qhead, 1) != 0) {     /* interrupted */
+            fill_report(s, r);
+            lck_mtx_unlock(s->lock);
+            return;
+        }
+    *r = s->q[s->qtail++ % 16u];
+    lck_mtx_unlock(s->lock);
+}
+
+static void fill_report(struct ts_state *s, struct mts_report *r)
+{
     bzero(r, sizeof(*r));
     r->version = MTS_REPORT_VERSION;
-    lck_mtx_lock(s->lock);
     r->seq = s->seq;
     r->ready = s->ready;
     if (s->ready) {
@@ -442,7 +470,6 @@ void ts_copy_report(void *svc, struct mts_report *r)
         r->c[i].x = s->c[i].x;
         r->c[i].y = s->c[i].y;
     }
-    lck_mtx_unlock(s->lock);
 }
 
 /* ---- IOService ---- */
