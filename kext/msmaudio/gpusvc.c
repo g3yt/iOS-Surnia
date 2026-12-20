@@ -267,50 +267,65 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
     return seq;
 }
 
+/*
+ * Wait statistics, every 5 s with waits: how long waits took, how many
+ * outlasted the 1 ms spin, the submits in the window, and the GPU's busy
+ * cycles (RBBM PWR_1) over the window. While the GPU is the bottleneck it is
+ * busy through the waits, so busy cycles / wait time ~ its clock.
+ */
+static void wait_stat(uint64_t d, int slow)
+{
+    static uint32_t waits, slept, sub_last;
+    static uint64_t wait_ns, max_ns, t_last, busy_last;
+    uint64_t now = gpu_now_ns();
+    if (!t_last) {
+        t_last = now;
+        busy_last = gpu_hw_busy_cycles();
+        sub_last = gpu_hw_submitted();
+    }
+    waits++;
+    slept += (uint32_t)slow;
+    wait_ns += d;
+    if (d > max_ns)
+        max_ns = d;
+    if (now - t_last < 5000000000ull)
+        return;
+    uint64_t busy = gpu_hw_busy_cycles();
+    uint32_t sub = gpu_hw_submitted();
+    LOG("waits: %u in %u ms (%u submits): %u us on average, %u us longest, %u past the 1 ms spin, %u ms waiting; "
+        "GPU busy %u k cycles",
+        waits, (uint32_t)((now - t_last) / 1000000u), sub - sub_last, (uint32_t)(wait_ns / 1000u / waits),
+        (uint32_t)(max_ns / 1000u), slept, (uint32_t)(wait_ns / 1000000u), (uint32_t)((busy - busy_last) / 1000u));
+    t_last = now;
+    busy_last = busy;
+    sub_last = sub;
+    waits = slept = 0;
+    wait_ns = max_ns = 0;
+}
+
 IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
 {
     if (gpu_retired(seq))
         return kIOReturnSuccess;
     uint64_t start = gpu_now_ns();
-    /* Spin up to 20 ms: a frame's GPU work fits, and a sleep here may last a
-     * scheduler tick (run C15: every frame waited 19-34 ms, alike for GMEM
-     * and sysmem rendering). Timed: every 500 waits, their average and how
-     * many needed the sleeps. */
-    static uint32_t waits, slept;
-    static uint64_t wait_ns, max_ns, t_last, busy_last;
-    for (int i = 0; i < 2000; i++) {
+    /* Spin 1 ms, then sleep in 1 ms steps. Run C16 spun up to 20 ms: waits
+     * took as long as with sleeps (~27 ms: the GPU's own time), and the spin
+     * only took a CPU from CoreAnimation and the apps. */
+    for (int i = 0; i < 100; i++) {
         if (gpu_retired(seq)) {
-            uint64_t d = gpu_now_ns() - start;
-            wait_ns += d;
-            if (d > max_ns)
-                max_ns = d;
-            if (++waits % 500 == 0) {
-                /* the GPU's busy cycles over the same span: busy MHz =
-                 * cycles per microsecond of wall time */
-                uint64_t now = gpu_now_ns(), busy = gpu_hw_busy_cycles();
-                uint32_t span_ms = t_last ? (uint32_t)((now - t_last) / 1000000u) : 0;
-                uint32_t mcyc = t_last ? (uint32_t)((busy - busy_last) / 1000000u) : 0;
-                LOG("waits: last 500 took %u us on average, %u us longest; %u past the 20 ms spin; "
-                    "GPU busy %u M cycles in %u ms (%u M in the waits' %u ms)",
-                    (uint32_t)(wait_ns / 500000u), (uint32_t)(max_ns / 1000u), slept, mcyc, span_ms,
-                    span_ms ? (uint32_t)((uint64_t)mcyc * (wait_ns / 1000000u) / span_ms) : 0,
-                    (uint32_t)(wait_ns / 1000000u));
-                t_last = now;
-                busy_last = busy;
-                wait_ns = max_ns = 0;
-                slept = 0;
-            }
+            wait_stat(gpu_now_ns() - start, 0);
             return kIOReturnSuccess;
         }
         if (!(i & 15) && gpu_now_ns() >= deadline_ns)
             return kIOReturnTimeout;    /* a "busy?" poll (zero timeout): no spin */
         IODelay(10);
     }
-    slept++;
     for (;;) {
         uint64_t now = gpu_now_ns();
-        if (gpu_retired(seq))
+        if (gpu_retired(seq)) {
+            wait_stat(now - start, 1);
             return kIOReturnSuccess;
+        }
         if (now >= deadline_ns)
             return kIOReturnTimeout;
         if (now - start > 2000000000ull && g.dumped_seq != seq) {

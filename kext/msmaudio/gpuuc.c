@@ -68,6 +68,7 @@ static const struct { uint8_t in, out; } shape[MSMGPU_SEL_COUNT] = {
     [MSMGPU_SEL_GEM_CLOSE] = { sizeof(struct drm_gem_close), 0 },
     [MSMGPU_SEL_VERSION] = { 0, 1 },
     [MSMGPU_SEL_GEM_SCANOUT] = { sizeof(struct msmgpu_scanout), 1 },
+    [MSMGPU_SEL_SCANOUT_SYNC] = { sizeof(struct msmgpu_scanout_sync), 0 },
 };
 
 static struct gbo *lookup(struct guc *u, uint32_t h)
@@ -273,6 +274,7 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
         struct drm_gem_close close;
         struct msmgpu_version version;
         struct msmgpu_scanout scanout;
+        struct msmgpu_scanout_sync ssync;
         uint32_t id;
     } r;
     uint32_t in = shape[sel].in;
@@ -391,6 +393,16 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
         r.scanout.index = o[4];
         break;
     }
+    case MSMGPU_SEL_SCANOUT_SYNC:
+        if (!u->scanout || r.ssync.index > 1u) {
+            rc = kIOReturnBadArgument;
+            break;
+        }
+        if (r.ssync.op == 0)
+            fb_scanout_wait(r.ssync.index);
+        else
+            fb_scanout_fence(r.ssync.index, gpu_last_submitted(), gpu_retired);
+        break;
     case MSMGPU_SEL_VERSION:
         r.version.major = MSMGPU_VERSION_MAJOR;
         r.version.minor = MSMGPU_VERSION_MINOR;

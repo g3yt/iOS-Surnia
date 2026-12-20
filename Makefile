@@ -249,7 +249,7 @@ $(OUT)/audio/gpufw.h: $(GPU_FW) tools/bin2h.py | $(OUT)/audio
 $(OUT)/audio/gpu.o: $(OUT)/audio/gpufw.h
 # The audio kext calls the display kext's SPMI driver (one arbiter lock for
 # both) by address: both kexts are prelinked at fixed addresses.
-AUDIO_FB_SYMS := spmi_read spmi_write rpm_vote fb_scanout_claim fb_scanout_release
+AUDIO_FB_SYMS := spmi_read spmi_write rpm_vote fb_scanout_claim fb_scanout_release fb_scanout_fence fb_scanout_wait
 $(OUT)/audio/imports.ld: $(AUDIO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf tools/fbsyms.py
 	$(NM) -u $(AUDIO_OBJS) > $(OUT)/audio/undefined.txt
 	$(NM) --defined-only $(AUDIO_OBJS) > $(OUT)/audio/defined.txt

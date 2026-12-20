@@ -127,6 +127,14 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         else
             rm -f "$VOL/private/var/surnia-gl-noscanout"
         fi
+        # `SURNIA_PIPELINE=off`: each scan-out frame is finished (glFinish)
+        # before its swap, as before run C19, instead of msmfb flipping once
+        # the GPU is done while the CPU builds the next frame.
+        if [ "${SURNIA_PIPELINE:-on}" = off ]; then
+            touch "$VOL/private/var/surnia-gl-nopipeline"
+        else
+            rm -f "$VOL/private/var/surnia-gl-nopipeline"
+        fi
         if [ "${SURNIA_CA_GPU:-on}" = off ]; then
             printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
         else

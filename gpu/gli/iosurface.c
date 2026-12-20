@@ -253,6 +253,14 @@ static void readback(struct stex *t)
 struct msmgpu_scanout {                 /* kext/msmaudio/msmdrm.h */
     uint32_t surface_id, handle, pitch, width, height, index;
 };
+/* Pipelined frames (run C19): op 0 waits until flip buffer `index` is off
+ * the screen and the previous frame's flip is done; op 1 marks the frame
+ * just submitted for it, and msmfb flips when the GPU has finished it. */
+#define MSMGPU_SEL_SCANOUT_SYNC 0x43
+struct msmgpu_scanout_sync {
+    uint32_t index, op;
+};
+static int pipelined = -1;      /* -1: not yet checked */
 static struct scan {
     uint32_t sid;
     struct pipe_resource *res;
@@ -759,12 +767,42 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
             try_scanout(c, t);
         pthread_mutex_unlock(&lock);
     }
-    /* A scan-out frame must be finished before msmfb flips to it. */
+    /* A scan-out frame must be finished before msmfb flips to it. Pipelined
+     * (the default): the frame goes to the GPU once its buffer is off the
+     * screen, and msmfb flips when the GPU is done, so the CPU builds the
+     * next frame while the GPU draws this one. Otherwise glFinish here, which
+     * kept the CPU idle for the GPU's 15-37 ms each frame (runs C13-C18). */
+    if (pipelined < 0) {
+        pipelined = access("/private/var/surnia-gl-nopipeline", F_OK) != 0;
+        gli_log("iosurface: scan-out frames %s", pipelined ? "pipelined (flip when the GPU is done)"
+                                                           : "finished before the swap (glFinish)");
+    }
+    int k = -1;
+    if (shown && pipelined == 1)
+        for (int i = 0; i < 2; i++)
+            if (scans[i].res && scans[i].sid == shown)
+                k = i;
     double w0 = now_ms();
+    if (k >= 0) {
+        struct msmgpu_scanout_sync ss = { .index = (uint32_t)k, .op = 0 };
+        if (drmCommandWrite(gli_drm_fd(), MSMGPU_SEL_SCANOUT_SYNC, &ss, sizeof ss)) {
+            gli_log("iosurface: scan-out sync refused: frames finished before the swap from now on");
+            pipelined = 0;
+            k = -1;
+        }
+    }
+    double f0 = now_ms();
     ((void (GLAPIENTRYP)(void))P("glFlush"))();
-    sum_flush_ms += now_ms() - w0;
-    if (scans[0].res || scans[1].res)
+    sum_flush_ms += now_ms() - f0;
+    if (k >= 0) {
+        struct msmgpu_scanout_sync ss = { .index = (uint32_t)k, .op = 1 };
+        if (drmCommandWrite(gli_drm_fd(), MSMGPU_SEL_SCANOUT_SYNC, &ss, sizeof ss)) {
+            pipelined = 0;
+            ((void (GLAPIENTRYP)(void))P("glFinish"))();
+        }
+    } else if (scans[0].res || scans[1].res) {
         ((void (GLAPIENTRYP)(void))P("glFinish"))();
+    }
     double w = now_ms() - w0;
     sum_frames++;
     sum_wait_ms += w;

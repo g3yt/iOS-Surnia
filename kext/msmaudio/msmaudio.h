@@ -44,6 +44,8 @@ void gpu_report(void);
 /* kext/msmfb/fb.c (called by address, Makefile AUDIO_FB_SYMS) */
 int fb_scanout_claim(uint32_t surface_id, uint32_t out[5]);
 void fb_scanout_release(void);
+void fb_scanout_fence(uint32_t k, uint32_t seq, int (*retired)(uint32_t));
+void fb_scanout_wait(uint32_t k);
 
 /* smmu.c: the GPU SMMU (translation for non-contiguous memory) */
 int gpu_smmu_prepare(void);

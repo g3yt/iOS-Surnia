@@ -260,6 +260,8 @@ static uint32_t abs_us(uint64_t abs)
     return (uint32_t)(ns / 1000u);
 }
 
+static uint32_t scan_flips, scan_deferred;     /* scan-out swaps; of them, flipped after the GPU finished */
+
 static void swap_stats(uint64_t wait, uint64_t copy)
 {
     st.wait += wait;
@@ -269,8 +271,10 @@ static void swap_stats(uint64_t wait, uint64_t copy)
     if (++st.n < SWAP_STATS)
         return;
     if (st.logs < 30) {
-        IOLog("msmfb: last %u swaps: copy %u us average, %u us longest; waited %u us average for a buffer\n",
-              st.n, abs_us(st.copy) / st.n, abs_us(st.copy_max), abs_us(st.wait) / st.n);
+        IOLog("msmfb: last %u swaps: copy %u us average, %u us longest; waited %u us average for a buffer; "
+              "%u scanned out (%u flipped later, when the GPU was done)\n",
+              st.n, abs_us(st.copy) / st.n, abs_us(st.copy_max), abs_us(st.wait) / st.n, scan_flips, scan_deferred);
+        scan_flips = scan_deferred = 0;
         st.logs++;
     }
     st.n = 0;
@@ -418,7 +422,55 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
  * made them closes (fb_scanout_release).
  */
 static struct fbdev *scan_dev;
-static uint32_t scan_surface[2], scan_flips;
+static uint32_t scan_surface[2];
+/* Pipelined frames (run C19): the engine submits a frame without waiting
+ * for the GPU and gives its fence here; the swap flips once the fence has
+ * retired (at once, or from the vsync timer or the next wait). */
+static uint32_t scan_fence[2];
+static int (*scan_retired)(uint32_t);
+static int scan_pend;           /* 1 + the buffer whose flip waits for its fence */
+
+
+static int scan_ready(int k)
+{
+    return !scan_retired || !scan_fence[k] || scan_retired(scan_fence[k]);
+}
+
+/* Under swap_lock. */
+static void scan_flip_pending(struct fbdev *d)
+{
+    if (scan_pend && scan_ready(scan_pend - 1)) {
+        flip_to(d, scan_pend - 1, MDP_UNPACK_XRGB8888);
+        scan_pend = 0;
+    }
+}
+
+/* msmaudio: buffer k's frame was submitted up to GPU fence seq. */
+void fb_scanout_fence(uint32_t k, uint32_t seq, int (*retired)(uint32_t))
+{
+    scan_retired = retired;
+    scan_fence[k & 1u] = seq;
+}
+
+/* msmaudio, before a frame into buffer k is submitted: the previous frame's
+ * flip done, and k off the screen (up to ~50 ms, then on regardless). */
+void fb_scanout_wait(uint32_t k)
+{
+    struct fbdev *d = scan_dev;
+    if (!d)
+        return;
+    for (int i = 0; i < 50; i++) {
+        lck_mtx_lock(d->swap_lock);
+        scan_flip_pending(d);
+        int pend = scan_pend;
+        if (!pend)
+            wait_released(d, (int)(k & 1u));
+        lck_mtx_unlock(d->swap_lock);
+        if (!pend)
+            return;
+        IOSleep(1);
+    }
+}
 
 /* in: out[2], out[3] the surface's width and height (must be the display's),
  * out[4] the flip buffer to give it when it has none (the claimer knows
@@ -458,6 +510,8 @@ int fb_scanout_claim(uint32_t surface_id, uint32_t out[5])
 void fb_scanout_release(void)
 {
     scan_surface[0] = scan_surface[1] = 0;
+    scan_fence[0] = scan_fence[1] = 0;
+    scan_pend = 0;
 }
 
 IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
@@ -477,8 +531,18 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
     IOReturn r = kIOReturnSuccess;
     int k = base < 0 || fb_extra_layers(&s, base) || !s.surface[base] ? -1
           : s.surface[base] == scan_surface[0] ? 0 : s.surface[base] == scan_surface[1] ? 1 : -1;
-    if (k >= 0) {               /* the GPU already drew it there */
-        flip_to(d, k, unpack);
+    if (k >= 0) {               /* the GPU drew (or is drawing) it there */
+        /* With vsync notifications on, the vsync timer flips once the fence
+         * retires; without, nothing would: wait here (up to 50 ms). */
+        for (int i = 0; i < 50 && !d->timer_on && !scan_ready(k); i++)
+            IOSleep(1);
+        if (scan_ready(k) || !d->timer_on) {
+            flip_to(d, k, unpack);
+            scan_pend = 0;
+        } else {
+            scan_pend = k + 1;  /* flipped when its fence retires */
+            scan_deferred++;
+        }
         scan_flips++;
         swap_stats(t1 - t0, mach_absolute_time() - t1);
         lck_mtx_unlock(d->swap_lock);
@@ -576,6 +640,11 @@ static void vsync_fire(void *owner, void *sender)
     if (any)
         IOTimerEventSource_setTimeoutUS(d->timer, (uint32_t)(FRAME_NS / 1000u));
     lck_mtx_unlock(d->lock);
+    if (scan_pend) {
+        lck_mtx_lock(d->swap_lock);
+        scan_flip_pending(d);
+        lck_mtx_unlock(d->swap_lock);
+    }
 }
 
 /* A client turned vsync notifications on or off (caller holds d->lock). */

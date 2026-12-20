@@ -24,6 +24,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -280,6 +281,91 @@ static int round_trip(int w, int h, int frames)
     return 0;
 }
 
+/*
+ * GPU throughput, no IOSurfaces (no copies): a 640x1136 RGBA texture as the
+ * target, another as the source. Each test runs `n` times inside one frame,
+ * then glFinish; the time per item and the pixel rate. CoreAnimation's
+ * frames waited 20-30 ms for the GPU for 10-30 draws (runs C13-C18): is the
+ * GPU that slow per pixel, or is that much drawn?
+ */
+static void bench_one(const char *what, int n, int w, int h, int blend, int clear, GLuint fb, GLuint src)
+{
+    static const GLfloat quad[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glViewport(0, 0, w, h);
+    glUseProgram(prog);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, src);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+    glEnableVertexAttribArray(0);
+    if (blend) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+        glDisable(GL_BLEND);
+    }
+    glFinish();
+    double best = 1e9, sum = 0;
+    for (int rep = 0; rep < 5; rep++) {
+        double t0 = now_ms();
+        for (int i = 0; i < n; i++) {
+            if (clear) {
+                glClearColor(i & 1, 0, 0, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+            } else {
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+        }
+        glFinish();
+        double dt = now_ms() - t0;
+        sum += dt;
+        if (dt < best)
+            best = dt;
+    }
+    glDisable(GL_BLEND);
+    double per = n ? best / n : best;
+    say("   %-34s %2d in a frame: %6.2f ms each (best of 5; average frame %.1f ms)%s%.0f Mpixel/s", what, n, per,
+        sum / 5, n ? ", " : "", n ? (double)w * h / (per * 1000.0) : 0.0);
+}
+
+static void bench(void)
+{
+    const int w = 640, h = 1136;
+    say("GPU benchmark, %dx%d RGBA, no IOSurfaces:", w, h);
+    GLuint tex[2], fb;
+    glGenTextures(2, tex);
+    uint32_t *px = malloc((size_t)w * h * 4);
+    for (int i = 0; px && i < w * h; i++)
+        px[i] = 0x80402010u ^ (uint32_t)(i * 2654435761u);
+    for (int k = 0; k < 2; k++) {
+        glBindTexture(GL_TEXTURE_2D, tex[k]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, k ? NULL : px);
+    }
+    free(px);
+    glGenFramebuffers(1, &fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[1], 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        say("   FAIL: benchmark framebuffer incomplete");
+        failures++;
+        return;
+    }
+    bench_one("empty frame (submit + wait)", 0, w, h, 0, 0, fb, tex[0]);
+    bench_one("clear, full screen", 1, w, h, 0, 1, fb, tex[0]);
+    bench_one("clear, full screen", 10, w, h, 0, 1, fb, tex[0]);
+    bench_one("textured quad, full screen", 1, w, h, 0, 0, fb, tex[0]);
+    bench_one("textured quad, full screen", 10, w, h, 0, 0, fb, tex[0]);
+    bench_one("blended quad, full screen", 10, w, h, 1, 0, fb, tex[0]);
+    bench_one("textured quad, 64x64", 10, 64, 64, 0, 0, fb, tex[0]);
+    check_gl("benchmark");
+    glDeleteFramebuffers(1, &fb);
+    glDeleteTextures(2, tex);
+}
+
 int main(void)
 {
     out = fopen(LOGFILE, "w");
@@ -317,6 +403,7 @@ int main(void)
 
     round_trip(64, 64, 0);
     round_trip(640, 1136, 20);
+    bench();
     say("iosurftest: %s (%d failures)", failures ? "FAILED" : "ALL OK", failures);
     return failures != 0;
 }

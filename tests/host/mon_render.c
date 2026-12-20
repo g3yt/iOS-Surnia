@@ -301,7 +301,8 @@ long sys7(long num, long a0, long a1, long a2, long a3, long a4, long a5, long a
         return fake_proc_info(a0, a1, a2, (uint8_t *)a5, a6);
     case SYS_stack_snapshot: {
         long n = fake_stackshot((uint8_t *)a1, (uint32_t)a2);
-        rounds_seen++;
+        if ((int)a0 == -1)
+            rounds_seen++;      /* a round's; the profiler's are of one pid */
         return n;
     }
     case SYS_getdirentries: {

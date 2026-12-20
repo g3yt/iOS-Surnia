@@ -857,6 +857,150 @@ static void list_crashes(void)
 
 /* ---- rounds ---- */
 
+/* ---- profile: where the CPU goes ----
+ *
+ * 5 s of whole-system stackshots, one every 20 ms. A thread counts in a
+ * sample when it is running or used CPU since the previous sample (the
+ * kernel's idle threads, pid 0, are left out). The key is its process, then
+ * its top two user frames (short names), led by the top kernel frame when
+ * it is in the kernel. Run C18: backboardd used half a core and its frames
+ * waited 20-30 ms for the GPU, yet only 2-3% of its time was in the GL calls
+ * the engine times; typing lagged too. Images outside the shared cache (the
+ * GL engine with Mesa) print as imgN+offset; backboardd's load list follows,
+ * to map N to a UUID.
+ */
+#define PROF_KEYS 128
+static struct { char key[100]; uint32_t n; } prof[PROF_KEYS];
+static uint32_t nprof;
+static struct { char comm[18]; uint32_t n; } prof_proc[48];
+static uint32_t nprof_proc;
+#define PROF_TH 2048            /* open addressing on the thread id */
+static struct { uint64_t tid, cpu; } prof_th[PROF_TH];
+
+static void prof_add(const char *key)
+{
+    for (uint32_t i = 0; i < nprof; i++)
+        if (k_strcmp(prof[i].key, key) == 0) {
+            prof[i].n++;
+            return;
+        }
+    if (nprof < PROF_KEYS) {
+        k_snprintf(prof[nprof].key, sizeof(prof[nprof].key), "%s", key);
+        prof[nprof++].n = 1;
+    } else {
+        prof[PROF_KEYS - 1].n++;     /* the last slot doubles as "other" */
+    }
+}
+
+static void prof_add_proc(const char *comm)
+{
+    for (uint32_t i = 0; i < nprof_proc; i++)
+        if (k_strcmp(prof_proc[i].comm, comm) == 0) {
+            prof_proc[i].n++;
+            return;
+        }
+    if (nprof_proc < 48) {
+        k_snprintf(prof_proc[nprof_proc].comm, sizeof(prof_proc[0].comm), "%s", comm);
+        prof_proc[nprof_proc++].n = 1;
+    }
+}
+
+/* 1 when the thread used CPU since its last sample (0 the first time). */
+static int prof_ran(const struct ss_thread *th)
+{
+    uint64_t cpu = th->user_time + th->system_time;
+    uint32_t h = (uint32_t)(th->tid * 2654435761u) % PROF_TH;
+    for (uint32_t k = 0; k < PROF_TH; k++, h = (h + 1) % PROF_TH) {
+        if (prof_th[h].tid == th->tid) {
+            int ran = cpu != prof_th[h].cpu;
+            prof_th[h].cpu = cpu;
+            return ran;
+        }
+        if (!prof_th[h].tid) {
+            prof_th[h].tid = th->tid;
+            prof_th[h].cpu = cpu;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static void profile(void)
+{
+    nprof = nprof_proc = 0;
+    k_memset(prof_th, 0, sizeof(prof_th));
+    uint32_t samples = 0, hits = 0, t0 = uptime();
+    int32_t me = (int32_t)sys_getpid(), bbd = -1;
+    for (uint32_t i = 0; i < nprocs; i++)
+        if (k_strcmp(procs[i].name, "backboardd") == 0)
+            bbd = procs[i].pid;
+    for (uint32_t s_ = 0; s_ < 250; s_++) {
+        if (take_snapshot() == 0) {
+            samples++;
+            for (uint32_t k = 0; k < snap.ntasks; k++) {
+                const struct ss_task *t = &snap.tasks[k];
+                if (t->pid == 0 || t->pid == me)
+                    continue;
+                for (uint32_t i = 0; i < t->nthreads; i++) {
+                    const struct ss_thread *th = &snap.threads[t->first_thread + i];
+                    int ran = prof_ran(th);
+                    if (!ran || !samples)
+                        continue;
+                    char key[100], a[40], b[40], kk[40];
+                    a[0] = b[0] = kk[0] = 0;
+                    frame_name(t, th, 0, a, sizeof(a), 1);
+                    frame_name(t, th, 1, b, sizeof(b), 1);
+                    if (th->nkern)
+                        kname(ss_frame_pc(th->kframes, 0), kk, sizeof(kk));
+                    uint32_t n = (uint32_t)k_snprintf(key, sizeof(key), "%.10s T%u %s%s%s%s < %s", t->comm,
+                                                      (unsigned)i + 1, kk[0] ? "k:" : "", kk, kk[0] ? " | " : "",
+                                                      a, b);
+                    (void)n;
+                    prof_add(key);
+                    prof_add_proc(t->comm);
+                    hits++;
+                }
+            }
+        }
+        sys_sleep_ms(20);
+    }
+    if (hits < 50)
+        return;                     /* idle: nothing worth a page */
+    say("=== profile, up %us: %u samples in %us, %u thread hits (a hit ~ 20 ms of a CPU) ===\n", (unsigned)uptime(),
+        samples, (unsigned)(uptime() - t0), hits);
+    say("  by process:");
+    for (uint32_t shown = 0; shown < 8; shown++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < nprof_proc; i++)
+            if (prof_proc[i].n > prof_proc[best].n)
+                best = i;
+        if (!nprof_proc || !prof_proc[best].n)
+            break;
+        say(" %s %u%%", prof_proc[best].comm, (unsigned)(prof_proc[best].n * 100u / hits));
+        prof_proc[best].n = 0;
+    }
+    say("\n");
+    for (uint32_t shown = 0; shown < 30; shown++) {
+        uint32_t best = 0;
+        for (uint32_t i = 1; i < nprof; i++)
+            if (prof[i].n > prof[best].n)
+                best = i;
+        if (!nprof || !prof[best].n)
+            break;
+        say("%3u%% %4u %s\n", (unsigned)(prof[best].n * 100u / hits), (unsigned)prof[best].n, prof[best].key);
+        prof[best].n = 0;
+    }
+    const struct ss_task *t = bbd >= 0 ? snap_task(bbd) : 0;
+    if (t) {
+        say("  backboardd images:");
+        for (uint32_t i = 0; i < t->nload && i < 12; i++) {
+            const uint8_t *e = t->load + i * SS_LOADINFO_SIZE;
+            say(" img%u %x %02x%02x%02x%02x", (unsigned)i, (unsigned)ld_le32(e), e[4], e[5], e[6], e[7]);
+        }
+        say("\n");
+    }
+}
+
 /* SpringBoard waits on backboardd, which waits on lockdownd (run 52), which
  * waits on securityd, stuck in an AppleKeyStore call (runs 54-57). */
 static const char *const watch[] = { "securityd", "backboardd", "SpringBoard" };
@@ -932,9 +1076,20 @@ int mon_main(void)
     uint32_t t0 = uptime();
     for (uint32_t r = 0;; r++) {
         uint32_t at = t0 + (r < 3 ? first[r] : 120 + 120 * (r - 2));
-        uint32_t now = uptime();
-        if (now < at)
-            sleep_saving((at - now) * 1000);
+        /* Between rounds: a 5 s profile at most every 45 s (printed only
+         * when something was busy). */
+        for (;;) {
+            uint32_t now = uptime();
+            if (now >= at)
+                break;
+            uint32_t nap = at - now < 15 ? at - now : 15;
+            sleep_saving(nap * 1000);
+            static uint32_t last_prof;
+            if (uptime() + 6 < at && uptime() >= last_prof + 45) {
+                last_prof = uptime();
+                profile();
+            }
+        }
         do_round();
     }
     return 0;
