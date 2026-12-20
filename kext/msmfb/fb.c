@@ -247,7 +247,7 @@ static void maps_drop(void)
 
 /* What swaps cost, logged every SWAP_STATS swaps (up to 30 times): time
  * spent waiting for the buffer to leave the screen, and copying layers. */
-#define SWAP_STATS 300u
+#define SWAP_STATS 100u
 static struct {
     uint32_t n, logs;
     uint64_t wait, copy, copy_max;
@@ -370,13 +370,21 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
         os_release(surf);
         return pr;
     }
+    /* An uncached or write-combined surface is read through a cached kernel
+     * mapping whose lines are cleaned and invalidated first: the writer's
+     * stores went around the cache, and reading through an uncached mapping
+     * took ~450 ms per 640x1136 frame (run C5: backboardd's GPU frames are
+     * write-combined). The kernel never writes through this mapping, so the
+     * clean is a no-op and nothing stale can be read. */
     uint32_t cache = rd_u32(surf, IOSURF_CACHEMODE) & 0x700u;
     struct layer_src in = { md, 0, 0 };
     if (cache) {
-        in.va = map_surface(md, cache, &in.map);
+        in.va = map_surface(md, 0, &in.map);
         if (!in.va)
             warn_once(d, WARN_MAP, "cannot map an uncached surface; read cached (surface, cache mode)",
                       surface_id, cache);
+        else if (c.rows)
+            flush_dcache((uint32_t)(uintptr_t)(in.va + c.src_off), (c.rows - 1u) * c.src_pitch + c.row_bytes, 0);
     }
     log_layer(d, layer, surface_id, &sf, cache, &c, &in);
     if (mode == LAYER_COPY) {
