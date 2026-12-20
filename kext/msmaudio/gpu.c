@@ -258,6 +258,8 @@ static void qos_log(const char *when, int n)
           mreg(n, M_BKE_GC), mreg(n, M_BKE_THH), mreg(n, M_BKE_THM), mreg(n, M_BKE_THL), mreg(n, M_BKE_HEALTH_0));
 }
 
+static uint32_t measure_khz(uint32_t sel);
+
 static void gpu_qos_fixed(void)
 {
     for (int n = 0; n < 3; n++)
@@ -339,6 +341,17 @@ static void clock_up(void)
     gpu_hz = 400000000u;
     bus_up();
     gpu_qos_fixed();
+#ifdef GPU_PORT400
+    /* `make PORT400=1` (run C25 experiment, with NO_SMMU=1): bimc_gpu at
+     * gpll0 / 2 before the GPU's first use. C17 and C24 did this with the
+     * SMMU translating: frames ~10x slower, display black. */
+    {
+        extern uint32_t gpu_port_cfg(uint32_t cfg);
+        uint32_t old = gpu_port_cfg(0x103);
+        IOLog("msmgpu: PORT400 build: bimc_gpu cfg %03x -> %03x, measured %u kHz\n", old, R(BIMC_GPU_RCGR + 4) & 0x71Fu,
+              measure_khz(343));
+    }
+#endif
     /* gpu_port_up() is not called: run C17 set bimc_gpu to gpll0/2 and every
      * GPU memory access got ~10x slower (self-test 441 -> 5077 us, frames
      * 330 ms, display black). Its CFG reading 0 does not mean 19.2 MHz: the
