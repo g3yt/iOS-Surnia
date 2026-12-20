@@ -196,7 +196,7 @@ static uint32_t gpu_hz = 19200000u;
 #define BIMC_GFX_CBCR      0x31024
 #define BIMC_GPU_CBCR      0x31040
 
-static void gpu_port_up(void)
+static __attribute__((unused)) void gpu_port_up(void)
 {
     uint32_t cfg0 = R(BIMC_GPU_RCGR + 4);
     R(BIMC_GPU_RCGR + 4) = (cfg0 & ~0x71Fu) | BIMC_GPU_CFG_400;
@@ -265,7 +265,9 @@ static void clock_up(void)
     }
     gpu_hz = 400000000u;
     bus_up();
+#ifndef GPU_NO_PORT                 /* make NO_PORT=1: the fallback image */
     gpu_port_up();
+#endif
     IOLog("msmgpu: MX/CX at SUPER_TURBO; gfx3d at 400 MHz (CFG %08x, %d us)\n", R(GFX3D_CFG), i);
 }
 
