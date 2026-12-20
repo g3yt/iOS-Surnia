@@ -276,7 +276,7 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
 static uint32_t mb_us[5];               /* MB/s: read, write, copy (cached); WC write, WC read (mem_bench) */
 
 static void bimc_sweep_log(void);
-static int port_kept;
+static int port_kept = -1;
 static uint32_t port_boot_cfg, port_reverted;
 
 static void wait_stat(uint64_t d, int slow)
@@ -594,9 +594,11 @@ static void port_probe(void)
         LOG("port probe: no buffers");
         goto out;
     }
-    /* 16 x PKT3(CP_MEM_WRITE): an address and 16383 words each, ~1 MB */
+    /* PKT3(CP_MEM_WRITE): an address and 16383 words, 64 KB (run C30: 1 MB
+     * of CP writes outlasted 300 ms at XO, and the GPU reset after it left
+     * the GPU dead: black display) */
     uint32_t *bw = (uint32_t *)bib->va, nb = 0;
-    for (uint32_t p = 0; p < 16; p++) {
+    for (uint32_t p = 0; p < 1; p++) {
         bw[nb++] = 0xC0000000u | (0x3fffu << 16) | (CP_MEM_WRITE << 8);
         bw[nb++] = big->phys + p * 16383u * 4u;
         for (uint32_t k = 0; k < 16383u; k++)
@@ -625,27 +627,32 @@ static void port_probe(void)
         w[2] = 0x5ee00000u + (uint32_t)i;
         flush_dcache((uint32_t)(uintptr_t)w, 16, 0);
         __asm__ volatile("dsb sy" ::: "memory");
-        pr_wr[i] = timed_submit(wib, 12, dst, 300000000ull);
+        pr_wr[i] = timed_submit(wib, 12, dst, 2000000000ull);
         flush_dcache((uint32_t)(uintptr_t)dv, 32, 0);
         pr_ok[i] = dv[0] == 0x5ee00000u + (uint32_t)i;
-        pr_rd[i] = pr_wr[i] ? timed_submit(rd, SWEEP_BYTES, NULL, 300000000ull) : 0;
-        bv[16u * 16383u - 1u] = 0;
-        flush_dcache((uint32_t)(uintptr_t)(bv + 16u * 16383u - 1u), 4, 0);
+        pr_rd[i] = pr_wr[i] ? timed_submit(rd, SWEEP_BYTES, NULL, 2000000000ull) : 0;
+        bv[16383u - 1u] = 0;
+        flush_dcache((uint32_t)(uintptr_t)(bv + 16383u - 1u), 4, 0);
         __asm__ volatile("dsb sy" ::: "memory");
-        pr_bw[i] = pr_rd[i] ? timed_submit(bib, nb * 4u, big, 300000000ull) : 0;
-        flush_dcache((uint32_t)(uintptr_t)(bv + 16u * 16383u - 1u), 4, 0);
-        pr_bok[i] = bv[16u * 16383u - 1u] == 16u * 16383u - 1u;
+        pr_bw[i] = pr_rd[i] ? timed_submit(bib, nb * 4u, big, 2000000000ull) : 0;
+        flush_dcache((uint32_t)(uintptr_t)(bv + 16383u - 1u), 4, 0);
+        pr_bok[i] = bv[16383u - 1u] == 16383u - 1u;
         pr_n = i + 1;
         LOG("port probe %s (cfg %03x, gating %x): bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz; write %u us (%s), 1 MB "
             "read %u us",
             probe_name[i], i ? probe_cfg[i] : boot, i == 4 ? 0 : gate, pr_clk[i][0], pr_clk[i][1], pr_clk[i][2],
             pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i]);
-        LOG("port probe %s: 1 MB write %u us (%s)", probe_name[i], pr_bw[i], pr_bok[i] ? "landed" : "NOT landed");
+        LOG("port probe %s: 64 KB write %u us (%s)", probe_name[i], pr_bw[i], pr_bok[i] ? "landed" : "NOT landed");
         if (!pr_wr[i] || !pr_rd[i] || !pr_bw[i]) {
+            /* No GPU reset here (run C30: it left the GPU dead): the boot
+             * setting back, and the work given time to finish. */
             gpu_port_cfg(boot);
             gpu_port_gating(gate);
-            gpu_hw_recover();
-            LOG("port probe: the GPU did not finish at %s: boot setting back, GPU recovered", probe_name[i]);
+            port_kept = 0;
+            uint64_t t0 = gpu_now_ns();
+            IOReturn rc = gpu_wait(gpu_last_submitted(), t0 + 5000000000ull);
+            LOG("port probe: the GPU did not finish at %s: boot setting back; the queue %s", probe_name[i],
+                rc == kIOReturnSuccess ? "drained" : "is STILL BUSY after 5 s");
             goto out;
         }
     }
@@ -678,7 +685,7 @@ out:
 static void bimc_sweep_log(void)
 {
     for (int i = 0; i < pr_n; i++)
-        LOG("port probe %s: bimc_gpu %u gfx_tbu %u kHz; write %u us (%s), 1 MB read %u us, 1 MB write %u us (%s)%s",
+        LOG("port probe %s: bimc_gpu %u gfx_tbu %u kHz; write %u us (%s), 1 MB read %u us, 64 KB write %u us (%s)%s",
             probe_name[i], pr_clk[i][0], pr_clk[i][2], pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i],
             pr_bw[i], pr_bok[i] ? "landed" : "NOT landed", i == port_kept ? " KEPT" : "");
     if (port_reverted)
