@@ -170,6 +170,20 @@ fi
 # `SURNIA_TOUCH_LOG=on`: backboardd logs every touch event (heavy: off by default)
 /usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL" "${SURNIA_TOUCH_LOG:-off}"
 /usr/bin/python3 -I "$HERE/tools/nobuddy.py" "$VOL"
+# locationd crash-loops on this hardware (libUSBControl probe aborts at
+# start; run C18: 56 crash reports, launchd respawning it every few seconds
+# and ReportCrash writing each one). Its job moves to private/var/surnia-orig
+# (outside LaunchDaemons) unless `SURNIA_LOCATIOND=on`, which puts it back.
+LD="$VOL/System/Library/LaunchDaemons/com.apple.locationd.plist"
+LDOFF="$VOL/private/var/surnia-orig/com.apple.locationd.plist"
+mkdir -p "$VOL/private/var/surnia-orig"
+if [ "${SURNIA_LOCATIOND:-off}" = on ]; then
+    [ -e "$LD" ] || { [ -e "$LDOFF" ] && mv "$LDOFF" "$LD"; }
+    echo "locationd: on"
+else
+    [ -e "$LD" ] && mv "$LD" "$LDOFF"
+    echo "locationd: off (its job in private/var/surnia-orig)"
+fi
 /usr/bin/python3 -I "$HERE/tools/activate.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/tallapps.py" "$VOL"
 # Crash reports the phone's system writes root-only (/private/var/logs/CrashReporter:
