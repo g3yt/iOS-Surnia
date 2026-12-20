@@ -736,6 +736,22 @@ uint32_t gpu_port_cfg(uint32_t cfg)
     return old & 0x71Fu;
 }
 
+/* The BIMC GPU master port's clock gating (M_CLK_CTRL: bit 0 core, bit 1
+ * master clock gating; 3 at boot): set to v unless v is ~0; the old value
+ * back. */
+uint32_t gpu_port_gating(uint32_t v)
+{
+    if (!bimc_m[GFX_QPORT])
+        return 0xffffffffu;
+    volatile uint32_t *r = (volatile uint32_t *)(bimc_m[GFX_QPORT] + M_CLK_CTRL);
+    uint32_t old = *r & 3u;
+    if (v != 0xffffffffu) {
+        *r = (*r & ~3u) | (v & 3u);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    return old;
+}
+
 void gpu_port_clocks(uint32_t khz[3])
 {
     khz[0] = measure_khz(343);  /* gcc_bimc_gpu */

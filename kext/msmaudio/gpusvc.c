@@ -535,23 +535,24 @@ static void mem_bench(void)
 }
 
 /*
- * BIMC level sweep (run C26). With bimc_gpu forced to 400 MHz (PORT400,
- * SMMU off) GPU reads got ~20x faster, but every frame stalled ~170 ms and
- * small writes never landed (self-test timed out): the RPM owns that clock
- * and sets the port up along with it (mainline: CLK_GET_RATE_NOCACHE), when
- * it moves the BIMC. Our 533 MHz vote never moved the BIMC off its boot
- * level (800 MHz measured, cfg 101 before and after), so the RPM never
- * touched bimc_gpu (19.2 MHz). Here the RPM is asked for other BIMC levels,
- * as Android's bus driver does: at each, the clocks are measured, a small
- * GPU write is timed, and the CP reads 1 MB. Kept: the level with the
- * fastest read whose write took under 3 ms; else back to 533333 kHz.
+ * Port clock probe (run C28), measuring only: the boot setting is always
+ * back before anything else uses the GPU. The RPM ignores BIMC votes (run
+ * C27: bimc 800 MHz at every vote, bimc_gpu 19.2), and a working Android
+ * to measure is not on this phone. With bimc_gpu forced to 400 MHz (runs
+ * C17, C24, C26) reads got ~20x faster but writes stalled (self-test never
+ * finished, ~170 ms a frame, display black). Here, per setting: the
+ * measured clocks, a small GPU write (CP_MEM_WRITE + fence) and a 1 MB CP
+ * read, at XO, 100, 200, 400 MHz, and 400 MHz with the BIMC GPU port's
+ * clock gating (M_CLK_CTRL, 3 at boot) off: a write response lost to the
+ * gating handshake would look like this.
  */
 #define SWEEP_BYTES (1u << 20)
 #define CP_NOP 0x10u
-#define NLEVELS 5
-static const uint32_t bimc_khz[NLEVELS] = { 533333u, 800000u, 1066000u, 400000u, 266667u };
-static uint32_t lv_clk[NLEVELS][4], lv_wr[NLEVELS], lv_rd[NLEVELS], lv_rc[NLEVELS];
-static int lv_n = -1, lv_kept = -1;
+#define NPROBE 5
+static const uint32_t probe_cfg[NPROBE] = { 0, 0x10f, 0x107, 0x103, 0x103 };
+static const char *const probe_name[NPROBE] = { "XO", "100", "200", "400", "400 ungated" };
+static uint32_t pr_clk[NPROBE][3], pr_wr[NPROBE], pr_rd[NPROBE], pr_ok[NPROBE];
+static int pr_n = -1;
 
 static uint32_t timed_submit(struct gbo *ibo, uint32_t bytes, struct gbo *dst, uint64_t limit_ns)
 {
@@ -567,12 +568,12 @@ static uint32_t timed_submit(struct gbo *ibo, uint32_t bytes, struct gbo *dst, u
     return us ? us : 1;
 }
 
-static void bimc_sweep(void)
+static void port_probe(void)
 {
     struct gbo *rd = gpu_bo_new(SWEEP_BYTES, MSM_BO_WC), *wib = gpu_bo_new(PAGE, MSM_BO_WC),
                *dst = gpu_bo_new(PAGE, MSM_BO_WC);
     if (!rd || !wib || !dst) {
-        LOG("bimc sweep: no buffers");
+        LOG("port probe: no buffers");
         goto out;
     }
     uint32_t *ib = (uint32_t *)rd->va;
@@ -583,41 +584,39 @@ static void bimc_sweep(void)
     }
     flush_dcache((uint32_t)(uintptr_t)ib, SWEEP_BYTES, 0);
     uint32_t *w = (uint32_t *)wib->va;
-    w[0] = 0xC0000000u | (1u << 16) | (CP_MEM_WRITE << 8);
-    w[1] = dst->phys;
-    w[2] = 0;
-    flush_dcache((uint32_t)(uintptr_t)w, 16, 0);
-    __asm__ volatile("dsb sy" ::: "memory");
-    int best = 0;
-    for (int i = 0; i < NLEVELS; i++) {
-        lv_rc[i] = (uint32_t)gpu_bimc_vote(bimc_khz[i]);
-        IOSleep(5);
-        gpu_bus_clocks(lv_clk[i]);
+    volatile uint32_t *dv = (volatile uint32_t *)dst->va;
+    uint32_t boot = gpu_port_cfg(0);    /* reads the boot CFG (XO either way) */
+    uint32_t gate = gpu_port_gating(0xffffffffu);
+    for (int i = 0; i < NPROBE; i++) {
+        gpu_port_cfg(i ? probe_cfg[i] : boot);
+        gpu_port_gating(i == 4 ? 0 : gate);
+        IODelay(50);
+        gpu_port_clocks(pr_clk[i]);
+        w[0] = 0xC0000000u | (1u << 16) | (CP_MEM_WRITE << 8);
+        w[1] = dst->phys;
         w[2] = 0x5ee00000u + (uint32_t)i;
         flush_dcache((uint32_t)(uintptr_t)w, 16, 0);
         __asm__ volatile("dsb sy" ::: "memory");
-        lv_wr[i] = timed_submit(wib, 12, dst, 200000000ull);
-        uint32_t r1 = lv_wr[i] ? timed_submit(rd, SWEEP_BYTES, NULL, 400000000ull) : 0;
-        uint32_t r2 = r1 ? timed_submit(rd, SWEEP_BYTES, NULL, 400000000ull) : 0;
-        lv_rd[i] = r1 && r2 ? (r1 < r2 ? r1 : r2) : 0;
-        lv_n = i + 1;
-        LOG("bimc sweep %u kHz (%s): bimc %u bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz; write %u us, 1 MB read %u us",
-            bimc_khz[i], lv_rc[i] ? "REFUSED" : "ok", lv_clk[i][0], lv_clk[i][1], lv_clk[i][2], lv_clk[i][3], lv_wr[i],
-            lv_rd[i]);
-        if (!lv_wr[i] || !lv_rd[i]) {
-            LOG("bimc sweep: the GPU did not finish at %u kHz: back to %u, recovering", bimc_khz[i], bimc_khz[0]);
-            gpu_bimc_vote(bimc_khz[0]);
+        pr_wr[i] = timed_submit(wib, 12, dst, 300000000ull);
+        flush_dcache((uint32_t)(uintptr_t)dv, 32, 0);
+        pr_ok[i] = dv[0] == 0x5ee00000u + (uint32_t)i;
+        pr_rd[i] = pr_wr[i] ? timed_submit(rd, SWEEP_BYTES, NULL, 300000000ull) : 0;
+        pr_n = i + 1;
+        LOG("port probe %s (cfg %03x, gating %x): bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz; write %u us (%s), 1 MB "
+            "read %u us",
+            probe_name[i], i ? probe_cfg[i] : boot, i == 4 ? 0 : gate, pr_clk[i][0], pr_clk[i][1], pr_clk[i][2],
+            pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i]);
+        if (!pr_wr[i] || !pr_rd[i]) {
+            gpu_port_cfg(boot);
+            gpu_port_gating(gate);
             gpu_hw_recover();
-            lv_kept = 0;
+            LOG("port probe: the GPU did not finish at %s: boot setting back, GPU recovered", probe_name[i]);
             goto out;
         }
-        if (!lv_rc[i] && lv_wr[i] < 3000u && lv_rd[i] < lv_rd[best])
-            best = i;
     }
-    gpu_bimc_vote(bimc_khz[best]);
-    lv_kept = best;
-    LOG("bimc sweep: keeping %u kHz (1 MB read %u us; %u us at %u kHz)", bimc_khz[best], lv_rd[best], lv_rd[0],
-        bimc_khz[0]);
+    gpu_port_cfg(boot);
+    gpu_port_gating(gate);
+    LOG("port probe: done, boot setting back (cfg %03x, gating %x)", boot, gate);
 out:
     if (rd)
         gpu_bo_put(rd);
@@ -629,10 +628,9 @@ out:
 
 static void bimc_sweep_log(void)
 {
-    for (int i = 0; i < lv_n; i++)
-        LOG("bimc sweep %u kHz%s: bimc %u bimc_gpu %u gfx_tbu %u kHz; write %u us, 1 MB read %u us%s", bimc_khz[i],
-            lv_rc[i] ? " REFUSED" : "", lv_clk[i][0], lv_clk[i][1], lv_clk[i][3], lv_wr[i], lv_rd[i],
-            i == lv_kept ? " (kept)" : "");
+    for (int i = 0; i < pr_n; i++)
+        LOG("port probe %s: bimc_gpu %u gfx_tbu %u kHz; write %u us (%s), 1 MB read %u us", probe_name[i],
+            pr_clk[i][0], pr_clk[i][2], pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i]);
 }
 
 void gpu_report(void)
@@ -673,7 +671,7 @@ static int gsvc_start(struct gsvc *s, void *provider)
 #endif
     mem_bench();
     if (g.selftest == 1)
-        bimc_sweep();
+        port_probe();
     gpu_report();
     IOService_registerService(s, 0);
     return 1;
