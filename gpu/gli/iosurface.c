@@ -255,6 +255,11 @@ static struct scan {
  * copies). */
 static uint32_t displayed[4];
 static unsigned frames;
+/* The full-screen surface last attached for drawing, per frame: at the
+ * frame's end, the screen (CoreAnimation renders it last; its framebuffer
+ * is unbound by then, run C8). */
+static uint32_t last_target;
+static GLIContext last_target_ctx;
 static int scan_failed;                 /* the kernel or Mesa said no: copies from then on */
 
 bool gli_iosurface_get_image(struct pipe_frontend_screen *fs, void *image, struct st_egl_image *out)
@@ -569,6 +574,10 @@ static void h_fb_texture2d(GLIContext c, GLenum fb_target, GLenum attachment, GL
         gli_enter(c);
         pthread_mutex_lock(&lock);
         struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, tex);
+        if (t && t->fmt == GL_BGRA_EXT_ && t->w >= 320 && t->h >= 320) {
+            last_target = t->sid;
+            last_target_ctx = c;
+        }
         if (t && !t->scanout && t->fmt == GL_BGRA_EXT_ && t->w >= 320 && t->h >= 320 && was_displayed(t->sid)) {
             int fresh = !scan_of(t->sid);
             struct scan *sc = scan_claim(gli_share_of(c), t->sid, t->w, t->h);
@@ -695,18 +704,18 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
     if (n++ < 4 || n % 1000 == 0)
         gli_log("iosurface: end of frame %u (framebuffer %d, token %d, layer %d)", n, v[0], v[1], v[2]);
     gli_enter(c);
-    /* the surface drawn into now is the one about to be shown */
-    GLuint draw = (GLuint)get_int(GL_FRAMEBUFFER_BINDING_);
+    /* the full-screen surface drawn into last is the one about to be shown */
     pthread_mutex_lock(&lock);
     frames++;
-    for (unsigned i = 0; i < ntab; i++)
-        if (tab[i].s && tab[i].fb_ctx == c && tab[i].fbo == draw && draw) {
-            note_displayed(tab[i].sid);
-            for (int k = 0; k < 2; k++)
-                if (scans[k].res && scans[k].sid == tab[i].sid)
-                    scans[k].shown = frames;
-            break;
-        }
+    if (last_target && last_target_ctx == c) {
+        if (!was_displayed(last_target))
+            gli_log("iosurface: surface %u is shown (frame %u)", last_target, frames);
+        note_displayed(last_target);
+        for (int k = 0; k < 2; k++)
+            if (scans[k].res && scans[k].sid == last_target)
+                scans[k].shown = frames;
+    }
+    last_target = 0;
     pthread_mutex_unlock(&lock);
     write_back(c);
     /* A scan-out frame must be finished before msmfb flips to it. */
