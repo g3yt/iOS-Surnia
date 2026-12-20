@@ -30,6 +30,8 @@ uint32_t gpu_hw_submit(const uint32_t *iova, const uint32_t *ndw, unsigned n);
 uint32_t gpu_hw_retired(void);
 uint32_t gpu_hw_freq(void);
 uint64_t gpu_hw_busy_cycles(void);
+uint32_t gpu_port_cfg(uint32_t cfg);
+void gpu_port_clocks(uint32_t khz[3]);
 uint32_t gpu_hw_submitted(void);
 void gpu_hw_dump(const char *why);
 int gpu_hw_recover(void);

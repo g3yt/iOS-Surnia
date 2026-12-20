@@ -710,6 +710,26 @@ static void measure_report(void)
     IOLog("msmgpu: clocks measured (MHz; 0 = gated):%s\n", line);
 }
 
+/* The bimc_gpu RCG (feeding gcc_bimc_gfx, gcc_bimc_gpu and, measured,
+ * gcc_gfx_tbu) set to CFG cfg (src << 8 | 2 div - 1); the old CFG back. For
+ * the start-up sweep (gpusvc.c port_sweep). */
+uint32_t gpu_port_cfg(uint32_t cfg)
+{
+    uint32_t old = R(BIMC_GPU_RCGR + 4);
+    R(BIMC_GPU_RCGR + 4) = (old & ~0x71Fu) | (cfg & 0x71Fu);
+    R(BIMC_GPU_RCGR) |= 1u;
+    for (int i = 0; i < 500 && (R(BIMC_GPU_RCGR) & 1u); i++)
+        IODelay(1);
+    return old & 0x71Fu;
+}
+
+void gpu_port_clocks(uint32_t khz[3])
+{
+    khz[0] = measure_khz(343);  /* gcc_bimc_gpu */
+    khz[1] = measure_khz(45);   /* gcc_bimc_gfx */
+    khz[2] = measure_khz(82);   /* gcc_gfx_tbu */
+}
+
 void gpu_hw_report(void)
 {
     measure_report();
