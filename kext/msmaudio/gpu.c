@@ -214,29 +214,77 @@ static __attribute__((unused)) void gpu_port_up(void)
           R(BIMC_GPU_RCGR + 4), i, R(BIMC_GFX_CBCR), R(BIMC_GPU_CBCR));
 }
 
-static uint32_t measure_khz(uint32_t sel);
-#define SEL_BIMC_GPU 343u               /* GCC debug mux: gcc_bimc_gpu_clk */
-
 /*
- * The GPU's BIMC port through the RPM (run C21): bimc_gpu_clk_src measured
- * 19.2 MHz (gcc_bimc_gpu, gcc_bimc_gfx and gcc_gfx_tbu alike), and GPU
- * memory traffic ran at 200-250 MB/s. The RPM owns that clock: mainline's
- * clk-smd-rpm.c has bimc_gpu as "clk2" id 2 on the MSM8917 and MSM8936
- * (this RPM's family). Writing the GCC RCG directly (run C17) slowed every
- * GPU access ~10x: the RPM sets up the port along with the clock. Refused
- * by an RPM without it: then nothing changes.
+ * The GPU's BIMC master port QoS (run C22). Android's bus driver
+ * (msm_bus_bimc.c; msm8916-bus.dtsi: mas-gfx, qport 2, qos-mode "fixed",
+ * prio 0) turns the port's bandwidth limiter (BKE) off and overrides its
+ * priority. Its throttle rules cap the GPU at 600 MB/s or 1.2 GB/s for
+ * small bandwidth votes: a limiter left on by the boot chain would explain
+ * the 200-250 MB/s the benchmark found with every clock measured right
+ * (runs C20-C22). The RPM vote of run C22 (clk2 2, "bimc_gpu") left
+ * bimc_gpu at 19.2 MHz and made the self-test 11x slower: gone. Master
+ * port n's registers: BIMC 0x400000 + 0x8000 + 0x4000 n.
  */
-#define BIMC_GPU_VOTE_KHZ 400000u
+#define BIMC_M_PHYS(n)      (0x00408000u + 0x4000u * (n))
+#define M_CONFIG_INFO_0     0x020
+#define M_CLK_CTRL          0x200
+#define M_MODE              0x210
+#define M_PRIOLVL_OVERRIDE  0x230
+#define M_RD_CMD_OVERRIDE   0x240
+#define M_WR_CMD_OVERRIDE   0x250
+#define M_BKE_EN            0x300
+#define M_BKE_GP            0x304
+#define M_BKE_GC            0x308
+#define M_BKE_THH           0x320
+#define M_BKE_THM           0x324
+#define M_BKE_THL           0x328
+#define M_BKE_HEALTH_0      0x340
+#define GFX_QPORT           2
 
-static void port_vote(void)
+static volatile uint8_t *bimc_m[3];
+static uint32_t qos_start[6];  /* the GPU port's at start: BKE en, gp, gc, thh, prio, rd */
+
+static uint32_t mreg(int n, uint32_t off)
 {
-    uint32_t before = measure_khz(SEL_BIMC_GPU);
-    const uint32_t kv[1][2] = { { RPM_KEY_KHZ, BIMC_GPU_VOTE_KHZ } };
-    int rc = rpm_vote(RPM_CLK2, 2, kv, 1);
-    IODelay(200);
-    uint32_t after = measure_khz(SEL_BIMC_GPU);
-    IOLog("msmgpu: bimc_gpu (RPM clk2 2) %u kHz vote %s; measured %u -> %u kHz, RCG cfg %08x\n", BIMC_GPU_VOTE_KHZ,
-          rc ? "REFUSED" : "accepted", before, after, R(BIMC_GPU_RCGR + 4));
+    return bimc_m[n] ? *(volatile uint32_t *)(bimc_m[n] + off) : 0xdeadbeefu;
+}
+
+static void qos_log(const char *when, int n)
+{
+    IOLog("msmgpu: BIMC port %d %s: cfg0 %08x clk %08x mode %08x prio %08x rd %08x wr %08x; BKE en %08x gp %08x "
+          "gc %08x th %08x/%08x/%08x health0 %08x\n",
+          n, when, mreg(n, M_CONFIG_INFO_0), mreg(n, M_CLK_CTRL), mreg(n, M_MODE), mreg(n, M_PRIOLVL_OVERRIDE),
+          mreg(n, M_RD_CMD_OVERRIDE), mreg(n, M_WR_CMD_OVERRIDE), mreg(n, M_BKE_EN), mreg(n, M_BKE_GP),
+          mreg(n, M_BKE_GC), mreg(n, M_BKE_THH), mreg(n, M_BKE_THM), mreg(n, M_BKE_THL), mreg(n, M_BKE_HEALTH_0));
+}
+
+static void gpu_qos_fixed(void)
+{
+    for (int n = 0; n < 3; n++)
+        if (!bimc_m[n])
+            bimc_m[n] = (volatile uint8_t *)ml_io_map(BIMC_M_PHYS(n), 0x1000);
+    if (!bimc_m[GFX_QPORT]) {
+        IOLog("msmgpu: BIMC port registers not mapped\n");
+        return;
+    }
+    qos_log("(apps) at start", 0);
+    qos_log("(gpu) at start", GFX_QPORT);
+    qos_start[0] = mreg(GFX_QPORT, M_BKE_EN);
+    qos_start[1] = mreg(GFX_QPORT, M_BKE_GP);
+    qos_start[2] = mreg(GFX_QPORT, M_BKE_GC);
+    qos_start[3] = mreg(GFX_QPORT, M_BKE_THH);
+    qos_start[4] = mreg(GFX_QPORT, M_PRIOLVL_OVERRIDE);
+    qos_start[5] = mreg(GFX_QPORT, M_RD_CMD_OVERRIDE);
+    volatile uint32_t *m = (volatile uint32_t *)bimc_m[GFX_QPORT];
+    /* msm_bus_bimc_set_qos_mode(FIXED): BKE off, then the priority level
+     * and read/write AREQPRIO overrides on (their levels kept). */
+    m[M_BKE_EN / 4] &= ~1u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    m[M_PRIOLVL_OVERRIDE / 4] = (m[M_PRIOLVL_OVERRIDE / 4] & 0x301u) | 1u;
+    m[M_RD_CMD_OVERRIDE / 4] = (m[M_RD_CMD_OVERRIDE / 4] & 0x3071f7fu) | 0x40u;
+    m[M_WR_CMD_OVERRIDE / 4] = (m[M_WR_CMD_OVERRIDE / 4] & 0x3071f7fu) | 0x40u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    qos_log("(gpu) fixed mode", GFX_QPORT);
 }
 
 static int bus_refused = -1;      /* votes refused, -1: not voted */
@@ -290,7 +338,7 @@ static void clock_up(void)
     }
     gpu_hz = 400000000u;
     bus_up();
-    port_vote();
+    gpu_qos_fixed();
     /* gpu_port_up() is not called: run C17 set bimc_gpu to gpll0/2 and every
      * GPU memory access got ~10x slower (self-test 441 -> 5077 us, frames
      * 330 ms, display black). Its CFG reading 0 does not mean 19.2 MHz: the
@@ -665,6 +713,10 @@ static void measure_report(void)
 void gpu_hw_report(void)
 {
     measure_report();
+    IOLog("msmgpu: BIMC gpu port at start: BKE en %08x gp %08x gc %08x thh %08x prio %08x rd %08x\n", qos_start[0],
+          qos_start[1], qos_start[2], qos_start[3], qos_start[4], qos_start[5]);
+    qos_log("(gpu) now", GFX_QPORT);
+    qos_log("(apps) now", 0);
     IOLog("msmgpu: hw stage %d, %u MHz, RBBM_HW_VERSION %08x, ring %08x (32 KB), fence %08x, ME_INIT %d us, "
           "submitted %u retired %u, resets %u\n",
           h.stage, gpu_hz / 1000000u, h.hw_version, h.ring_phys, h.fence_phys, (int)h.me_init_us, h.seqno, gpu_hw_retired(),
