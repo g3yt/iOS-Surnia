@@ -23,6 +23,8 @@ out/mesa and never committed. The patches here apply on top of it, in order.
 - 0006-freedreno-small-fixed-pool.patch: GPU memory is a 64 MB pool. Fewer submits
   are held back for merging (16 commands, not 128), and a refused buffer is looked
   for again in Mesa's own cache, or the cache is given back (speed test crash).
+- 0007-a3xx-half-precision-trial.patch: 16-bit mediump maths in fragment shaders,
+  which Mesa has for a5xx and later only. A trial: only with SURNIA_FP16 set.
 
 ## Toolchain (gpu/toolchain)
 

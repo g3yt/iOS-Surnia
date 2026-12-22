@@ -1,0 +1,63 @@
+surnia: half precision (mediump) fragment shaders on a3xx, a trial: only with SURNIA_FP16 set
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c	2026-12-22 11:43:20
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c	2026-12-22 11:43:20
+@@ -279,8 +279,12 @@
+    case PIPE_SHADER_CAP_FP16_CONST_BUFFERS:
+    case PIPE_SHADER_CAP_GLSL_16BIT_CONSTS:
+       return 0;
+-   case PIPE_SHADER_CAP_INT16:
+    case PIPE_SHADER_CAP_FP16:
++      /* surnia: a3xx has half registers too; a trial, per process */
++      if (is_a3xx(screen) && shader == PIPE_SHADER_FRAGMENT && getenv("SURNIA_FP16"))
++         return 1;
++      FALLTHROUGH;
++   case PIPE_SHADER_CAP_INT16:
+       return (
+          (is_a5xx(screen) || is_a6xx(screen)) &&
+          (shader == PIPE_SHADER_COMPUTE || shader == PIPE_SHADER_FRAGMENT) &&
+--- a/src/freedreno/ir3/ir3_compiler.c	2026-12-22 11:43:20
++++ b/src/freedreno/ir3/ir3_compiler.c	2026-12-22 11:43:20
+@@ -353,7 +353,8 @@
+    /* 16-bit ALU op generation is mostly controlled by frontend compiler options, but
+     * this core NIR option enables some optimizations of 16-bit operations.
+     */
+-   if (compiler->gen >= 5 && !(ir3_shader_debug & IR3_DBG_NOFP16))
++   if ((compiler->gen >= 5 || (compiler->gen == 3 && getenv("SURNIA_FP16"))) &&
++       !(ir3_shader_debug & IR3_DBG_NOFP16))
+       compiler->nir_options.support_16bit_alu = true;
+ 
+    compiler->nir_options.support_indirect_inputs = (uint8_t)BITFIELD_MASK(PIPE_SHADER_TYPES);
+--- a/src/freedreno/ir3/ir3_nir.c	2026-12-22 11:43:20
++++ b/src/freedreno/ir3/ir3_nir.c	2026-12-22 11:49:42
+@@ -809,6 +809,31 @@
+ 
+       /* This should come after input lowering, to opportunistically lower non-mediump outputs. */
+       NIR_PASS_V(s, nir_lower_mediump_io, nir_var_shader_out, 0, false);
++   } else if (compiler->gen == 3 && s->info.stage == MESA_SHADER_FRAGMENT &&
++              getenv("SURNIA_FP16")) {
++      /* surnia: half colour outputs (fd3_program.c: MRT_REG_HALF_PRECISION),
++       * also for Mesa's own fill shader (TGSI, no precisions; clears and
++       * resolves). Not right for float32 render targets.
++       */
++      if (s->info.name && !strncmp(s->info.name, "TTN", 3)) {
++         nir_foreach_function_impl (impl, s) {
++            nir_foreach_block (block, impl) {
++               nir_foreach_instr (instr, block) {
++                  if (instr->type != nir_instr_type_intrinsic)
++                     continue;
++                  nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++                  if (intr->intrinsic != nir_intrinsic_store_output)
++                     continue;
++                  nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++                  if (sem.location != FRAG_RESULT_COLOR && sem.location < FRAG_RESULT_DATA0)
++                     continue;
++                  sem.medium_precision = true;
++                  nir_intrinsic_set_io_semantics(intr, sem);
++               }
++            }
++         }
++      }
++      NIR_PASS_V(s, nir_lower_mediump_io, nir_var_shader_out, 0, false);
+    }
+ 
+    {

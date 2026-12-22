@@ -529,3 +529,13 @@ reset, as waits give up after 1 s. Now: big buffers from the bottom of the pool
 and small ones from the top; one submit ahead when the pool is over half full;
 the hang check runs in the recorder's 2 s beat. That the refusals caused the
 hang is likely, not proven. Not yet run on the phone.
+
+Fifth run (dc9468e): no refusals, no hang, no reset; bimc_gpu 200 MHz; GL Demo
+57 fps after the test. The same figures as the fourth, but the upload scene
+282.7 fps (228.3 before).
+
+Half precision trial (Mesa patch 0007): a3xx fragment shaders with 16-bit
+mediump maths and half colour outputs, also for Mesa's own fill shader, only in
+a process with SURNIA_FP16 set (GL Demo sets it). Checked with a Mac build of
+ir3_compiler (out/mesa-host): the picture shader becomes sam (f16) and mul.f on
+half registers. Not yet run on the phone.
