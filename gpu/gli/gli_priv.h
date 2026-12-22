@@ -64,6 +64,7 @@ extern struct surnia_fd_stats surnia_fd;
  * and an order tiles.c measures. */
 extern bool surnia_tile;
 extern unsigned surnia_tile_block;
+extern unsigned surnia_tile_pitch;      /* a tiled texture's pitch goes to the GPU times this */
 extern uint16_t surnia_tile_order[];
 void *surnia_tiles_map(struct pipe_resource *res, unsigned *pitch, unsigned *size);
 struct pipe_resource *gli_direct_texture(unsigned name);

@@ -675,3 +675,14 @@ its word numbers and drawn one to one; the order must explain every pixel of 64x
 4000 random boxes checked on the Mac), only those made with pixels in glTexImage2D and
 without mipmaps, so nothing the GPU draws into is tiled. GL Demo's tap measures,
 compares and writes the order to /private/var/surnia-gl-tiled. Not yet run.
+
+Sixth run (9c89252): the order was measured but not accepted, so no B run. At 64x64 the
+texture unit reads plain 4x4 tiles (x%4 + y%4*4, tiles side by side), **but with a row of
+tiles 64 words long instead of 256**: pixels 0,4 and 16,0 both came from word 64. It takes
+the pitch field as the length of a row of tiles, or a quarter of what Mesa means. So the
+GPU's writing order is not to blame (the guess above), and the 196 fps were measured
+while reading a quarter of the texture: the true gain may be smaller.
+
+Now the pitch of tiled textures goes to the texture unit times 4 (patch 0010; also in
+fd3_emit.c's restore). tiles.c tries x4, then 1, 2, 8, 16, and logs a line a size. Not
+yet run.

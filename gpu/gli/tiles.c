@@ -134,13 +134,44 @@ static unsigned wrong(const uint32_t *got, int w, int h, unsigned pitch, unsigne
     return bad;
 }
 
+enum { SIZES = 4 };
+static const int size[SIZES][2] = { { 64, 64 }, { 128, 64 }, { 100, 60 }, { 640, 1136 } };
+
+/* With the present surnia_tile_pitch: the block's side, or 0. */
+static unsigned learn(void)
+{
+    uint32_t *got[SIZES] = { 0 };
+    unsigned pitch[SIZES] = { 0 }, have = 0, found = 0;
+    for (int i = 0; i < SIZES && (got[i] = numbers(size[i][0], size[i][1], &pitch[i])); i++) {
+        const uint32_t *g = got[i];
+        int w = size[i][0], h = size[i][1];
+        gli_log("tiles: pitch x%u, %dx%d (%u a row): 1,0=%u 4,0=%u 16,0=%u 32,0=%u 0,1=%u 0,4=%u 0,16=%u 0,32=%u last=%u",
+                surnia_tile_pitch, w, h, pitch[i], g[1], g[4], g[16], g[32], g[w], g[4 * w], g[16 * w], g[32 * w],
+                g[w * h - 1]);
+        have++;
+    }
+    for (unsigned n = 4; have == SIZES && n <= MAX_BLOCK && !found; n *= 2) {
+        for (unsigned i = 0; i < n * n; i++) {
+            uint32_t v = got[0][i / n * 64 + i % n];
+            surnia_tile_order[i] = v < 65535 ? (uint16_t)v : 65535;
+        }
+        int ok = is_order(surnia_tile_order, n);
+        for (int i = 0; ok && i < SIZES; i++)
+            ok = !wrong(got[i], size[i][0], size[i][1], pitch[i], n, surnia_tile_order);
+        if (ok)
+            found = n;
+    }
+    for (int i = 0; i < SIZES; i++)
+        free(got[i]);
+    return found;
+}
+
 unsigned gli_tiles_learn(void)
 {
-    static const int size[][2] = { { 64, 64 }, { 128, 64 }, { 100, 60 }, { 640, 1136 } };
     static const GLfloat quad[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
-    enum { N = 4 };
-    uint32_t *got[N] = { 0 };
-    unsigned pitch[N] = { 0 }, have = 0;
+    /* x4 is what the first measurement (2026-12-22) says: at x1 a row of tiles
+     * came out a quarter as long as it is. The others in case it is not. */
+    static const unsigned times[] = { 4, 1, 2, 8, 16 };
     learned = surnia_tile_block = 0;
     GLuint p = program();
     F(void, "glUseProgram", (GLuint))(p);
@@ -150,36 +181,17 @@ unsigned gli_tiles_learn(void)
     static const GLenum off[] = { GL_BLEND, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_CULL_FACE, GL_DITHER };
     for (int i = 0; i < 5; i++)
         F(void, "glDisable", (GLenum))(off[i]);
-    for (int i = 0; p && i < N && (got[i] = numbers(size[i][0], size[i][1], &pitch[i])); i++)
-        have++;
+    for (int i = 0; p && i < 5 && !learned; i++) {
+        surnia_tile_pitch = times[i];
+        learned = learn();
+    }
     F(void, "glUseProgram", (GLuint))(0);
     F(void, "glDeleteProgram", (GLuint))(p);
-    if (have == N) {
-        for (int y = 0; y < 16; y++) {          /* for reading by eye, whatever comes of it */
-            char s[200];
-            int k = 0;
-            for (int x = 0; x < 16; x++)
-                k += snprintf(s + k, sizeof s - (size_t)k, " %5u", got[0][y * 64 + x]);
-            gli_log("tiles: row %2d:%s", y, s);
-        }
-        for (unsigned n = 4; n <= MAX_BLOCK && !learned; n *= 2) {
-            for (unsigned i = 0; i < n * n; i++) {
-                uint32_t v = got[0][i / n * 64 + i % n];
-                surnia_tile_order[i] = v < 65535 ? (uint16_t)v : 65535;
-            }
-            int ok = is_order(surnia_tile_order, n);
-            if (!ok)
-                gli_log("tiles: not blocks of %u", n);
-            for (int i = 0; ok && i < N; i++)
-                ok = !wrong(got[i], size[i][0], size[i][1], pitch[i], n, surnia_tile_order);
-            if (ok)
-                learned = n;
-        }
-    }
-    for (int i = 0; i < N; i++)
-        free(got[i]);
-    gli_log(learned ? "tiles: read in blocks of %u, every pixel of %d sizes explained" : "tiles: order not found (%u, %d)",
-            learned, N);
+    if (learned)
+        gli_log("tiles: read in blocks of %u at pitch x%u, every pixel of %d sizes explained", learned, surnia_tile_pitch,
+                SIZES);
+    else
+        gli_log("tiles: order not found");
     return learned;
 }
 
@@ -198,7 +210,7 @@ void gli_tiles_save(int on)
         gli_log("tiles: %s: %s", FILE_, strerror(errno));
         return;
     }
-    fprintf(f, "%d %u", on && learned, learned);
+    fprintf(f, "%d %u %u", on && learned, learned, surnia_tile_pitch);
     for (unsigned i = 0; i < learned * learned; i++)
         fprintf(f, " %u", surnia_tile_order[i]);
     fputs("\n", f);
@@ -212,15 +224,16 @@ void gli_tiles_load(void)
 {
     FILE *f = fopen(FILE_, "r");
     int on = 0;
-    unsigned n = 0, i = 0;
+    unsigned n = 0, i = 0, times = 0;
     if (!f)
         return;
-    if (fscanf(f, "%d %u", &on, &n) == 2 && on == 1 && n >= 4 && n <= MAX_BLOCK && !(n & (n - 1)))
+    if (fscanf(f, "%d %u %u", &on, &n, &times) == 3 && on == 1 && times >= 1 && times <= 16 && n >= 4 && n <= MAX_BLOCK && !(n & (n - 1)))
         for (unsigned v; i < n * n && fscanf(f, "%u", &v) == 1 && v < n * n; i++)
             surnia_tile_order[i] = (uint16_t)v;
     fclose(f);
     if (i && i == n * n && is_order(surnia_tile_order, n)) {
         learned = n;
+        surnia_tile_pitch = times;
         gli_tiles_use(1);
     }
     gli_log("textures in %s", gli_tiles_wanted ? "the GPU's tiles" : "plain rows");

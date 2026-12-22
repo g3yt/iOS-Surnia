@@ -1,4 +1,4 @@
-surnia: tiled RGBA8 textures on a3xx, switched while running, arranged by the CPU in a measured order
+surnia: tiled RGBA8 textures on a3xx, switched while running, arranged by the CPU in a measured order, with the pitch the A306 wants
 --- a/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-22 17:01:54
 +++ b/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-22 17:02:09
 @@ -702,7 +702,78 @@
@@ -162,3 +162,49 @@ surnia: tiled RGBA8 textures on a3xx, switched while running, arranged by the CP
  
     screen->primtypes = primtypes;
  }
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_texture.c	2026-12-22 17:13:51
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_texture.c	2026-12-22 17:13:51
+@@ -127,6 +127,12 @@
+    }
+ }
+ 
++/* surnia: what the pitch of a tiled texture is multiplied by. Measured on the A306
++ * with the plain pitch (64 pixels a row): the texture unit took a row of tiles
++ * to be a quarter as long. Set by gpu/gli/tiles.c.
++ */
++unsigned surnia_tile_pitch = 4;
++
+ static struct pipe_sampler_view *
+ fd3_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+                         const struct pipe_sampler_view *cso)
+@@ -174,7 +180,8 @@
+    }
+    /* when emitted, A3XX_TEX_CONST_2_INDX() must be OR'd in: */
+    struct fdl_slice *slice = fd_resource_slice(rsc, lvl);
+-   so->texconst2 = A3XX_TEX_CONST_2_PITCH(fd_resource_pitch(rsc, lvl));
++   so->texconst2 = A3XX_TEX_CONST_2_PITCH(fd_resource_pitch(rsc, lvl) *
++                                          (rsc->layout.tile_mode ? surnia_tile_pitch : 1));
+    switch (prsc->target) {
+    case PIPE_TEXTURE_1D_ARRAY:
+    case PIPE_TEXTURE_2D_ARRAY:
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_emit.c	2026-12-22 17:13:51
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_emit.c	2026-12-22 17:14:17
+@@ -255,6 +255,8 @@
+  * Also, for using normal state, not quite sure how to handle the special
+  * case format (fd3_gmem_restore_format()) stuff for restoring depth/stencil.
+  */
++extern unsigned surnia_tile_pitch;       /* fd3_texture.c */
++
+ void
+ fd3_emit_gmem_restore_tex(struct fd_ringbuffer *ring,
+                           struct pipe_surface **psurf, int bufs)
+@@ -321,7 +323,8 @@
+                                      PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W));
+       OUT_RING(ring, A3XX_TEX_CONST_1_WIDTH(psurf[i]->width) |
+                         A3XX_TEX_CONST_1_HEIGHT(psurf[i]->height));
+-      OUT_RING(ring, A3XX_TEX_CONST_2_PITCH(fd_resource_pitch(rsc, lvl)) |
++      OUT_RING(ring, A3XX_TEX_CONST_2_PITCH(fd_resource_pitch(rsc, lvl) *
++                                               (rsc->layout.tile_mode ? surnia_tile_pitch : 1)) |
+                         A3XX_TEX_CONST_2_INDX(BASETABLE_SZ * i));
+       OUT_RING(ring, 0x00000000);
+    }
