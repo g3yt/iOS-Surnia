@@ -32,3 +32,12 @@ The apps are there. Two crashes, both ours, both fixed the same day:
   IOMobileFramebufferUserClient; ours was called MSMFramebufferUserClient, was
   refused, and UIKit released a surface it never got. Our display and GPU
   clients now report Apple's name (gpu.c, sandbox_names).
+
+## Wallpaper preview and own apps (2026-12-22, not yet tried on the phone)
+
+- Settings' preview of the current wallpaper was empty: on a tall screen it
+  takes its frame pictures, and its size, from "_2only_-568h" files the 4S system
+  lacks. tools/tallapps.py makes them.
+- The wallpaper itself shows after a restart (seen by the user).
+- `python3 -I tools/addipa.py FILE.ipa` unpacks an app to out/apps;
+  tools/sd_update.sh installs everything there.

@@ -28,11 +28,17 @@ static struct {
     volatile uint32_t loops[GS_THREADS], cpu[2], submits, timeouts, bad;
 } gs;
 
+/* The timer runs from power on, time spent in fastboot included (2026-12-22:
+ * the test was over before it began). The times here are those of a boot
+ * straight from a restart, where the driver starts at about 40 s. */
+#define GS_DRIVER_MS 40000u
+static uint32_t gs_skew;
+
 static uint32_t gs_ms(void)
 {
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-    return (uint32_t)(ns / 1000000u);
+    return (uint32_t)(ns / 1000000u) - gs_skew;
 }
 
 static void gs_wd(int on)
@@ -93,6 +99,39 @@ static void gs_thread(void *arg, int wr)
     }
 }
 
+/* The pool's memory over the whole test: every word of nearly all of it holds
+ * its own value, looked at again at the end (does anything else write there?). */
+#define GS_FILL 32u
+static struct gbo *gs_fill[GS_FILL];
+
+static void gs_pool(int check)
+{
+    char b[120];
+    uint32_t bad = 0, mb = 0, first = 0;
+    for (uint32_t i = 0; i < GS_FILL; i++) {
+        if (!check && i < GS_FILL)
+            gs_fill[i] = gpu_bo_new(7u << 20, 0);
+        struct gbo *f = gs_fill[i];
+        if (!f)
+            break;
+        uint32_t *w = (uint32_t *)f->va, n = f->size / 4u;
+        flush_dcache((uint32_t)(uintptr_t)w, f->size, 0);
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t v = (f->phys + k * 4u) ^ 0x5a5a5a5au;
+            if (!check)
+                w[k] = v;
+            else if (w[k] != v && !bad++)
+                first = f->phys + k * 4u;
+        }
+        if (!check)
+            flush_dcache((uint32_t)(uintptr_t)w, f->size, 0);
+        mb += f->size >> 20;
+    }
+    snprintf(b, sizeof b, "GSTRESS pool %s: %u MB from %08x, %u words bad (first %08x)\n", check ? "checked" : "filled",
+             mb, gs_fill[0] ? gs_fill[0]->phys : 0, bad, first);
+    gpu_ramlog(b);
+}
+
 static void gs_minder(void *arg, int wr)
 {
     (void)arg;
@@ -104,10 +143,11 @@ static void gs_minder(void *arg, int wr)
     volatile uint32_t *hold = (volatile uint32_t *)ml_io_map(0x004ab000u, 0x1000);
     imem[0x65c / 4] = 0x77665500u;              /* LK: fastboot, whatever resets us */
     __asm__ volatile("dsb sy" ::: "memory");
-    gs_deadline = GS_FROM_MS + GSTRESS * 1000u + 30000u;
+    gs_deadline = gs_skew + GS_FROM_MS + GSTRESS * 1000u + 30000u;    /* watch.c's clock has no skew */
     gs_hold = hold;
     gs_wd(1);
     gpu_ramlog("GSTRESS: PMIC watchdog armed\n");
+    gs_pool(0);
     for (uint32_t t = 0;; t++) {
 #ifdef GSTRESS_DEAD     /* to try the watchdog: no more pets, but the reset below still comes */
         if (gs_ms() < GS_FROM_MS + GSTRESS_DEAD * 1000u)
@@ -121,6 +161,7 @@ static void gs_minder(void *arg, int wr)
             gpu_ramlog(b);
         }
         if (end) {
+            gs_pool(1);
             gs_wd(0);
             hold[0] = 0;
             __asm__ volatile("dsb sy" ::: "memory");
@@ -131,6 +172,8 @@ static void gs_minder(void *arg, int wr)
 
 static void gs_start(void)
 {
+    uint32_t t0 = gs_ms();
+    gs_skew = t0 > GS_DRIVER_MS ? t0 - GS_DRIVER_MS : 0;
     for (uint32_t i = 0; i <= GS_THREADS; i++) {
         void *th = 0;
         kernel_thread_start(i < GS_THREADS ? gs_thread : gs_minder, (void *)(uintptr_t)i, &th);

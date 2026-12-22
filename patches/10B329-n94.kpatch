@@ -892,3 +892,14 @@
 0x80083a94 00000000 e1a0d004
 0x80083a98 00000000 e8bd501f
 0x80083a9c 00000000 e12fff1c
+
+# --- The GPU's memory pool is RAM, not device memory -----------------------------
+# Source patches/hooks/poolmap.s (words from tools/hookasm.py patches/hooks/poolmap.s
+# 0x80083aa0): pages in 0x90000000-0x9fffffff, outside the kernel's own RAM, are
+# mapped write-combined.
+0x80079684 0b01f040 ba0cf00a  pmap_enter: orr.w fp,r0,#1 (device) -> b.w pm_dev (0x80083aa0)
+0x80083aa0 00000000 711aea4f
+0x80083aa4 00000000 bf0c2909
+0x80083aa8 00000000 0b41f040
+0x80083aac 00000000 0b01f040
+0x80083ab0 00000000 bdfaf7f5

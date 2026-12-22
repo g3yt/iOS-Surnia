@@ -540,19 +540,26 @@ class HookTests(unittest.TestCase):
 
     @unittest.skipUnless(__import__("shutil").which("arm-none-eabi-as"), "no arm-none-eabi toolchain")
     def test_smp_hook_matches_kpatch(self):
+        self.check("smp.s", "800839a0", 10)
+
+    @unittest.skipUnless(__import__("shutil").which("arm-none-eabi-as"), "no arm-none-eabi toolchain")
+    def test_poolmap_hook_matches_kpatch(self):
+        self.check("poolmap.s", "80083aa0", 4)
+
+    def check(self, hook, base, least):
         import subprocess
         out = subprocess.run([sys.executable, "-I", os.path.join(self.ROOT, "tools", "hookasm.py"),
-                              os.path.join(self.ROOT, "patches", "hooks", "smp.s"), "800839a0"],
+                              os.path.join(self.ROOT, "patches", "hooks", hook), base],
                              capture_output=True, text=True, check=True).stdout
         want = [tuple(l.split()[:3]) for l in out.splitlines() if l and not l.startswith("#")]
-        self.assertGreater(len(want), 10)
+        self.assertGreater(len(want), least)
         have = set()
         for line in open(os.path.join(self.ROOT, "patches", "10B329-n94.kpatch")):
             f = line.split()
             if len(f) >= 3 and f[0].startswith("0x"):
                 have.add((f[0], f[1], f[2]))
         for w in want:
-            self.assertIn(w, have, "patches/10B329-n94.kpatch is out of date with patches/hooks/smp.s")
+            self.assertIn(w, have, "patches/10B329-n94.kpatch is out of date with patches/hooks/" + hook)
 
 
 if __name__ == "__main__":

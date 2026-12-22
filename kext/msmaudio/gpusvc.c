@@ -4,9 +4,10 @@
  * user client (gpuuc.c) speaks Linux's msm DRM ABI (msmdrm.h).
  *
  * Memory: the GPU SMMU is in bypass (G0b), so the GPU sees physical
- * addresses and every buffer must be physically contiguous. At start, while
- * RAM is still unfragmented, the service takes one large contiguous pool
- * (POOL_MB_TRY, the first that succeeds) and hands out page runs from it
+ * addresses and every buffer must be physically contiguous. The pool is RAM
+ * iOS does not have (pool_unused below); failing that, one large contiguous
+ * piece of iOS's, taken at start while it is unfragmented (POOL_MB_TRY, the
+ * first that succeeds). Page runs are handed out from it
  * (first fit over a bitmap). New buffers are zeroed through the pool's
  * cached kernel mapping and cleaned to RAM; user space maps them
  * write-combined (msmdrm.h), so CPU and GPU agree without cache maintenance.
@@ -34,8 +35,23 @@
 
 #define LOG(fmt, ...) IOLog("msmgpu: " fmt "\n", ##__VA_ARGS__)
 
-/* RAM taken from iOS for good: 64 MB holds a few full-screen render targets
- * (640x1136x4 = 2.8 MB each), textures and command buffers. */
+/*
+ * iOS runs in the 270 MB from 0xaf100000 up (docs/MILESTONE-2.md: its start
+ * code allows no more); 0x8c300000-0xaef00000 is free in the phone's device
+ * tree and nobody's. The pool lives there: a game's textures alone want more
+ * than the 64 MB that could be taken from iOS (2026-12-22). When iOS has
+ * the large window (a root in RAM, mem_size 827 MB) that range is its own.
+ * The kernel would map it as device memory, 14 to 40 times slower; the hook
+ * patches/hooks/poolmap.s makes it write-combined, in here and in programs.
+ */
+#define UNUSED_PHYS 0x90000000u
+#define IOS_HIGH_MAX 0x12000000u        /* mem_size of the 270 MB layout, with room */
+#define kIOMapCopybackCache 0x300u
+extern uint32_t mem_size;
+static const uint32_t UNUSED_MB_TRY[] = { 256, 192, 128, 96 };
+
+/* Fallback, RAM taken from iOS for good: 64 MB holds a few full-screen render
+ * targets (640x1136x4 = 2.8 MB each), textures and command buffers. */
 static const uint32_t POOL_MB_TRY[] = { 64, 48, 32, 16 };
 #define PAGE 4096u
 
@@ -81,23 +97,70 @@ uint32_t gpu_last_submitted(void)
 
 /* ---- the pool ---- */
 
+static int pool_set(void *va, uint32_t phys, uint32_t bytes)
+{
+    g.bitmap = IOMalloc(bytes / PAGE / 8u);
+    if (!g.bitmap)
+        return -1;
+    bzero(g.bitmap, bytes / PAGE / 8u);
+    g.pages = bytes / PAGE;
+    g.va = va;
+    g.phys = phys;
+    return 0;
+}
+
+/* Every megabyte keeps its own mark, in RAM and not only in the cache. */
+static int unused_ok(uint8_t *va, uint32_t bytes)
+{
+    uint32_t bad = 0;
+    for (uint32_t o = 0; o < bytes; o += 1u << 20) {
+        *(volatile uint32_t *)(va + o) = ~o;
+        flush_dcache((uint32_t)(uintptr_t)(va + o), 64, 0);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (uint32_t o = 0; o < bytes; o += 1u << 20)
+        bad += *(volatile uint32_t *)(va + o) != ~o;
+    if (bad)
+        LOG("pool: %u of %u MB of the unused RAM do not hold data", bad, bytes >> 20);
+    return !bad;
+}
+
+static int pool_unused(void)
+{
+    if (mem_size > IOS_HIGH_MAX) {
+        LOG("pool: iOS has %u MB, the RAM below is its own", mem_size >> 20);
+        return -1;
+    }
+    for (unsigned i = 0; i < sizeof UNUSED_MB_TRY / sizeof UNUSED_MB_TRY[0]; i++) {
+        uint32_t bytes = UNUSED_MB_TRY[i] << 20;
+        void *md = IOMemoryDescriptor_withPhysicalAddress(UNUSED_PHYS, bytes, kIODirectionInOut);
+        void *map = md ? IOMemoryDescriptor_map(md, kIOMapCopybackCache) : 0;
+        if (map) {              /* kept for good */
+            uint8_t *va = (uint8_t *)(uintptr_t)IOMemoryMap_getVirtualAddress(map);
+            if (va && unused_ok(va, bytes))
+                return pool_set(va, UNUSED_PHYS, bytes);
+            os_release(map);
+        }
+        if (md)
+            os_release(md);
+        LOG("pool: no %u MB in the unused RAM", UNUSED_MB_TRY[i]);
+    }
+    return -1;
+}
+
 static int pool_init(void)
 {
+    if (!pool_unused())
+        return 0;
     for (unsigned i = 0; i < sizeof POOL_MB_TRY / sizeof POOL_MB_TRY[0]; i++) {
         uint32_t bytes = POOL_MB_TRY[i] << 20, phys = 0;
         void *va = IOMallocContiguous(bytes, PAGE, &phys);
         if (!va)
             continue;
-        g.pages = bytes / PAGE;
-        g.bitmap = IOMalloc(g.pages / 8u);
-        if (!g.bitmap) {
-            IOFreeContiguous(va, bytes);
-            return -1;
-        }
-        bzero(g.bitmap, g.pages / 8u);
-        g.va = va;
-        g.phys = phys;
-        return 0;
+        if (!pool_set(va, phys, bytes))
+            return 0;
+        IOFreeContiguous(va, bytes);
+        return -1;
     }
     return -1;
 }

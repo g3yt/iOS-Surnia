@@ -576,3 +576,23 @@ Linux does on this core) and no idle sweep stay, as a precaution only;
 
 The PMIC watchdog, armed and no longer petted, did not reset the phone; someone
 had to. The stress test now has the surviving core reset it (watch.c).
+
+## A 256 MB pool in RAM iOS does not have (2026-12-22)
+
+The pool was 64 MB because it came out of iOS's own 270 MB. A game's textures
+alone can want that much (Geometry Dash: about 60 MB of main sheets). It now sits at
+0x90000000, in the 556 MB below iOS that nothing used (gpusvc.c, pool_unused:
+256, 192, 128 or 96 MB, checked at start; else the old 64 MB from iOS).
+
+- pmap_enter makes every page outside the kernel's own RAM device memory,
+  whatever cache mode IOKit was asked for: the CPU wrote the pool at 156 MB/s
+  and read it at 39. patches/hooks/poolmap.s maps 0x90000000-0x9fffffff
+  write-combined: writes 2730-2780 MB/s. Reads stay at 38 (the old pool's
+  kernel mapping read at 1600); to watch for with the game.
+- Stress test (`make GSTRESS=30`, msmsd=0): 224 MB filled and checked again 35 s
+  later, no bad word; 66 000 submits, no timeout.
+- **Open:** the first of five runs with the hook hung with a black screen. No
+  record survived (the Power hold was a full reset), so it is not known how
+  far it got. The four runs after it, same image, passed.
+- The stress test's times count from the driver's start; before, the time spent in
+  fastboot counted too and could end the test at once.
