@@ -51,6 +51,11 @@ struct guc {
 #define MAX_BOS     4096u
 #define MAX_CMDS    64u
 #define MAX_BO_SIZE (64u << 20)
+/* Submits on their way before the next one waits. Without a limit a program
+ * that draws faster than the GPU (the speed test's "clear only", 2026-12-22)
+ * piled up unfinished frames until the 64 MB pool was gone, and Mesa crashed
+ * on the refused buffer. Mesa reuses its buffers once their frame is done. */
+#define MAX_AHEAD   32u
 
 /* Minimum struct-in size (the uapi struct up to its last field) and whether
  * the struct is copied back out (Linux DRM_IOWR). 0 = no such selector. */
@@ -238,6 +243,9 @@ static IOReturn submit(struct guc *u, struct drm_msm_gem_submit *s)
         goto out;
     if (u->scanout)
         wait_scanout(u, ubo, s->nr_bos);
+    uint32_t last = gpu_last_submitted();
+    if (last > MAX_AHEAD && !gpu_retired(last - MAX_AHEAD))
+        gpu_wait(last - MAX_AHEAD, gpu_now_ns() + 1000000000ull);   /* 1 s, then on regardless */
 
     struct gbo *ib[MAX_CMDS];
     uint32_t off[MAX_CMDS], bytes[MAX_CMDS];

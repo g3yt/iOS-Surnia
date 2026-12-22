@@ -183,6 +183,19 @@ struct gbo *gpu_bo_new(uint32_t size, uint32_t flags)
     int rc = pool_alloc(size / PAGE, &first);
     gpu_unlock();
     if (rc) {
+        /* Full: buffers already given back come free when the GPU is done
+         * with what it has. Wait for that once. */
+        static uint32_t said;
+        gpu_wait(gpu_last_submitted(), gpu_now_ns() + 1000000000ull);
+        gpu_lock();
+        reap();
+        rc = pool_alloc(size / PAGE, &first);
+        gpu_unlock();
+        if (said++ < 8)
+            LOG("pool: no room for %u KB (%u of %u pages used): %s", size / 1024u, g.used, g.pages,
+                rc ? "refused" : "found some after waiting for the GPU");
+    }
+    if (rc) {
         IOFree(bo, sizeof(*bo));
         return 0;
     }

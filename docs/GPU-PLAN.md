@@ -484,3 +484,10 @@ push out/bench-android). Stock Android, vendor driver, clocks fixed to ours (GPU
 
 With Android's own clock control only the upload differs (296 fps). iOS: not
 run yet.
+
+First try on iOS: GL Demo crashed in the first scene (three times). Mesa asked
+for a buffer and got none (fd_bo_map on NULL): the 64 MB pool was full, 16366
+of 16384 pages, because nothing held back a program that draws faster than the
+GPU. Now a submit waits while 32 before it are unfinished (MAX_AHEAD, gpuuc.c),
+and a full pool waits once for the GPU and tries again (gpu_bo_new). Not yet
+run on the phone.
