@@ -7,7 +7,9 @@
  * colour renderbuffer gets its storage from the layer
  * (renderbufferStorage:fromDrawable:), and a CADisplayLink that draws a
  * spinning colour triangle and calls presentRenderbuffer: every frame.
- * Tapping the screen changes the background colour.
+ * Tapping the screen changes the background colour; tapping the bar at the
+ * top runs the speed test (bench.h; tools/android/build-bench.sh is the same
+ * for stock Android), about 20 s with the picture standing still.
  *
  * Log in /private/var/surnia-gldemo.txt (sd_update makes it writable for
  * mobile); the engine's messages go to the app's stderr (syslog). The engine
@@ -177,6 +179,40 @@ static void add_scroller(id win, id delegate, CGRect b)
     MSG(void, id)(win, S("addSubview:"), scroller);
 }
 
+#define BENCH_SAY(fmt, ...) say(fmt, ##__VA_ARGS__)
+#define bench_now now
+#include "bench.h"
+
+static id label;                /* the bar at the top */
+static int bench_wait;          /* frames until the test starts; 0 = not asked for */
+#define BAR_H 60
+
+static void set_label(const char *s)
+{
+    id t = MSG(id, const char *)(CLS("NSString"), S("stringWithUTF8String:"), s);
+    MSG(void, id)(label, S("setText:"), t);
+}
+
+static void add_label(id win, CGRect b)
+{
+    label = MSG(id)(CLS("UILabel"), S("alloc"));
+    label = MSG(id, CGRect)(label, S("initWithFrame:"), (CGRect){ 0, 20, b.w, BAR_H });
+    MSG(void, int)(label, S("setTextAlignment:"), 1);
+    MSG(void, int)(label, S("setNumberOfLines:"), 2);
+    set_label("Tap here for the speed test\n(about 20 seconds)");
+    MSG(void, id)(win, S("addSubview:"), label);
+}
+
+static void run_bench(void)
+{
+    float fps[BN_SCENES] = { 0 };
+    char s[100];
+    int bad = bench_run(fps);
+    snprintf(s, sizeof s, "Speed test %s\nblends %.0f, picture %.0f, layers %.0f, draws %.0f fps", bad ? "FAILED" : "done",
+             fps[1], fps[2], fps[3], fps[4]);
+    set_label(s);
+}
+
 static GLuint shader(GLenum type, const char *src)
 {
     GLuint s = glCreateShader(type);
@@ -192,12 +228,30 @@ static GLuint shader(GLenum type, const char *src)
     return s;
 }
 
+static const GLfloat tri_pos[] = { 0.0f, 0.9f, -0.78f, -0.45f, 0.78f, -0.45f };
+static const GLfloat tri_col[] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+
+static void triangle_arrays(void)
+{
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, tri_pos);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, tri_col);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+}
+
 static void frame(id self, SEL _cmd, id link)
 {
     (void)self; (void)_cmd; (void)link;
     double t = now();
     rec_flush(t);
     MSG(BOOL, id)(CLS("EAGLContext"), S("setCurrentContext:"), ctx);
+    if (bench_wait && !--bench_wait) {  /* a few frames after the tap, so the bar's text is up */
+        glDisableVertexAttribArray(1);
+        run_bench();
+        triangle_arrays();
+        t_last = t = now();
+        frames_last = frames;
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, fb);
     glViewport(0, 0, width, height);
     glClearColor(bg, bg, 0.3f, 1);
@@ -220,7 +274,17 @@ static void frame(id self, SEL _cmd, id link)
 
 static void tapped(id self, SEL _cmd, id touches, id event)
 {
-    (void)self; (void)_cmd; (void)touches; (void)event;
+    (void)_cmd; (void)event;
+    CGPoint p;
+    ((void (*)(CGPoint *, id, SEL, id))objc_msgSend_stret)(&p, MSG(id)(touches, S("anyObject")), S("locationInView:"),
+                                                           self);
+    if (p.y < 20 + BAR_H) {
+        if (!bench_wait) {
+            bench_wait = 20;
+            set_label("Speed test running...\nabout 20 seconds, please wait");
+        }
+        return;
+    }
     bg = bg > 0.5f ? 0.15f : 0.6f;
     say("tap: background %.2f", bg);
 }
@@ -254,6 +318,7 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     MSG(void, BOOL)(layer, S("setOpaque:"), 1);
     MSG(void, id)(win, S("addSubview:"), view);
     add_scroller(win, self, b);
+    add_label(win, b);
     MSG(void)(win, S("makeKeyAndVisible"));
 
     double t0 = now();
@@ -296,12 +361,7 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     glBindAttribLocation(prog, 1, "col");
     glLinkProgram(prog);
     u_angle = glGetUniformLocation(prog, "angle");
-    static const GLfloat pos[] = { 0.0f, 0.9f, -0.78f, -0.45f, 0.78f, -0.45f };
-    static const GLfloat col[] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, col);
-    glEnableVertexAttribArray(0);
-    glEnableVertexAttribArray(1);
+    triangle_arrays();
     say("program ready in %.0f ms, GL error %#x", (now() - t0) * 1e3, glGetError());
 
     t_start = t_last = now();

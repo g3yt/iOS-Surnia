@@ -145,7 +145,7 @@ $(OUT)/gli/SurniaGL: gpu/gli/surniagl.c gpu/gli/apple_ext.c gpu/gli/gli_priv.h g
                      gpu/gli/build.sh FORCE
 	bash gpu/gli/build.sh
 gldemo: $(OUT)/GLDemo
-$(OUT)/GLDemo: gpu/test/gldemo.c
+$(OUT)/GLDemo: gpu/test/gldemo.c gpu/test/bench.h
 	gpu/toolchain/ios6-cc -O2 -Wall -Werror -std=c11 -I out/mesa/mesa-25.0.7/include $< \
 	    $(addprefix gpu/toolchain/stubs/,OpenGLES.tbd libobjc.tbd UIKit.tbd Foundation.tbd CoreFoundation.tbd \
 	    QuartzCore.tbd) -o $@
@@ -434,7 +434,10 @@ out/peek: tools/android/peek.c
 	@mkdir -p out
 	arm-none-eabi-gcc -march=armv7-a -marm -Os -static -nostdlib -ffreestanding -fno-builtin -Wl,-e,_start -Wl,-Ttext=0x10000 $< -o $@
 	arm-none-eabi-strip $@
-.PHONY: android-peek
+.PHONY: android-peek android-bench
+# The GPU speed test for stock Android, to compare with GL Demo's.
+android-bench:
+	tools/android/build-bench.sh
 
 # The GPU lab image (kext/msmaudio/gpulab.c): make LAB=1 fw/n94/kernelcache.display,
 # after rm -f out/audio/*.o (and again before the next normal build).

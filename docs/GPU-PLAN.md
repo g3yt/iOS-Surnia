@@ -459,3 +459,28 @@ recorder is known to have stopped.
   storage touched, safe to reset). iOS starts core 1 only at ~84 s. No freeze in
   50 s, with the idle cache clean (run 51) or without: 251/252 us late a sleep.
 - Edits in patches/ did not reach images until `make xnu-patch`; now a rule.
+
+### 2026-12-22, sixth run: the flip-buffer fix holds; a speed test on both systems
+
+No freeze and no WATCH line. Practically every swap scanned out for the whole
+run (97-100 of each 100), with GL Demo opened and closed: surface 1 and 20 kept
+their buffers.
+
+Speed test: gpu/test/bench.h, the same off-screen 640x1136 scenes in GL Demo
+(tap the bar at the top) and on stock Android (`make android-bench`, then adb
+push out/bench-android). Stock Android, vendor driver, clocks fixed to ours (GPU
+400 MHz, 2 CPUs at 998 MHz; its GPU memory port measured 200 MHz, as ours):
+
+| scene | fps | ms | picture sum |
+|---|---|---|---|
+| clear only | 1026 | 0.98 | 10920 |
+| 8 full-screen blends | 120 | 8.36 | 13520 |
+| 1 full-screen picture | 455 | 2.20 | 20624 |
+| 6 blended pictures | 137 | 7.31 | 19310 |
+| 400 small draws | 55 | 18.2 | 19907 |
+| 20000 triangles | 408 | 2.45 | 21320 |
+| heavy shader maths | 71 | 14.1 | - |
+| 256x256 upload a frame | 548 | 1.83 | 12152 |
+
+With Android's own clock control only the upload differs (296 fps). iOS: not
+run yet.
