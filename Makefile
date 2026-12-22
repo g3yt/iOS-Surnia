@@ -304,6 +304,11 @@ $(OUT)/host/test_rpmcore: tests/host/test_rpmcore.c $(KEXT_DIR)/rpmcore.c $(KEXT
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -I$(KEXT_DIR) tests/host/test_rpmcore.c $(KEXT_DIR)/rpmcore.c -o $@
 
+$(OUT)/host/test_wcnsscore: tests/host/test_wcnsscore.c kext/msmaudio/wcnsscore.c kext/msmaudio/wcnsscore.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ikext/msmaudio tests/host/test_wcnsscore.c kext/msmaudio/wcnsscore.c -o $@
+
 $(OUT)/host/test_hidcore: tests/host/test_hidcore.c hid/hidcore.c hid/hidcore.h kext/msmfb/tsuser.h
 	mkdir -p $(OUT)/host
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -315,7 +320,8 @@ $(OUT)/host/test_aes: tests/host/test_aes.c $(KEXT_DIR)/aes.c $(KEXT_DIR)/aes.h
 	    -I$(KEXT_DIR) tests/host/test_aes.c $(KEXT_DIR)/aes.c -o $@
 
 test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/host/test_fbcore $(OUT)/host/test_sdcore \
-      $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore
+      $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore \
+      $(OUT)/host/test_wcnsscore
 	$(PYTHON) -I tests/make_fixtures.py $(OUT)/host
 	$(OUT)/host/test_host $(OUT)/host
 	$(OUT)/host/test_mon
@@ -326,6 +332,7 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
 	$(OUT)/host/test_tscore
 	$(OUT)/host/test_rpmcore
 	$(OUT)/host/test_hidcore
+	$(OUT)/host/test_wcnsscore $(wildcard fw/wcnss/wcnss.mdt)
 	$(PYTHON) -I tests/test_tools.py
 
 # GCC's arm-none-eabi uint32_t is `unsigned long`, which trips -Wformat on
