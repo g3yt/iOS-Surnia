@@ -42,6 +42,7 @@ void gpu_bus_clocks(uint32_t khz[4]);
 uint32_t gpu_hw_submitted(void);
 void gpu_hw_dump(const char *why);
 int gpu_hw_recover(void);
+void gpu_hang_check(void);
 void *gpu_pool_kva(uint32_t phys);
 void gpu_hw_report(void);
 

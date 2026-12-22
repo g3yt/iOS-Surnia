@@ -507,3 +507,25 @@ bimc_gpu back to 19.2 MHz until the restart; two slow but moving queues were
 then taken for hangs and the GPU was reset. The watchdog is gone (200 MHz is
 proven), and a hang is now "no fence retired for 2 s" (reset after 6 s), not
 "this wait is long". Not yet run on the phone.
+
+Fourth try, bimc_gpu at 200 MHz throughout: valid figures (fps, iOS / Android
+under its own clock control, same day):
+
+    8 full-screen blends      55.8 / 118.3
+    1 full-screen picture    194.4 / 460.7
+    6 blended pictures        68.4 / 136.0
+    400 small draws           39.5 /  58.5
+    20000 triangles          189.2 / 429.0
+    heavy shader maths        38.0 /  71.0  (pictures differ)
+    256x256 upload a frame   228.3 / 297.6
+    clear only               329.7 / 835.5
+
+The GPU core ran at 400 MHz (busy cycles). Lead, unproven: Mesa turns 16-bit
+(mediump) shader maths off on a3xx (PIPE_SHADER_CAP_FP16, a5xx and a6xx only).
+
+Also: the upload scene filled the pool (1 MB refused, later with 6800 pages
+free but in pieces), and ~3 s later the GPU hung (submit 1779) and was never
+reset, as waits give up after 1 s. Now: big buffers from the bottom of the pool
+and small ones from the top; one submit ahead when the pool is over half full;
+the hang check runs in the recorder's 2 s beat. That the refusals caused the
+hang is likely, not proven. Not yet run on the phone.

@@ -243,9 +243,11 @@ static IOReturn submit(struct guc *u, struct drm_msm_gem_submit *s)
         goto out;
     if (u->scanout)
         wait_scanout(u, ubo, s->nr_bos);
-    uint32_t last = gpu_last_submitted();
-    if (last > MAX_AHEAD && !gpu_retired(last - MAX_AHEAD))
-        gpu_wait(last - MAX_AHEAD, gpu_now_ns() + 1000000000ull);   /* 1 s, then on regardless */
+    /* One submit can be 16 merged frames, each with its own uploads: with the
+     * pool over half full, only one may be on its way. */
+    uint32_t last = gpu_last_submitted(), ahead = gpu_pool_tight() ? 1u : MAX_AHEAD;
+    if (last > ahead && !gpu_retired(last - ahead))
+        gpu_wait(last - ahead, gpu_now_ns() + 1000000000ull);   /* 1 s, then on regardless */
 
     struct gbo *ib[MAX_CMDS];
     uint32_t off[MAX_CMDS], bytes[MAX_CMDS];

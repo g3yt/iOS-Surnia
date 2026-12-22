@@ -36,6 +36,7 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
 
 int gpu_retired(uint32_t seq);
 uint32_t gpu_last_submitted(void);
+int gpu_pool_tight(void);
 /* Waits for seq until the absolute deadline (ns of mach_absolute_time, the
  * clock behind CLOCK_MONOTONIC on surnia); kIOReturnSuccess or kIOReturnTimeout. */
 IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns);

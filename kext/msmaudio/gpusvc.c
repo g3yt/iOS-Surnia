@@ -16,8 +16,8 @@
  * (reaped on every allocation and submit).
  *
  * Fences are polled (no GPU interrupt yet): a short spin, then 1 ms sleeps.
- * A wait that passes 2 s logs the CP state once (gpu_hw_dump); at 6 s it resets
- * the GPU (gpu_hw_recover): the hung work is lost, everything after it runs.
+ * When no fence retires for 2 s the CP state is logged (gpu_hang_check); at 6 s
+ * the GPU is reset (gpu_hw_recover): the hung work is lost, what follows runs.
  *
  * At start a self-test runs a command buffer through the real submit path:
  * two CP_MEM_WRITEs into a second buffer, then the fence.
@@ -42,13 +42,12 @@ static const uint32_t POOL_MB_TRY[] = { 64, 48, 32, 16 };
 static struct {
     void *lock;
     uint8_t *va;
-    uint32_t phys, pages, used, peak, hint;
+    uint32_t phys, pages, used, peak;
     uint32_t *bitmap;
     struct gbo *zombies;
     int ready;
     int selftest;           /* 1 OK; < 0 the step that failed */
     uint32_t selftest_us, w0, w1;
-    uint32_t dumped_seq, reset_seq;
 } g;
 
 void gpu_lock(void) { lck_mtx_lock(g.lock); }
@@ -114,27 +113,28 @@ static void set_bits(uint32_t first, uint32_t n, int v)
     }
 }
 
-/* First fit from the hint, then from the start. Lock held. */
+/* First fit: buffers of 256 KB and up from the bottom, smaller ones from the
+ * top, so that small ones don't cut up the room for big ones (2026-12-22: 1 MB
+ * refused with 6800 of 16384 pages free). Lock held. */
+#define BIG_PAGES 64u
 static int pool_alloc(uint32_t n, uint32_t *first)
 {
-    for (int pass = 0; pass < 2; pass++) {
-        uint32_t start = pass ? 0 : g.hint, end = pass ? g.hint : g.pages;
-        uint32_t run = 0;
-        for (uint32_t i = start; i < end; i++) {
-            if (bit(i)) {
-                run = 0;
-                continue;
-            }
-            if (++run == n) {
-                *first = i + 1u - n;
-                set_bits(*first, n, 1);
-                g.hint = *first + n < g.pages ? *first + n : 0;
-                g.used += n;
-                if (g.used > g.peak)
-                    g.peak = g.used;
-                return 0;
-            }
+    int up = n >= BIG_PAGES;
+    uint32_t run = 0;
+    for (uint32_t k = 0; k < g.pages; k++) {
+        uint32_t i = up ? k : g.pages - 1u - k;
+        if (bit(i)) {
+            run = 0;
+            continue;
         }
+        if (++run < n)
+            continue;
+        *first = up ? i + 1u - n : i;
+        set_bits(*first, n, 1);
+        g.used += n;
+        if (g.used > g.peak)
+            g.peak = g.used;
+        return 0;
     }
     return -1;
 }
@@ -337,8 +337,7 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
 {
     if (gpu_retired(seq))
         return kIOReturnSuccess;
-    uint64_t start = gpu_now_ns(), moved = start;   /* moved: when a fence last retired */
-    uint32_t seen = gpu_hw_retired();
+    uint64_t start = gpu_now_ns();
     /* Spin 1 ms, then sleep in 1 ms steps. Run C16 spun up to 20 ms: waits
      * took as long as with sleeps (~27 ms: the GPU's own time), and the spin
      * only took a CPU from CoreAnimation and the apps. */
@@ -359,28 +358,43 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
         }
         if (now >= deadline_ns)
             return kIOReturnTimeout;
-        /* A hang is no fence retiring at all: a long queue that moves is not one. */
-        uint32_t done = gpu_hw_retired();
-        if (done != seen) {
-            seen = done;
-            moved = now;
-        }
-        if (now - moved > 2000000000ull && g.dumped_seq != seq) {
-            g.dumped_seq = seq;
-            gpu_hw_dump("no fence retired for 2 s");
-        }
-        /* A hang: reset the GPU (gpu_hw_recover retires every fence), 4 s
-         * after the report, so surniamon (every 3 s) has saved it first. */
-        if (now - moved > 6000000000ull && g.reset_seq != seq) {
-            g.reset_seq = seq;
-            gpu_lock();
-            if (!gpu_retired(seq))
-                gpu_hw_recover();
-            gpu_unlock();
-            continue;
-        }
         IOSleep(1);
     }
+}
+
+/*
+ * Every 2 s, from the recorder (gpu.c): a hang is unfinished work with no
+ * fence retiring at all. Report it, and 4 s later (surniamon saves the report
+ * every 3 s) reset the GPU, which retires every fence. Not in gpu_wait: most
+ * waits give up after 1 s, so a hang on 2026-12-22 was never reset.
+ */
+void gpu_hang_check(void)
+{
+    static uint32_t seen, beats;
+    if (!g.ready)
+        return;
+    uint32_t done = gpu_hw_retired();
+    if (done != seen || gpu_retired(gpu_hw_submitted())) {
+        seen = done;
+        beats = 0;
+        return;
+    }
+    beats++;
+    if (beats == 1)
+        gpu_hw_dump("no fence retired for 2 s");
+    if (beats < 3)
+        return;
+    beats = 0;
+    gpu_lock();
+    if (gpu_hw_retired() == done && !gpu_retired(gpu_hw_submitted()))
+        gpu_hw_recover();
+    gpu_unlock();
+}
+
+/* More than half the pool in use: a program is far ahead of the GPU. */
+int gpu_pool_tight(void)
+{
+    return g.used > g.pages / 2u;
 }
 
 /* ---- the self-test ---- */

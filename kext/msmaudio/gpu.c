@@ -903,6 +903,7 @@ static void recorder(void *arg, int wr)
                      (uint32_t)(ns / 1000000u), h.seqno, gpu_hw_retired(), h.up ? h.gpu[RBBM_STATUS] : 0,
                      R(BIMC_GPU_RCGR + 4), cx, mx, apc);
             gpu_ramlog(out);
+            gpu_hang_check();
 #ifdef REC_REBOOT               /* seconds: a test build that comes back to fastboot by itself */
             if (ns / 1000000000u >= REC_REBOOT) {
                 volatile uint32_t *imem = (volatile uint32_t *)ml_io_map(0x08600000u, 0x1000);
