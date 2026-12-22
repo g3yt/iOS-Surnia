@@ -207,9 +207,15 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
             [ -f "$VOL/private/var/$f" ] || touch "$VOL/private/var/$f"
         done
         chown 501:501 "$VOL/private/var/surnia-gldemo.txt" "$VOL/private/var/surnia-gl-GLDemo.txt"
-        # Tiled textures: off after every update, until GL Demo's speed test finds
-        # them right and faster on this build and writes a 1.
-        printf '0\n' > "$VOL/private/var/surnia-gl-tiled"
+        # Tiled textures: off until GL Demo's speed test finds them right and faster
+        # and writes "1" and the order; that is kept (it is the GPU's, not the
+        # build's). SURNIA_TILES=off: off again until the next test.
+        if [ "${SURNIA_TILES:-keep}" = off ] || ! grep -q '^1 ' "$VOL/private/var/surnia-gl-tiled" 2>/dev/null; then
+            printf '0\n' > "$VOL/private/var/surnia-gl-tiled"
+            echo "tiled textures: off (GL Demo's speed test turns them on)"
+        else
+            echo "tiled textures: on, kept"
+        fi
         chown 501:501 "$VOL/private/var/surnia-gl-tiled"
         chmod 644 "$VOL/private/var/surnia-gl-tiled"
     fi

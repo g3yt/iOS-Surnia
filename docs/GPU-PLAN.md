@@ -686,3 +686,15 @@ while reading a quarter of the texture: the true gain may be smaller.
 Now the pitch of tiled textures goes to the texture unit times 4 (patch 0010; also in
 fd3_emit.c's restore). tiles.c tries x4, then 1, 2, 8, 16, and logs a line a size. Not
 yet run.
+
+Seventh run (cdfa420): pitch x4 is right: all 9 pictures equal, sprites 129 -> 193 fps,
+tiles on. Fingerdash at 38 draws: 17.3 ms GPU (21.0 before), 34-37 draws 15-16.7, the
+heaviest stretch 19.3 ms at 54 draws; user: better at the start, then bogs down.
+Loading: textures 0.7 s in all.
+
+Next: the depth buffer (42 tiles; about 24 without). The game's code clears depth to 1.0
+and tests with GL_LEQUAL (0x10b76c), so with all sprites at one depth it decides nothing.
+gpu/gli/nodepth.c leaves the test out for GeometryJump, after timing the GPU with and
+without in turn, 30 frames each (960 frames from frame 120); the faster stays.
+/private/var/surnia-gl-depth keeps it on. Not yet run. sd_update.sh now keeps tiles on
+once the speed test passed (SURNIA_TILES=off resets).

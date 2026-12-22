@@ -147,6 +147,7 @@ struct gli_context {
     struct gli_share *share;
     int api;
     struct gli_view view;
+    struct gli_nodepth nodepth;
 };
 
 static void view_detach(struct gli_view *v);
@@ -622,11 +623,13 @@ EXPORT int gliCreateContextWithShared(GLIContext *out, struct gli_pixel_format *
     gli_fill_dispatch(dispatch);
     gli_iosurface_fill(dispatch);
     gli_rowbytes_fill(dispatch);
+    gli_nodepth_fill(dispatch);
     gli_timing_fill(dispatch);
     if (dispatch2) {
         gli_fill_dispatch(dispatch2);
         gli_iosurface_fill(dispatch2);
         gli_rowbytes_fill(dispatch2);
+        gli_nodepth_fill(dispatch2);
         gli_timing_fill(dispatch2);
     }
     gli_log("context %p: GL ES %s", (void *)c, api == GLI_API_ES2 ? "2.0" : "1.1");
@@ -702,6 +705,7 @@ EXPORT int gliSetInteger(GLIContext c, GLint pname, const GLint *value)
 }
 
 int *gli_row_bytes_of(GLIContext c) { return &c->row_bytes; }
+struct gli_nodepth *gli_nodepth_of(GLIContext c) { return &c->nodepth; }
 
 void *gli_share_of(GLIContext c)
 {
@@ -1120,6 +1124,8 @@ EXPORT int gliPresentViewES(GLIContext c)
                 q ? ((const volatile uint32_t *)q)[0x30 / 4] : 0,
                 (unsigned)IOSurfaceGetWidth(s), (unsigned)IOSurfaceGetHeight(s), IOSurfaceGetBaseAddress(s));
     }
+    if (ok == 1)
+        gli_nodepth_frame(c, gpu_busy);
     v->copy_ms += ms_now() - t0;
     if (++v->frames % 300 == 1)
         gli_log("present: frame %u, %.1f ms a frame on average to read back and queue", v->frames,

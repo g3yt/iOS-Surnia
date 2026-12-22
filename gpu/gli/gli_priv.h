@@ -95,4 +95,16 @@ void gli_iosurface_fill(void **dispatch);
 /* timing.c: where the time goes (installed after the other hooks) */
 void gli_timing_fill(void **dispatch);
 
+/* nodepth.c: a depth test that decides nothing, left out. */
+struct gli_nodepth {
+    int off, wanted, done;
+    unsigned frames, blocks;
+    uint64_t last, busy[2];             /* [0] with depth, [1] without */
+    double draws[2], tiles[2];
+    struct surnia_fd_stats fd;
+};
+struct gli_nodepth *gli_nodepth_of(GLIContext c);
+void gli_nodepth_frame(GLIContext c, uint64_t (*busy)(void));
+void gli_nodepth_fill(void **dispatch);
+
 #endif
