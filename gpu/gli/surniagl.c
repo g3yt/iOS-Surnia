@@ -273,6 +273,10 @@ static int is_enabled(void)
     if (enabled < 0) {
         const char *e = getenv("SURNIA_GL");
         enabled = (e && e[0] == '1') || allowed_by_name();
+        /* Half precision pixel shaders (Mesa patch 0007): up to 1.8 times as
+         * fast in the speed test, pictures alike. Before any screen exists. */
+        if (enabled && access("/private/var/surnia-gl-nofp16", F_OK))
+            setenv("SURNIA_FP16", "1", 0);
     }
     return enabled;
 }

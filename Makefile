@@ -39,7 +39,7 @@ LIBGCC := $(shell $(CC) $(ARCHFLAGS) -print-libgcc-file-name)
 
 SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c \
           plog.c log.c mdp.c mdp_pick.c spmi.c pmic.c timer.c payload.c \
-          macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c
+          macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c wcnss.c wcnsscore.c
 SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
 
 .PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri gli glestest gldemo iosurftest FORCE gpufw
@@ -61,6 +61,12 @@ all: $(OUT)/shim.bin
 
 $(OUT)/obj/%.o: $(SRC)/%.c $(wildcard $(INC)/*.h) Makefile | $(OUT)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# Shared with the audio kext and the host tests.
+$(OUT)/obj/wcnsscore.o: kext/msmaudio/wcnsscore.c kext/msmaudio/wcnsscore.h | $(OUT)/obj
+	$(CC) $(CFLAGS) -c $< -o $@
+$(OUT)/obj/wcnss.o: CFLAGS += -Ikext/msmaudio
+$(OUT)/obj/wcnss.o: kext/msmaudio/wcnsscore.h
 
 $(OUT)/obj/%.o: $(SRC)/%.S | $(OUT)/obj
 	$(CC) $(ASFLAGS) -c $< -o $@
@@ -224,7 +230,7 @@ $(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/
 # kext/msmfb's kern.h and link script; it imports from the kernel only.
 AUDIO_BASE := 0x80ae9000
 AUDIO_DIR  := kext/msmaudio
-AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c import.c
+AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c import.c $(if $(WCN),wcnsscore.c)
 AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
 # IOAudio2Family 1.0 (no symbol table): IOAudio2Device's gMetaClass, vtable
 # symbol and constructor, and the family's format/stream dictionary builders
@@ -235,7 +241,7 @@ AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x8073
 $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
-	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) $(if $(GSTRESS),-DGSTRESS=$(GSTRESS)u) $(if $(DEAD),-DGSTRESS_DEAD=$(DEAD)u) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) $(if $(GSTRESS),-DGSTRESS=$(GSTRESS)u) $(if $(DEAD),-DGSTRESS_DEAD=$(DEAD)u) $(if $(WCN),-DWCN) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
 # GPU stage G0b: the Adreno 306 CP microcode (linux-firmware qcom/a300_*.fw),
 # embedded as a generated header. fw/ is never committed: `make gpufw` fetches it.
 GPU_FW := fw/gpu/a300_pm4.fw fw/gpu/a300_pfp.fw
@@ -250,7 +256,7 @@ $(OUT)/audio/gpufw.h: $(GPU_FW) tools/bin2h.py | $(OUT)/audio
 $(OUT)/audio/gpu.o: $(OUT)/audio/gpufw.h
 # The audio kext calls the display kext's SPMI driver (one arbiter lock for
 # both) by address: both kexts are prelinked at fixed addresses.
-AUDIO_FB_SYMS := spmi_read spmi_write rpm_vote fb_scanout_claim fb_scanout_mix fb_scanout_release fb_scanout_fence fb_scanout_wait
+AUDIO_FB_SYMS := spmi_read spmi_write rpm_vote msm_readl msm_writel smem_item smd_find smd_get smd_open smd_send smd_recv fb_scanout_claim fb_scanout_mix fb_scanout_release fb_scanout_fence fb_scanout_wait
 $(OUT)/audio/imports.ld: $(AUDIO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf tools/fbsyms.py
 	$(NM) -u $(AUDIO_OBJS) > $(OUT)/audio/undefined.txt
 	$(NM) --defined-only $(AUDIO_OBJS) > $(OUT)/audio/defined.txt
@@ -380,7 +386,8 @@ $(OUT)/payload.bin: $(CONFIG) tools/mkpayload.py $(if $(KERNEL),$(OUT)/kernel.lz
 	    echo "KERNEL and DEVTREE go together"; exit 2; fi
 	mkdir -p $(OUT)
 	printf 'surnia shim %s\n' '$(VERSION)' > $(OUT)/build-info
-	$(PYTHON) -I tools/mkpayload.py -o $@ config=$(CONFIG) build-info=$(OUT)/build-info $(PAYLOAD_XNU)
+	$(PYTHON) -I tools/mkpayload.py -o $@ config=$(CONFIG) build-info=$(OUT)/build-info $(PAYLOAD_XNU) \
+	    $(foreach f,$(if $(WCNSS),$(wildcard $(WCNSS)/wcnss.mdt $(WCNSS)/wcnss.b[0-9][0-9])),$(notdir $(f))=$(f))
 
 # Decrypt + patch the iOS 6.1.3 iPhone4,1 kernel and device tree into fw/n94
 # (gitignored). IPSW = the restore .ipsw, KEYS = ipsw.me v4 keys JSON.

@@ -561,6 +561,14 @@ not known.)
 
 **Fix:** kern.h's flush_dcache does nothing for length 0, for every caller.
 
+**Proven on the phone (run gsB, 12:21):** the same stress for 60 s with the fix:
+68,685 submits, so eight times past a write pointer of 0, on both cores alike,
+0 timeouts, 0 bad words, normal reset at the end.
+
+After that, half precision is on for every program the engine serves (GL Demo,
+backboardd, Maps); `sudo SURNIA_FP16=off tools/sd_update.sh` turns it off. Not
+yet seen by anyone outside GL Demo.
+
 An earlier version of this section blamed Cortex-A53 r0p0 cache errata. That
 was wrong. tools/a53clean.py (all 54 plain cleans made clean-and-invalidate, as
 Linux does on this core) and no idle sweep stay, as a precaution only;

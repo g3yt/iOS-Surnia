@@ -929,6 +929,10 @@ static void recorder(void *arg, int wr)
 #include "gpustress.c"
 #endif
 
+#ifdef WCN
+#include "wcnss.c"
+#endif
+
 void gpu_recorder_start(void)
 {
     void *th = 0;
@@ -938,6 +942,9 @@ void gpu_recorder_start(void)
 #endif
 #ifdef GSTRESS
     gs_start();
+#endif
+#ifdef WCN
+    wcn_start();
 #endif
 }
 

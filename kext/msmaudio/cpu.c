@@ -205,7 +205,8 @@ static void plog_smp_scan(void)
              * msmcpu lines (run S3: they filled the buffer). */
             int hit = 0, echo = n > 0 && line[0] == '|';
             for (unsigned k = 0; k + 3 <= n; k++) {
-                if (line[k] == 's' && line[k + 1] == 'm' && line[k + 2] == 'p')
+                if ((line[k] == 's' && line[k + 1] == 'm' && line[k + 2] == 'p') ||
+                    (line[k] == 'w' && line[k + 1] == 'c' && line[k + 2] == 'n'))    /* wcnss.c */
                     hit = 1;
                 if (k + 6 <= n && line[k] == 'm' && line[k + 1] == 's' && line[k + 2] == 'm' && line[k + 3] == 'c' &&
                     line[k + 4] == 'p' && line[k + 5] == 'u')

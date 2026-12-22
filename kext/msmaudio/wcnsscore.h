@@ -21,6 +21,10 @@
 #define WCN_PMU_CFG     (WCN_PMU_BASE + 0x1004u)
 #define WCN_SPARE       (WCN_PMU_BASE + 0x1088u)
 
+/* Shim to kext, in the SMP mailbox's page (shim/include/smp.h, +0xb0). */
+#define WCN_STAGED        0xbfffffb0u   /* SMP_MBOX_PHYS + 0xb0 */
+#define WCN_STAGED_MAGIC  0x314e4357u   /* "WCN1" */
+
 #define WCN_EFORMAT  (-1)   /* not a split 32-bit ELF image */
 #define WCN_EHASH    (-2)   /* no hash segment, or not in the .mdt */
 #define WCN_EROOM    (-3)   /* does not fit its memory, or fixed elsewhere */

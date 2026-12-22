@@ -1058,6 +1058,8 @@ void fault_entry(uint32_t kind, const struct fault_frame *f)
 
 /* ---------------- entry ---------------- */
 
+int wcnss_stage(uint32_t payload_base, uint32_t payload_size);   /* wcnss.c */
+
 void shim_main(const struct boot_entry *be)
 {
     timer_init();
@@ -1107,6 +1109,8 @@ void shim_main(const struct boot_entry *be)
     int parked = smp_probe(cfg.cpus);
     if (cfg.cpus > 1)
         klog(CON_NORMAL, "smp: %d of %u other cores parked\n", parked, cfg.cpus - 1u);
+
+    wcnss_stage(payload_base, payload_size);
 
     uint64_t xb, xs;
     if (memmap_largest_free(&mm, 0x100000, &xb, &xs))

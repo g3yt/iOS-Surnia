@@ -27,7 +27,6 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 
-int setenv(const char *, const char *, int);    /* not declared in strict C11 */
 
 typedef struct objc_object *id;
 typedef struct objc_class *Class;
@@ -325,7 +324,6 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     MSG(void)(win, S("makeKeyAndVisible"));
 
     double t0 = now();
-    setenv("SURNIA_FP16", "1", 1);  /* half precision pixel shaders, a trial in this app only (Mesa patch 0007) */
     ctx = MSG(id)(CLS("EAGLContext"), S("alloc"));
     ctx = MSG(id, unsigned)(ctx, S("initWithAPI:"), 2);
     say("EAGLContext %p in %.0f ms", (void *)ctx, (now() - t0) * 1e3);

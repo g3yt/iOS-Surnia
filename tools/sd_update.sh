@@ -163,6 +163,12 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         else
             rm -f "$VOL/private/var/surnia-gl-noimport"
         fi
+        # SURNIA_FP16=off: full precision pixel shaders (slower), to compare.
+        if [ "${SURNIA_FP16:-on}" = off ]; then
+            touch "$VOL/private/var/surnia-gl-nofp16"
+        else
+            rm -f "$VOL/private/var/surnia-gl-nofp16"
+        fi
         if [ "${SURNIA_CA_GPU:-on}" = off ]; then
             printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
         else

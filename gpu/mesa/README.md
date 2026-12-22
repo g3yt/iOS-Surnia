@@ -24,7 +24,7 @@ out/mesa and never committed. The patches here apply on top of it, in order.
   are held back for merging (16 commands, not 128), and a refused buffer is looked
   for again in Mesa's own cache, or the cache is given back (speed test crash).
 - 0007-a3xx-half-precision-trial.patch: 16-bit mediump maths in fragment shaders,
-  which Mesa has for a5xx and later only. A trial: only with SURNIA_FP16 set.
+  which Mesa has for a5xx and later only. Only with SURNIA_FP16 set, which SurniaGL does unless /private/var/surnia-gl-nofp16 exists.
 
 ## Toolchain (gpu/toolchain)
 
