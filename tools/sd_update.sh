@@ -176,7 +176,10 @@ else
     VA="VirtualAudio.plugin moved to HAL.surnia-off (off; was $WAS)"
 fi
 # `SURNIA_TOUCH_LOG=on`: backboardd logs every touch event (heavy: off by default)
-/usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL" "${SURNIA_TOUCH_LOG:-off}"
+# `SURNIA_LAYERS=on`: CoreAnimation may give the display a GL layer of its own
+# again (the CPU mixes them: slow); by default the GPU draws one picture.
+[ "${SURNIA_LAYERS:-off}" = on ] && LAYERS=layers || LAYERS=
+/usr/bin/python3 -I "$HERE/tools/bblog.py" "$VOL" "${SURNIA_TOUCH_LOG:-off}" $LAYERS
 /usr/bin/python3 -I "$HERE/tools/nobuddy.py" "$VOL"
 # locationd crash-loops on this hardware (libUSBControl probe aborts at
 # start; run C18: 56 crash reports, launchd respawning it every few seconds

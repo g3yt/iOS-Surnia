@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bblog.py VOLUME [on|off]: backboardd's stderr to a file on a surnia root
+"""bblog.py VOLUME [on|off] [layers]: backboardd's stderr to a file on a surnia root
 card, and its touch log on or off (default off).
 
 The touch log is about 8 lines per touch event, each written to the file and
@@ -23,6 +23,11 @@ What it changes on VOLUME:
     becomes LOG. The first run copies the original job to
     private/var/surnia-orig/, outside LaunchDaemons, so launchd never loads
     the copy.
+  - Its environment gets CA_DISABLE_DETACHED=1 (removed again with "layers"):
+    CoreAnimation then draws every layer into one picture on the GPU instead
+    of handing an app's GL layer to the display as a second one (QuartzCore's
+    detach_contents tests the flag). msm8916 has a single scaling pipe, so
+    two layers had to be mixed by the CPU: ~70 ms a frame.
   - LOG is created empty, owned by mobile, if it is missing.
 
 Run as root (sd_update.sh does): the files belong to root and mobile.
@@ -69,6 +74,11 @@ def main():
     if j.get("Label") != "com.apple.backboardd":
         sys.exit("%s: not backboardd's job" % job)
     j["StandardErrorPath"] = LOG
+    layers = "layers" in sys.argv[3:]
+    env = j.setdefault("EnvironmentVariables", {})
+    env.pop("CA_DISABLE_DETACHED", None)
+    if not layers:
+        env["CA_DISABLE_DETACHED"] = "1"
     with open(job, "wb") as f:
         plistlib.dump(j, f, fmt=fmt)
     os.chown(job, 0, 0)
@@ -79,7 +89,8 @@ def main():
         open(log, "wb").close()
     os.chown(log, MOBILE, MOBILE)
     os.chmod(log, 0o644)
-    print("backboardd: touch log %s, stderr to %s" % ("on" if on else "off", LOG))
+    print("backboardd: touch log %s, stderr to %s, %s" % ("on" if on else "off", LOG,
+          "separate display layers" if layers else "one picture (CA_DISABLE_DETACHED)"))
 
 
 if __name__ == "__main__":

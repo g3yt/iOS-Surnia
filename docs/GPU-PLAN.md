@@ -377,3 +377,17 @@ Fixes:
 - An evicted surface's textures get their own storage back.
 - A newly paired buffer starts with the surface's pixels.
 - Pending GL errors are drained before the EGLImage bind.
+
+### 2026-12-22: app GL layers composited on the GPU (CA_DISABLE_DETACHED)
+
+CoreAnimation gave the display an app's opaque GL layer as a second hardware
+layer (IOMobileFramebuffer layer 0, the UI on layer 1), which msmfb mixed on
+the CPU: ~70 ms a frame (22 mixed swaps of 100, 15.7 ms average). The MDP
+cannot do it: the frame is scaled to the panel and only VIG0 has a scaler
+(`qcom,mdss-has-non-scalar-rgb`). QuartzCore's own switch does: with
+CA_DISABLE_DETACHED=1 in backboardd's environment, detach_contents (0x32db9ae0,
+the test of bit 20 at 0x32db9b7a) never splits a layer off, and the GPU draws
+one picture into the scan-out surface. tools/bblog.py sets it;
+`SURNIA_LAYERS=on` for sd_update.sh undoes it. Still copied: the app's frame
+into its IOSurface (glReadPixels), and from there into backboardd's texture
+(upload). N2/N4 (import) remove those.

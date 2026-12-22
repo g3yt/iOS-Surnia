@@ -44,7 +44,7 @@ void objc_msgSend_stret(void);
 void objc_msgSendSuper(void);
 int UIApplicationMain(int argc, char *argv[], id principal, id delegate);
 const void *CFStringCreateWithCString(const void *alloc, const char *s, uint32_t enc);
-extern id NSDefaultRunLoopMode;
+extern id NSRunLoopCommonModes;
 
 #define S(name) sel_registerName(name)
 #define MSG(ret, ...) ((ret (*)(id, SEL, ##__VA_ARGS__))objc_msgSend)
@@ -307,7 +307,7 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     t_start = t_last = now();
     id link = MSG(id, id, SEL)(CLS("CADisplayLink"), S("displayLinkWithTarget:selector:"), self, S("frame:"));
     id loop = MSG(id)(CLS("NSRunLoop"), S("mainRunLoop"));
-    MSG(void, id, id)(link, S("addToRunLoop:forMode:"), loop, NSDefaultRunLoopMode);
+    MSG(void, id, id)(link, S("addToRunLoop:forMode:"), loop, NSRunLoopCommonModes);     /* also while a list is dragged */
     return 1;
 }
 
