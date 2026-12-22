@@ -315,6 +315,14 @@ uint32_t IOGeneralMemoryDescriptor_getPhysicalSegment(void *self, uint32_t offse
 void *IOMallocContiguous(uint32_t size, uint32_t alignment, uint32_t *phys);   /* wired, contiguous, cached */
 void IOFreeContiguous(void *va, uint32_t size);
 void flush_dcache(uint32_t addr, uint32_t length, int phys);   /* clean + invalidate (by VA when phys = 0) */
+/* Apple's routine counts (length - 1) / 32 lines: for length 0 that is 4 GB,
+ * and it panics at the first unmapped page (the freezes of 2026-12-22). */
+#define flush_dcache(addr, length, phys)                 \
+    do {                                                 \
+        uint32_t len_ = (length);                        \
+        if (len_)                                        \
+            (flush_dcache)((addr), len_, (phys));        \
+    } while (0)
 void *IOBufferMemoryDescriptor_getBytesNoCopy(void *self) KSYM("_ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv");
 #define kIOMemoryKernelUserShared 0x00010000u
 

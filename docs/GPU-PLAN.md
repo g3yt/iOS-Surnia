@@ -540,26 +540,31 @@ a process with SURNIA_FP16 set (GL Demo sets it). Checked with a Mac build of
 ir3_compiler (out/mesa-host): the picture shader becomes sam (f16) and mul.f on
 half registers. Not yet run on the phone.
 
-## The freeze of the half precision run (2026-12-22): core 0 stops in a cache flush
+## The freeze of the half precision run (2026-12-22): a flush of 0 bytes
 
 Half precision first: 8 blends 102.9 fps (56.0 before, Android 118.3), 1
 picture 266.8 (193.1), 6 blended pictures 92.4 (68.6), 400 draws 40.9 (37.8);
 colours and shapes looked normal. The phone froze in the 20000 triangles.
 
-The core watch caught it. Core 0 was last seen at 325070 ms in flush_dcache's
-DCCIMVAC loop, called from ring_kick, with core 1's IPI pending, and never took
-another interrupt; core 1 ran on. Only its last tick is known, not where it
-stopped. Leading explanation, not proven: a Cortex-A53 r0p0 erratum. 826319 (a
-deadlock) and 827319/824069/819472/855873 concern plain cache cleans, and Linux
-makes each one a clean and invalidate. The kernel did plain cleans on every
-timer tick (msgflush), here right in the middle of a burst of cache operations,
-and by set/way over the whole cache on every idle (idleclean).
+The core watch had core 0 last seen in flush_dcache, called from ring_kick;
+core 1 ran on. The stress test (`make GSTRESS=<s>`, gpustress.c, msmsd=0)
+stopped at the same place 3.5 s after it began, with 3853 submits retired.
 
-Now tools/a53clean.py turns all 54 of them into clean-and-invalidate, and the
-idle sweep is gone. Not yet run on the phone. `make PLAIN_CLEANS=1` keeps the
-old ones, to compare.
+**Cause: our bug.** When the ring wraps and the write pointer lands on exactly
+0, ring_kick flushed h.wptr * 4 = 0 bytes. Apple's flush_dcache works out
+(length - 1) / 32 lines, so 0 means 4 GB; it runs into unmapped memory and
+core 0 panics with interrupts off. The numbers agree exactly: the ring starts
+at dword 18, a stress submit is 17 dwords, and 18 + 17 * 3854 = 65536 = 8 *
+8192. With mixed submits it is chance, once in some thousands of submits: why
+the freezes looked random. (Whether the older Settings freezes were this too is
+not known.)
 
-`make GSTRESS=<s>` (gpustress.c, with msmsd=0) floods both cores with flushes
-and GPU submits. Its first run (old cleans, PMIC watchdog on trial) never came
-back to fastboot: frozen, or the watchdog did not do what it should. Its
-recorder has not been read yet.
+**Fix:** kern.h's flush_dcache does nothing for length 0, for every caller.
+
+An earlier version of this section blamed Cortex-A53 r0p0 cache errata. That
+was wrong. tools/a53clean.py (all 54 plain cleans made clean-and-invalidate, as
+Linux does on this core) and no idle sweep stay, as a precaution only;
+`make PLAIN_CLEANS=1` keeps the old cleans.
+
+The PMIC watchdog, armed and no longer petted, did not reset the phone; someone
+had to. The stress test now has the surviving core reset it (watch.c).

@@ -392,7 +392,8 @@ static void ring_put(uint32_t v)
     h.wptr = (h.wptr + 1u) & (RING_DW - 1u);
 }
 
-/* Cleans the ring dwords [from, h.wptr) to RAM (wrapping), then tells the CP. */
+/* Cleans the ring dwords [from, h.wptr) to RAM (wrapping), then tells the CP.
+ * wptr may be exactly 0 after a wrap: nothing to flush then (kern.h). */
 static void ring_kick(uint32_t from)
 {
     if (h.wptr >= from) {

@@ -6,9 +6,13 @@
  * and flush memory all the time, large and small ranges, with GPU submits that
  * make the CP read a lot, so nearly every tick on both cores lands in a flush.
  *
- * The PMIC's watchdog (qpnp-power-on.c) is armed and petted once a second: if
- * both cores die, or only the petting thread's, the phone still warm-resets to
- * fastboot, and the core watch's lines are in ramoops. DEAD: stop petting it
+ * What it found: 17 ring dwords a submit, so submit 3854 ends the ring at
+ * exactly 0 and ring_kick flushed 0 bytes, which Apple's routine takes as 4 GB.
+ * Every 8192 submits come by there once.
+ *
+ * Way out: when a core is gone for 20 s the other resets the phone (watch.c).
+ * The PMIC's watchdog is armed and petted as well, but it did NOT reset the
+ * phone in the first run; why is unknown. DEAD: stop petting it
  * after that long, to try it (the reset at the end still comes otherwise).
  */
 #include "gpusvc.h"
@@ -100,6 +104,8 @@ static void gs_minder(void *arg, int wr)
     volatile uint32_t *hold = (volatile uint32_t *)ml_io_map(0x004ab000u, 0x1000);
     imem[0x65c / 4] = 0x77665500u;              /* LK: fastboot, whatever resets us */
     __asm__ volatile("dsb sy" ::: "memory");
+    gs_deadline = GS_FROM_MS + GSTRESS * 1000u + 30000u;
+    gs_hold = hold;
     gs_wd(1);
     gpu_ramlog("GSTRESS: PMIC watchdog armed\n");
     for (uint32_t t = 0;; t++) {

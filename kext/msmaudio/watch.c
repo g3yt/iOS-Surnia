@@ -49,6 +49,18 @@ static void wd_report(const char *why, int me, uint32_t now)
         }
 }
 
+#ifdef GSTRESS  /* the stress test's way out when a core is gone: the live one resets the phone */
+static volatile uint32_t *gs_hold, gs_deadline;
+static void gs_rescue(uint32_t now, uint32_t other_seen)
+{
+    if (!gs_hold || (now < gs_deadline && now < other_seen + 20000u))
+        return;
+    gpu_ramlog("GSTRESS: rescue: a core is gone or time is long up; resetting\n");
+    gs_hold[0] = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+#endif
+
 static void watch_tick(const uint32_t *state)
 {
     int me = cpu_number() & 1, o = !me;
@@ -68,6 +80,9 @@ static void watch_tick(const uint32_t *state)
         wd.c[me].act = gic[0x300 / 4];
     }
     wd.c[me].n++;
+#ifdef GSTRESS
+    gs_rescue(now, wd.c[o].n ? wd.c[o].ms : now);
+#endif
 
     int silent = 0;
     if (gic && WD_SEEN[1] && wd.c[o].n && now - wd.c[o].ms > 1500u && now > wd.c[o].ms) {
