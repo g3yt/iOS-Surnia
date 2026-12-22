@@ -15,6 +15,7 @@
 #include "main/fbobject.h"
 #include "main/hash.h"
 #include "main/mtypes.h"
+#include "main/texobj.h"
 #include "pipe/p_context.h"
 #include "pipe/p_state.h"
 
@@ -63,6 +64,14 @@ void gli_direct_flip(unsigned rb, int flip)
 {
     struct walk w;
     walk(&w, rb, flip);
+}
+
+/* Texture name's memory. */
+struct pipe_resource *gli_direct_texture(unsigned name)
+{
+    struct gl_context *ctx = _mesa_get_current_context();
+    struct gl_texture_object *t = ctx ? _mesa_lookup_texture(ctx, name) : NULL;
+    return t ? t->pt : NULL;
 }
 
 /* Is res what renderbuffer rb draws into? */

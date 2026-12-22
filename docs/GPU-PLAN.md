@@ -662,3 +662,16 @@ sprites 3.04 / 1.36, shader maths 12.95 / 7.21** (sprites 130 fps against 289).
   synced): both runs were A.
 - Left: 42 tiles a frame because of the 16-bit depth buffer (about 24 without), and
   the game seems to test depth. Memory port at 200 MHz as on Android.
+
+Fifth run (9296dc1): the compiler fix hardly shows: 21.0 ms GPU for 38 draws (21.5
+for 37 before). Texture reads are the cost. Tiles, filled by the GPU's staging blit:
+sprites 130 -> 196 fps, but all six scenes with texture or fine detail differ (picture
+20580 / 19035, small draws 19907 / 15963); fills, triangles and clears agree. So the
+GPU writes tiles in another order than it reads them, or so it looks: not proven.
+
+Now the order is **measured** (gpu/gli/tiles.c): a tiled texture's memory is filled with
+its word numbers and drawn one to one; the order must explain every pixel of 64x64,
+128x64, 100x60 and 640x1136. The CPU then arranges textures that way (Mesa patch 0010;
+4000 random boxes checked on the Mac), only those made with pixels in glTexImage2D and
+without mipmaps, so nothing the GPU draws into is tiled. GL Demo's tap measures,
+compares and writes the order to /private/var/surnia-gl-tiled. Not yet run.

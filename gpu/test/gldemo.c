@@ -205,39 +205,43 @@ static void add_label(id win, CGRect b)
     MSG(void, id)(win, S("addSubview:"), label);
 }
 
-/* Twice: textures in plain rows (A), then in the GPU's 4x4 tiles (B; rowbytes.c).
- * With the same pictures and faster sprites, B is switched on for the programs
- * started from now on (surniagl.c reads the file; sd_update.sh makes it). */
+/* Twice: textures in plain rows (A), then in the GPU's tiles (B), if the order
+ * of the tiles can be measured (gpu/gli/tiles.c). With the same pictures and
+ * faster sprites, B is for all programs started from now on. */
 static void run_bench(void)
 {
     float a[BN_SCENES] = { 0 }, b[BN_SCENES] = { 0 };
     uint32_t sum[BN_SCENES];
     char s[120];
+    GLint block = 0;
+    glPixelStorei(0x53550003, 0);
+    glGetIntegerv(0x53550003, &block);
+    say("bench: tiles measured: blocks of %d (0: not found)", (int)block);
     say("bench: A, plain textures");
     glPixelStorei(0x53550002, 0);
     int bad = bench_run(a), differ = 0, sprites = 0;
     memcpy(sum, bn_sum, sizeof sum);
-    say("bench: B, tiled textures");
-    glPixelStorei(0x53550002, 1);
-    bad |= bench_run(b);
-    glPixelStorei(0x53550002, 0);
+    if (block) {
+        say("bench: B, tiled textures");
+        glPixelStorei(0x53550002, 1);
+        bad |= bench_run(b);
+        glPixelStorei(0x53550002, 0);
+    }
     for (int i = 0; i < BN_SCENES; i++) {
-        differ += sum[i] != bn_sum[i];
+        if (block && sum[i] != bn_sum[i]) {
+            differ++;
+            say("bench: %s: %u plain, %u tiled", bn_scene[i].name, sum[i], bn_sum[i]);
+        }
         if (bn_scene[i].draw == bn_sprites)
             sprites = i;
     }
-    int on = !bad && !differ && b[sprites] > a[sprites] * 1.05f;
-    FILE *f = fopen("/private/var/surnia-gl-tiled", "r+");
-    if (f) {
-        fputs(on ? "1\n" : "0\n", f);
-        fflush(f);
-        fsync(fileno(f));
-        fclose(f);
-    }
-    say("bench: tiles %s (%d of %d pictures differ, sprites %.0f -> %.0f fps)%s", on ? "ON" : "off", differ,
-        (int)BN_SCENES, a[sprites], b[sprites], f ? "" : ", but no file to say so in");
+    int on = block && !bad && !differ && b[sprites] > a[sprites] * 1.05f;
+    glPixelStorei(0x53550004, on);
+    say("bench: tiles %s (%d of %d pictures differ, sprites %.0f -> %.0f fps)", on ? "ON" : "off", differ,
+        (int)BN_SCENES, a[sprites], b[sprites]);
     snprintf(s, sizeof s, "Test %s. Sprites %.0f, tiled %.0f fps\nTiles %s", bad ? "FAILED" : "done", a[sprites],
-             b[sprites], on ? "ON: try the game again" : differ ? "off: pictures differ" : "off");
+             b[sprites], on ? "ON: try the game again" : !block ? "off: order not found"
+                         : differ ? "off: pictures differ" : "off");
     set_label(s);
 }
 

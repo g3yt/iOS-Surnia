@@ -1,0 +1,164 @@
+surnia: tiled RGBA8 textures on a3xx, switched while running, arranged by the CPU in a measured order
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-22 17:01:54
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-22 17:02:09
+@@ -702,7 +702,78 @@
+    fd_resource_wait(ctx, rsc, FD_BO_PREP_FLUSH);
+ }
+ 
++/*
++ * surnia: tiled textures arranged by the CPU. Filled by the GPU (staging blit),
++ * every textured scene of the speed test differed on the A306, so the order the
++ * texture unit reads is measured at run time (gpu/gli/tiles.c) and used here:
++ * blocks of block x block pixels, one after the other along a block row; pixel
++ * (x, y) of a block is word order[y * block + x] of it. 0: not measured.
++ */
++unsigned surnia_tile_block;
++uint16_t surnia_tile_order[32 * 32];
++
++void *__fd_bo_map(struct fd_bo *bo);    /* freedreno_priv.h */
++void *surnia_tiles_map(struct pipe_resource *prsc, unsigned *pitch, unsigned *size);
++
++void *
++surnia_tiles_map(struct pipe_resource *prsc, unsigned *pitch, unsigned *size)
++{
++   struct fd_resource *rsc = fd_resource(prsc);
++   if (!rsc->layout.tile_mode)
++      return NULL;
++   *pitch = fd_resource_pitch(rsc, 0);
++   *size = fd_bo_size(rsc->bo);
++   rsc->valid = true;
++   return __fd_bo_map(rsc->bo);
++}
++
++static bool
++surnia_by_cpu(struct fd_resource *rsc, unsigned level, unsigned usage)
++{
++   return surnia_tile_block && rsc->layout.tile_mode && (usage & PIPE_MAP_WRITE) && level == 0 &&
++          rsc->b.b.last_level == 0 && rsc->b.b.target == PIPE_TEXTURE_2D &&
++          rsc->b.b.format == PIPE_FORMAT_R8G8B8A8_UNORM;
++}
++
++/* The box's pixels, in rows at p, to (put) or from the tiled memory. */
+ static void
++surnia_tiles_copy(struct fd_resource *rsc, const struct pipe_box *box, uint32_t *p, bool put)
++{
++   const unsigned n = surnia_tile_block, words = n * n;
++   const unsigned pitch = fd_resource_pitch(rsc, 0) / 4;
++   uint32_t *mem = __fd_bo_map(rsc->bo);
++   if (!mem)
++      return;
++   const int x1 = box->x + box->width, y1 = box->y + box->height;
++   for (int by = box->y / n * n; by < y1; by += n) {
++      for (int bx = box->x / n * n; bx < x1; bx += n) {
++         uint32_t *m = mem + (size_t)by * pitch + (size_t)bx * n;
++         const bool whole = bx >= box->x && by >= box->y && bx + (int)n <= x1 && by + (int)n <= y1;
++         const uint16_t *order = surnia_tile_order;
++         if (put && whole) {
++            uint32_t t[32 * 32];
++            const uint32_t *s = p + (size_t)(by - box->y) * box->width + (bx - box->x);
++            for (unsigned y = 0; y < n; y++, s += box->width)
++               for (unsigned x = 0; x < n; x++)
++                  t[*order++] = s[x];
++            memcpy(m, t, words * 4);
++            continue;
++         }
++         for (int y = by; y < by + (int)n; y++)
++            for (int x = bx; x < bx + (int)n; x++, order++) {
++               if (x < box->x || x >= x1 || y < box->y || y >= y1)
++                  continue;
++               uint32_t *q = p + (size_t)(y - box->y) * box->width + (x - box->x);
++               if (put)
++                  m[*order] = *q;
++               else
++                  *q = m[*order];
++            }
++      }
++   }
++}
++
++static void
+ fd_resource_transfer_unmap(struct pipe_context *pctx,
+                            struct pipe_transfer *ptrans)
+    in_dt /* TODO for threaded-ctx we'll need to split out unsynchronized path */
+@@ -711,6 +782,12 @@
+    struct fd_resource *rsc = fd_resource(ptrans->resource);
+    struct fd_transfer *trans = fd_transfer(ptrans);
+ 
++   if (trans->tile_ptr) {
++      surnia_tiles_copy(rsc, &ptrans->box, trans->tile_ptr, true);
++      free(trans->tile_ptr);
++      rsc->valid = true;
++   }
++
+    if (trans->staging_prsc) {
+       if (ptrans->usage & PIPE_MAP_WRITE)
+          fd_blit_from_staging(ctx, trans);
+@@ -1022,7 +1099,23 @@
+    ptrans->layer_stride = fd_resource_layer_stride(rsc, level);
+ 
+    void *ret;
+-   if (usage & PIPE_MAP_UNSYNCHRONIZED) {
++   if (surnia_by_cpu(rsc, level, usage)) {
++      const bool all = !box->x && !box->y && box->width == (int)prsc->width0 && box->height == (int)prsc->height0;
++      const bool keep = rsc->valid && !(usage & (PIPE_MAP_DISCARD_RANGE | PIPE_MAP_DISCARD_WHOLE_RESOURCE));
++      if (all && !keep) {
++         invalidate_resource(rsc, usage);        /* in use: other memory, no wait */
++      } else {
++         if (pending(rsc, true))
++            flush_resource(ctx, rsc, usage);
++         fd_resource_wait(ctx, rsc, translate_usage(usage));
++      }
++      trans->tile_ptr = malloc((size_t)box->width * box->height * 4);
++      ptrans->stride = box->width * 4;
++      ptrans->layer_stride = ptrans->stride * box->height;
++      if (trans->tile_ptr && keep)
++         surnia_tiles_copy(rsc, box, trans->tile_ptr, false);
++      ret = trans->tile_ptr;
++   } else if (usage & PIPE_MAP_UNSYNCHRONIZED) {
+       ret = resource_transfer_map_unsync(pctx, prsc, level, usage, box, trans);
+    } else {
+       ret = resource_transfer_map(pctx, prsc, level, usage, box, trans);
+--- a/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-22 17:01:54
++++ b/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-22 17:01:55
+@@ -247,6 +247,7 @@
+    struct pipe_resource *staging_prsc;
+    struct pipe_box staging_box;
+    void *upload_ptr;
++   uint32_t *tile_ptr;     /* surnia: rows for surnia_tiles_put */
+ };
+ 
+ static inline struct fd_transfer *
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_screen.c	2026-12-22 17:01:54
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_screen.c	2026-12-22 17:01:55
+@@ -89,6 +89,21 @@
+ };
+ /* clang-format on */
+ 
++/* surnia: textures in 4x4 tiles while set, which is only during a glTexImage2D
++ * with pixels (gpu/gli/rowbytes.c): nothing the GPU draws into. Only plain
++ * RGBA8 without mipmaps, which freedreno_resource.c arranges by the CPU. */
++bool surnia_tile;
++
++static unsigned
++surnia_tile_mode(const struct pipe_resource *tmpl)
++{
++   if (!surnia_tile || tmpl->target != PIPE_TEXTURE_2D || tmpl->format != PIPE_FORMAT_R8G8B8A8_UNORM ||
++       tmpl->nr_samples > 1 || tmpl->last_level || tmpl->width0 < 32 || tmpl->height0 < 32 ||
++       !(tmpl->bind & PIPE_BIND_SAMPLER_VIEW))
++      return LINEAR;
++   return fd3_tile_mode(tmpl);
++}
++
+ void
+ fd3_screen_init(struct pipe_screen *pscreen)
+ {
+@@ -100,8 +115,7 @@
+    ir3_screen_init(pscreen);
+ 
+    screen->setup_slices = fd3_setup_slices;
+-   if (FD_DBG(TTILE))
+-      screen->tile_mode = fd3_tile_mode;
++   screen->tile_mode = FD_DBG(TTILE) ? fd3_tile_mode : surnia_tile_mode;
+ 
+    screen->primtypes = primtypes;
+ }

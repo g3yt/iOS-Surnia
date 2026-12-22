@@ -291,14 +291,10 @@ static int is_enabled(void)
         if (enabled && access("/private/var/surnia-gl-nofp16", F_OK))
             setenv("SURNIA_FP16", "1", 0);
         /* Tiled textures, once GL Demo's speed test found them right and
-         * faster (it writes the 1; sd_update.sh a 0). Not for backboardd. */
+         * faster (tiles.c). Not for backboardd. */
         const char *me = getprogname();
-        FILE *f = enabled && !(me && !strcmp(me, "backboardd")) ? fopen("/private/var/surnia-gl-tiled", "r") : NULL;
-        if (f) {
-            surnia_tile = fgetc(f) == '1';
-            fclose(f);
-            gli_log("textures %s", surnia_tile ? "in 4x4 tiles" : "in plain rows (GL Demo's speed test has not passed tiles)");
-        }
+        if (enabled && !(me && !strcmp(me, "backboardd")))
+            gli_tiles_load();
     }
     return enabled;
 }

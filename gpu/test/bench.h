@@ -100,7 +100,9 @@ static void bn_setup(void)
     for (int i = 0; i < 256 * 256; i++)
         bn_px[i] = 0xff000000u | (uint32_t)(i & 255) << 16 | (uint32_t)(i >> 8) << 8 | (uint32_t)((i ^ (i >> 8)) & 255);
     bn_small = bn_texture(256, 256, bn_px, GL_LINEAR);
-    bn_pic = bn_texture(BENCH_W, BENCH_H, NULL, GL_LINEAR);
+    /* with pixels at once: iOS may then put it into tiles (gpu/gli/tiles.c) */
+    static uint32_t blank[BENCH_W * BENCH_H];
+    bn_pic = bn_texture(BENCH_W, BENCH_H, blank, GL_LINEAR);
     for (int y = 0; y < BENCH_H; y += 142)      /* 8 rows, 3 columns of the picture; the rest too */
         for (int x = 0; x < BENCH_W; x += 256)
             glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, BENCH_W - x < 256 ? BENCH_W - x : 256, 142, GL_RGBA,

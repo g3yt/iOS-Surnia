@@ -70,15 +70,19 @@ static void end(GLIContext c, struct unpack u)
     o_pixel_store(c, UNPACK_ALIGNMENT, u.align);
 }
 
-/* Ours: textures made from now on go into 4x4 tiles (Mesa patch 0010) or not.
- * GL Demo's speed test compares the two. */
-#define TILES_SURNIA 0x53550002
+/* Ours, for GL Demo's speed test (tiles.c): glPixelStorei(TILES_USE, on),
+ * (TILES_LEARN, 0), whose answer glGetIntegerv gives, and (TILES_SAVE, on). */
+#define TILES_USE   0x53550002
+#define TILES_LEARN 0x53550003
+#define TILES_SAVE  0x53550004
+static GLint tiles_answer;
 
 static void h_pixel_store(GLIContext c, GLenum name, GLint v)
 {
-    if (name == TILES_SURNIA) {
-        surnia_tile = v != 0;
-        return;
+    switch (name) {
+    case TILES_USE: gli_tiles_use(v); return;
+    case TILES_LEARN: tiles_answer = (GLint)gli_tiles_learn(); return;
+    case TILES_SAVE: gli_tiles_save(v); return;
     }
     if (name == UNPACK_ROW_BYTES_APPLE && v >= 0)
         *gli_row_bytes_of(c) = v;
@@ -88,7 +92,9 @@ static void h_pixel_store(GLIContext c, GLenum name, GLint v)
 
 static void h_get_integer(GLIContext c, GLenum name, GLint *v)
 {
-    if (name == UNPACK_ROW_BYTES_APPLE && v)
+    if (name == TILES_LEARN && v)
+        *v = tiles_answer;
+    else if (name == UNPACK_ROW_BYTES_APPLE && v)
         *v = *gli_row_bytes_of(c);
     else
         o_get_integer(c, name, v);
@@ -98,7 +104,10 @@ static void h_teximage(GLIContext c, GLenum tg, GLint l, GLint ifmt, GLsizei w, 
                        GLenum ty, const void *p)
 {
     struct unpack u = begin(c, f, ty, p);
+    /* Without pixels it may become something the GPU draws into: plain. */
+    surnia_tile = gli_tiles_wanted && p && !l;
     o_teximage(c, tg, l, ifmt, w, h, b, f, ty, p);
+    surnia_tile = false;
     end(c, u);
 }
 
