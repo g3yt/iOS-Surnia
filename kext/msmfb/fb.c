@@ -281,10 +281,15 @@ static void swap_stats(uint64_t wait, uint64_t copy)
     st.wait = st.copy = st.copy_max = 0;
 }
 
+/* The kernel's memcpy (10B329, ARM code): 32 bytes a load. This kext's own
+ * memcpy goes byte by byte, ~90 ns each on uncached memory: ~220 ms for an
+ * app's 640x960 GL frame (GL Demo: 4 fps). */
+#define K_MEMCPY ((void *(*)(void *, const void *, size_t))0x80087c6cu)
+
 static void src_read(const struct layer_src *s, uint32_t off, void *dst, uint32_t len)
 {
     if (s->va)
-        memcpy(dst, s->va + off, len);
+        K_MEMCPY(dst, s->va + off, len);
     else
         IOMemoryDescriptor_readBytes(s->md, off, dst, len);
 }
