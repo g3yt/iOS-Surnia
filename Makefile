@@ -234,7 +234,7 @@ AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x8073
 $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
-	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(PORT400),-DGPU_PORT400) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(PORT400),-DGPU_PORT400) $(if $(LAB),-DGPU_LAB) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
 # GPU stage G0b: the Adreno 306 CP microcode (linux-firmware qcom/a300_*.fw),
 # embedded as a generated header. fw/ is never committed: `make gpufw` fetches it.
 GPU_FW := fw/gpu/a300_pm4.fw fw/gpu/a300_pfp.fw
@@ -432,3 +432,6 @@ out/peek: tools/android/peek.c
 	arm-none-eabi-gcc -march=armv7-a -marm -Os -static -nostdlib -ffreestanding -fno-builtin -Wl,-e,_start -Wl,-Ttext=0x10000 $< -o $@
 	arm-none-eabi-strip $@
 .PHONY: android-peek
+
+# The GPU lab image (kext/msmaudio/gpulab.c): make LAB=1 fw/n94/kernelcache.display,
+# after rm -f out/audio/*.o (and again before the next normal build).

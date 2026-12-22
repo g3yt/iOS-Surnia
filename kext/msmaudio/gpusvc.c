@@ -739,6 +739,9 @@ static int gsvc_start(struct gsvc *s, void *provider)
         pr_n = -2;
     }
     gpu_report();
+#ifdef GPU_LAB
+    gpu_lab_start();
+#endif
     IOService_registerService(s, 0);
     return 1;
 }

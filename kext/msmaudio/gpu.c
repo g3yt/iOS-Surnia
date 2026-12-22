@@ -585,6 +585,10 @@ static uint32_t ring_free(void)
     return (rptr - h.wptr - 1u) & (RING_DW - 1u);
 }
 
+#ifdef GPU_LAB
+static void lab_on_submit(const uint32_t *iova, const uint32_t *ndw, unsigned n, uint32_t seq);
+#endif
+
 /*
  * Queues n indirect buffers (physical addresses and sizes in dwords) and the
  * fence; returns the new seqno, or 0 when the ring stays full for 100 ms or
@@ -628,6 +632,9 @@ uint32_t gpu_hw_submit(const uint32_t *iova, const uint32_t *ndw, unsigned n)
     ring_kick(from);
     h.seqno = seq;
     hist[hist_n++ % HIST] = (struct sub_hist){ seq, from, h.wptr, n, iova[0], ndw[0], iova[n - 1], ndw[n - 1] };
+#ifdef GPU_LAB
+    lab_on_submit(iova, ndw, n, seq);
+#endif
     return seq;
 }
 
@@ -845,3 +852,7 @@ void gpu_hw_report(void)
           bus_refused, R(BIMC_DDR_RCGR + 4), bus_before[0], R(BIMC_GPU_RCGR), R(BIMC_GPU_RCGR + 4), bus_before[1],
           R(BIMC_GFX_CBCR), R(BIMC_GPU_CBCR));
 }
+
+#ifdef GPU_LAB
+#include "gpulab.c"
+#endif
