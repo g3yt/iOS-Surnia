@@ -859,6 +859,7 @@ void gpu_ramlog(const char *s)
  */
 int spmi_read(uint8_t sid, uint16_t addr, uint8_t *val);        /* kext/msmfb */
 #define KMSGBUF ((volatile uint32_t *)0x802e8ef8u)   /* magic, size, write index, read index, buffer */
+#include "watch.c"
 static void recorder(void *arg, int wr)
 {
     (void)arg;
@@ -868,6 +869,7 @@ static void recorder(void *arg, int wr)
     char out[128];
     gpu_ramlog(ok ? "[recorder on]\n" : "[recorder: no message buffer]\n");
     for (uint32_t t = 0;; t++) {
+        watch_alive();
         if (ok) {
             const volatile char *b = (const volatile char *)(uintptr_t)KMSGBUF[4];
             uint32_t n = 0, w = KMSGBUF[2];
@@ -917,10 +919,17 @@ static void recorder(void *arg, int wr)
     }
 }
 
+#ifdef STRESS
+#include "stress.c"
+#endif
+
 void gpu_recorder_start(void)
 {
     void *th = 0;
     kernel_thread_start(recorder, 0, &th);
+#ifdef STRESS
+    st_start();
+#endif
 }
 
 #ifdef GPU_LAB

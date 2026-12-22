@@ -441,3 +441,21 @@ after a Home press (there the kernel and touch stayed alive).
 
 fsck found nothing wrong with the card, so the cause of the two launchctl
 panics is open again (macOS may have repaired it when it was inserted).
+
+### 2026-12-22, fifth run: froze in Settings; the core watch
+
+GL Demo and Settings ran, every frame scanned out. At ~377 s the recorder,
+surniamon and syslog stopped within seconds of each other, while hidd logged
+buttons and touches until 436 s. So part of the system was alive: a core that
+stopped, or threads that were never woken, not a GPU fault as far as seen. The
+"system sleep" explanation of the fourth run is in doubt: there too only the
+recorder is known to have stopped.
+
+- kext/msmaudio/watch.c + wd_call (patches/hooks/smp.s): each timer tick and IPI
+  notes where its core was. A core silent for 1.5 s gets an IPI; no answer in
+  another 1.5 s, or a recorder thread stuck for 3 s, is written to ramoops
+  ("WATCH:" lines). Proven with a core locked up on purpose (STRESS, WEDGE=10).
+- kext/msmaudio/stress.c: `make STRESS=50 [WEDGE=10]`, booted with msmsd=0 (no
+  storage touched, safe to reset). iOS starts core 1 only at ~84 s. No freeze in
+  50 s, with the idle cache clean (run 51) or without: 251/252 us late a sleep.
+- Edits in patches/ did not reach images until `make xnu-patch`; now a rule.

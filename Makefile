@@ -234,7 +234,7 @@ AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x8073
 $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
-	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
 # GPU stage G0b: the Adreno 306 CP microcode (linux-firmware qcom/a300_*.fw),
 # embedded as a generated header. fw/ is never committed: `make gpufw` fetches it.
 GPU_FW := fw/gpu/a300_pm4.fw fw/gpu/a300_pfp.fw
@@ -388,9 +388,12 @@ xnu-inputs:
 	$(PYTHON) -I tools/img3.py decrypt fw/ipsw/048-2516-005.dmg --keys "$(KEYS)" -o $(N94)/ramdisk.hfs
 	$(MAKE) xnu-patch
 
-# Re-apply the patch lists to the decrypted kernel (after editing patches/).
-xnu-patch:
-	$(PYTHON) -I tools/kpatch.py patches/10B329-n94.kpatch $(N94)/kernelcache.macho -o $(N94)/kernelcache.patched
+# The patch lists applied to the decrypted kernel. A rule of its own, so an edit
+# in patches/ reaches every image (2026-12-22: it did not, and two test images
+# meant to differ were the same).
+$(N94)/kernelcache.patched: patches/10B329-n94.kpatch tools/kpatch.py | $(N94)/kernelcache.macho
+	$(PYTHON) -I tools/kpatch.py patches/10B329-n94.kpatch $(N94)/kernelcache.macho -o $@
+xnu-patch: $(N94)/kernelcache.patched
 	$(PYTHON) -I tools/kpatch.py patches/10B329-n94-uncached.kpatch $(N94)/kernelcache.patched \
 	    -o $(N94)/kernelcache.uncached
 	@echo "next: make bootimg STOCK=... KERNEL=$(N94)/kernelcache.patched DEVTREE=$(N94)/DeviceTree.n94ap.bin [RAMDISK=$(N94)/ramdisk.hfs]"

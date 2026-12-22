@@ -1,0 +1,99 @@
+/*
+ * The core watch (freeze of 2026-12-22: the recorder and most programs stopped
+ * while touch went on). patches/hooks/smp.s calls watch_tick on each timer
+ * tick and IPI, in the interrupt, on either core. It notes where the core was;
+ * when the other core has not been seen for 1.5 s it sends it an IPI (an idle
+ * core answers at once), and when a core does not answer, or the recorder
+ * thread has not run for 3 s, writes what is known to ramoops: each core's
+ * last place, its timer, and the recorder thread's own words. Nothing here
+ * takes a lock or sleeps. Included by gpu.c.
+ */
+int cpu_number(void);
+#define WD_FN   (*(void *volatile *)0x802d1e40u)
+#define WD_GIC  (*(volatile uint32_t *volatile *)0x8033d950u)
+#define WD_SEEN ((volatile uint32_t *)0x802d1e70u)
+
+static struct {
+    struct { volatile uint32_t ms, pc, lr, cpsr, thread, n, ctl, tval, pend, act, ping_ms, pings; } c[2];
+    volatile uint32_t rec_ms, reports, last_ms, busy, late;
+    void *rec;
+} wd;
+
+static uint32_t wd_ms(void)
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return (uint32_t)(ns / 1000000u);
+}
+
+static void wd_report(const char *why, int me, uint32_t now)
+{
+    char b[200];
+    snprintf(b, sizeof b, "WATCH: %s; at %u ms, told by core %d; recorder last ran at %u\n", why, now, me, wd.rec_ms);
+    gpu_ramlog(b);
+    for (int i = 0; i < 2; i++) {
+        snprintf(b, sizeof b,
+                 "WATCH: core %d seen %u ms, n %u, pc %08x lr %08x cpsr %08x thread %08x; timer ctl %x tval %d; "
+                 "GIC pend %08x act %08x; pinged %u at %u\n",
+                 i, wd.c[i].ms, wd.c[i].n, wd.c[i].pc, wd.c[i].lr, wd.c[i].cpsr, wd.c[i].thread, wd.c[i].ctl,
+                 (int)wd.c[i].tval, wd.c[i].pend, wd.c[i].act, wd.c[i].pings, wd.c[i].ping_ms);
+        gpu_ramlog(b);
+    }
+    const uint32_t *t = wd.rec;
+    if (t && wd.reports < 2)
+        for (int i = 0; i < 192; i += 8) {
+            snprintf(b, sizeof b, "WATCH: rec thread %08x+%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                     (uint32_t)(uintptr_t)t, i * 4, t[i], t[i + 1], t[i + 2], t[i + 3], t[i + 4], t[i + 5], t[i + 6],
+                     t[i + 7]);
+            gpu_ramlog(b);
+        }
+}
+
+static void watch_tick(const uint32_t *state)
+{
+    int me = cpu_number() & 1, o = !me;
+    uint32_t now = wd_ms(), v;
+    volatile uint32_t *gic = WD_GIC;
+    wd.c[me].ms = now;
+    wd.c[me].pc = state ? state[0x3c / 4] : 0;
+    wd.c[me].lr = state ? state[0x38 / 4] : 0;
+    wd.c[me].cpsr = state ? state[0x40 / 4] : 0;
+    wd.c[me].thread = (uint32_t)(uintptr_t)current_thread();
+    __asm__ volatile("mrc p15, 0, %0, c14, c3, 1" : "=r"(v));
+    wd.c[me].ctl = v;                       /* bit 2: the timer's time has come */
+    __asm__ volatile("mrc p15, 0, %0, c14, c3, 0" : "=r"(v));
+    wd.c[me].tval = v;
+    if (gic) {
+        wd.c[me].pend = gic[0x200 / 4];     /* this core's own bank */
+        wd.c[me].act = gic[0x300 / 4];
+    }
+    wd.c[me].n++;
+
+    int silent = 0;
+    if (gic && WD_SEEN[1] && wd.c[o].n && now - wd.c[o].ms > 1500u && now > wd.c[o].ms) {
+        if (now - wd.c[o].ping_ms > 1500u) {
+            /* pinged since it was last seen, and no answer for 1.5 s */
+            silent = wd.c[o].pings && wd.c[o].ping_ms > wd.c[o].ms;
+            wd.c[o].ping_ms = now;
+            wd.c[o].pings++;
+            __asm__ volatile("dsb sy" ::: "memory");
+            gic[0xf00 / 4] = (1u << (16 + o)) | 1u;      /* GICD_SGIR: SMP_IPI_SGI */
+        }
+    }
+    int stuck = wd.rec_ms && now > wd.rec_ms + 3000u;
+    if ((silent || stuck) && now - wd.last_ms > 2000u && wd.reports < 12u && !__sync_lock_test_and_set(&wd.busy, 1)) {
+        wd.last_ms = now;
+        wd_report(silent ? "a core does not answer" : "the recorder thread is stuck", me, now);
+        wd.reports++;
+        __sync_lock_release(&wd.busy);
+    }
+}
+
+/* The recorder thread, each time round. */
+static void watch_alive(void)
+{
+    wd.rec = current_thread();
+    wd.rec_ms = wd_ms();
+    if (!WD_FN)
+        WD_FN = (void *)watch_tick;
+}

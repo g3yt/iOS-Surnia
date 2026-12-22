@@ -43,7 +43,7 @@ sgi_chk:
     str   r0, [r2, #0x10]           @ GICC_EOIR
     movw  ip, #:lower16:CPU_SIGNAL_HANDLER
     movt  ip, #:upper16:CPU_SIGNAL_HANDLER
-    bx    ip
+    b     wd_call
 
 @ smp_cpuinit (ARM, MMU on): cpu_machine_init (0x8007d4d0, every CPU, before
 @ it enables interrupts) calls here at 0x8007d524 instead of
@@ -91,4 +91,26 @@ smp_cpuinit:
 2:  pop   {r0, r1, r2, r3}
     movw  ip, #:lower16:PE_CPU_MACHINE_INIT
     movt  ip, #:upper16:PE_CPU_MACHINE_INIT
+    bx    ip
+
+@ wd_call (ARM, in the IRQ, interrupts off): every timer tick (msgflush's last
+@ branch, 0x80083518) and every IPI (sgi_chk) pass here on their way to the
+@ kernel's handler in ip. r4 = this CPU's cpu_data, +0xbc: the interrupted state (pc +0x3c,
+@ lr +0x38); r5 is gone by then (gic_irq's backtrace).
+@ Calls the msmaudio kext's watch function, once it has put it in WD_FN
+@ (kext/msmaudio/watch.c), then goes on.
+.equ WD_FN, 0x802d1e40
+wd_call:
+    push  {r0, r1, r2, r3, r4, ip, lr}
+    movw  r3, #:lower16:WD_FN
+    movt  r3, #:upper16:WD_FN
+    ldr   r3, [r3]
+    cmp   r3, #0
+    beq   3f
+    ldr   r0, [r4, #0xbc]
+    mov   r4, sp
+    bic   sp, sp, #7
+    blx   r3
+    mov   sp, r4
+3:  pop   {r0, r1, r2, r3, r4, ip, lr}
     bx    ip
