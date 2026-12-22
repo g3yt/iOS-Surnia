@@ -147,39 +147,88 @@ static __thread struct gli_context *current;
 
 /* stderr, and /private/var/surnia-gl-<program>.txt when that file exists
  * and is writable (an app's stderr goes nowhere; sd_update makes the file). */
+static char log_buf[32768];
+static size_t log_len;
+static unsigned log_lost;
+static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t log_more = PTHREAD_COND_INITIALIZER;
+
+/* Writes the log out, on its own thread: a line used to be written and
+ * synced by the thread that logged it, so backboardd's renderer waited for
+ * the SD card at every new surface (each key pop-up, each list row). */
+static void *log_writer(void *arg)
+{
+    static char out[sizeof log_buf];
+    char path[160];
+    snprintf(path, sizeof path, "/private/var/surnia-gl-%s.txt", getprogname());
+    FILE *file = fopen(path, "r+");
+    if (file)
+        fseek(file, 0, SEEK_END);
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&log_lock);
+        while (!log_len)
+            pthread_cond_wait(&log_more, &log_lock);
+        size_t n = log_len;
+        unsigned lost = log_lost;
+        memcpy(out, log_buf, n);
+        log_len = 0;
+        log_lost = 0;
+        pthread_mutex_unlock(&log_lock);
+        FILE *to[2] = { stderr, file };
+        for (int i = 0; i < 2; i++) {
+            if (!to[i])
+                continue;
+            fwrite(out, 1, n, to[i]);
+            if (lost)
+                fprintf(to[i], "surniagl: (%u lines lost)\n", lost);
+            fflush(to[i]);
+        }
+        if (file)
+            fsync(fileno(file));
+        usleep(500000);         /* lines in between go out together */
+    }
+    return NULL;
+}
+
 void gli_log(const char *fmt, ...)
 {
-    static FILE *file;
-    static int tried;
-    if (!tried) {
-        char path[160];
-        tried = 1;
-        snprintf(path, sizeof path, "/private/var/surnia-gl-%s.txt", getprogname());
-        file = fopen(path, "r+");
-        if (file)
-            fseek(file, 0, SEEK_END);
-    }
-    /* seconds since the first line: gaps show where a process stalls */
-    static struct timeval t0;
+    static struct timeval t0;   /* seconds since the first line: gaps show where a process stalls */
+    static int started;
     struct timeval tv;
+    char line[512];
     gettimeofday(&tv, NULL);
+    pthread_mutex_lock(&log_lock);
     if (!t0.tv_sec)
         t0 = tv;
     double secs = (double)(tv.tv_sec - t0.tv_sec) + (tv.tv_usec - t0.tv_usec) / 1e6;
-    FILE *to[2] = { stderr, file };
-    for (int i = 0; i < 2; i++) {
-        if (!to[i])
-            continue;
-        va_list ap;
-        va_start(ap, fmt);
-        fprintf(to[i], "surniagl: [%8.3f] ", secs);
-        vfprintf(to[i], fmt, ap);
-        fputc('\n', to[i]);
-        fflush(to[i]);
-        if (to[i] == file)
-            fsync(fileno(file));    /* on the card now, not at the next sync */
-        va_end(ap);
+    if (!started) {
+        pthread_t th;
+        started = 1;
+        if (!pthread_create(&th, NULL, log_writer, NULL))
+            pthread_detach(th);
     }
+    pthread_mutex_unlock(&log_lock);
+    int n = snprintf(line, sizeof line, "surniagl: [%8.3f] ", secs);
+    va_list ap;
+    va_start(ap, fmt);
+    int m = vsnprintf(line + n, sizeof line - (size_t)n - 1, fmt, ap);
+    va_end(ap);
+    if (m < 0)
+        return;
+    n += m;
+    if (n > (int)sizeof line - 2)
+        n = (int)sizeof line - 2;
+    line[n++] = '\n';
+    pthread_mutex_lock(&log_lock);
+    if (log_len + (size_t)n <= sizeof log_buf) {
+        memcpy(log_buf + log_len, line, (size_t)n);
+        log_len += (size_t)n;
+        pthread_cond_signal(&log_more);
+    } else {
+        log_lost++;
+    }
+    pthread_mutex_unlock(&log_lock);
 }
 
 /*

@@ -165,7 +165,12 @@ static unsigned uptime_ms(void)
     return (unsigned)(mach_absolute_time() * tb.numer / tb.denom / 1000000u);
 }
 
-/* One line, prefixed with the time since boot, to the console and LOG_PATH. */
+#define RING 32768u                     /* a power of two: the counters wrap */
+static char ring[RING];
+static volatile uint32_t ring_reserved, ring_ready;
+
+/* One line, prefixed with the time since boot, to the console and LOG_PATH
+ * (by log_writer, within half a second). */
 static void say(const char *s)
 {
     char line[224];
@@ -175,11 +180,40 @@ static void say(const char *s)
         return;
     if ((size_t)n >= sizeof(line))
         n = sizeof(line) - 1;
-    write(2, line, (size_t)n);
-    if (log_fd >= 0) {
-        write(log_fd, line, (size_t)n);
-        fsync(log_fd);
+    /* Into memory only: the writer thread puts it on the card. Writing (and
+     * syncing) here held each touch back until the card was done, up to
+     * about a second while an app was loading (run of 2026-12-22: six taps
+     * went out in one burst). */
+    uint32_t at = __sync_fetch_and_add(&ring_reserved, (uint32_t)n);
+    for (int i = 0; i < n; i++)
+        ring[(at + (uint32_t)i) % RING] = line[i];
+    __sync_fetch_and_add(&ring_ready, (uint32_t)n);
+}
+
+/* An ordinary-priority thread: what say() left, to the console and LOG_PATH. */
+static void *log_writer(void *arg)
+{
+    static char out[RING];
+    uint32_t done = 0;
+    (void)arg;
+    for (;;) {
+        usleep(500000);
+        uint32_t end = __sync_fetch_and_add(&ring_ready, 0);
+        if (end == done || end != __sync_fetch_and_add(&ring_reserved, 0))
+            continue;                       /* nothing new, or a line half copied */
+        if (end - done > RING)
+            done = end - RING;              /* overrun: the oldest is gone */
+        uint32_t n = end - done;
+        for (uint32_t i = 0; i < n; i++)
+            out[i] = ring[(done + i) % RING];
+        done = end;
+        write(2, out, n);
+        if (log_fd >= 0) {
+            write(log_fd, out, n);
+            fsync(log_fd);
+        }
     }
+    return 0;
 }
 
 #define SAY(...)                                     \
@@ -269,14 +303,16 @@ static void send_touches(IOHIDEventSystemClientRef sys, const struct mts_report 
             IOHIDEventAppendEvent(hand, e);
             CFRelease(e);
         }
+    }
+    dispatch(sys, hand, "touch");
+    CFRelease(hand);
+    for (unsigned i = 0; i < n; i++) {
         if ((f[i].started || !f[i].touching) && logged < 200) {
             SAY("surnia_hidd: %s %u at %d,%d of 1000 (%u moves)\n", f[i].started ? "down" : "up", f[i].slot,
                 (int)(f[i].x * 1000.0f), (int)(f[i].y * 1000.0f), f[i].moves);
             logged++;
         }
     }
-    dispatch(sys, hand, "touch");
-    CFRelease(hand);
 }
 
 /* ---- buttons ---- */
@@ -453,6 +489,8 @@ static IOHIDEventSystemClientRef open_events(void)
 int main(void)
 {
     log_fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    pthread_t wt;
+    pthread_create(&wt, 0, log_writer, 0);  /* before go_realtime: it stays ordinary */
     say("surnia_hidd: start\n");
     go_realtime("main");
     mach_port_t conn = open_touch();
@@ -460,6 +498,7 @@ int main(void)
     pthread_t lt;
     if (pthread_create(&lt, 0, listener, 0)) {
         say("surnia_hidd: no listener thread; stopping\n");
+        usleep(1000000); /* the log thread writes the reason */
         return 1; /* launchd restarts it (KeepAlive) */
     }
     while (!sender)
@@ -478,6 +517,7 @@ int main(void)
         if (kr || size < sizeof(r) || r.version != MTS_REPORT_VERSION) {
             SAY("surnia_hidd: read failed (%x, %u bytes, version %u); stopping\n", (unsigned)kr, (unsigned)size,
                 r.version);
+            usleep(1000000); /* the log thread writes the reason */
             return 1; /* launchd restarts it (KeepAlive) */
         }
         if (have && r.seq - last.seq > 1u && missed < 20) {
