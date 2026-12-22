@@ -160,6 +160,11 @@ enum { LAYER_COPY, LAYER_BLEND };
 /* The surfaces the GPU draws straight into flip buffers 0 and 1 (see
  * fb_scanout_claim). */
 static uint32_t scan_surface[2];
+/* The last two different surfaces swapped as the bottom layer: the screen.
+ * Only they may take a flip buffer that is in use. The engine guessed from its drawing order, and
+ * gave a flip buffer to pictures the compositor draws off screen (run of
+ * 2026-12-22: tearing and errors everywhere from then on). */
+static uint32_t swapped[2];
 
 static int scan_index(uint32_t surface_id)
 {
@@ -502,6 +507,8 @@ int fb_scanout_claim(uint32_t surface_id, uint32_t out[5])
     struct fb_copy c;
     if (fb_plan_copy(&d->g, &sf, &whole, &whole, &c) != FB_PLAN_OK || !c.covers_display)
         return -1;
+    if (scan_surface[out[4] & 1u] && surface_id != swapped[0] && surface_id != swapped[1])
+        return -1;
     lck_mtx_lock(d->swap_lock);
     int k = scan_index(surface_id);
     if (k < 0) {
@@ -559,6 +566,10 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
     int base = fb_base_layer(&s);
     uint32_t bg = fb_bg_pixel(&s), unpack = MDP_UNPACK_XRGB8888, fmt = FB_FMT_BGRA;
     IOReturn r = kIOReturnSuccess;
+    if (base >= 0 && s.surface[base] != swapped[0]) {
+        swapped[1] = swapped[0];
+        swapped[0] = s.surface[base];
+    }
     int k = base < 0 || fb_extra_layers(&s, base) ? -1 : scan_index(s.surface[base]);
     if (k >= 0) {               /* the GPU drew (or is drawing) it there */
         /* With vsync notifications on, the vsync timer flips once the fence

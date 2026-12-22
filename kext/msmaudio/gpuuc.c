@@ -44,7 +44,6 @@ struct guc {
     uint32_t cap;
     uint32_t submits;
     int scanout;            /* claimed flip buffers (released at close) */
-    uint32_t waited;        /* bit k: this frame already waited for flip buffer k */
     uint32_t early, early_ms;
 };
 
@@ -202,16 +201,17 @@ static void wait_scanout(struct guc *u, const struct drm_msm_gem_submit_bo *ubo,
             want |= 1u << (bo->scan - 1u);
     }
     gpu_unlock();
-    want &= ~u->waited;
     for (uint32_t k = 0; k < 2; k++) {
         if (!(want & (1u << k)))
             continue;
         uint64_t t0 = gpu_now_ns();
         fb_scanout_wait(k);
-        u->waited |= 1u << k;
-        u->early_ms += (uint32_t)((gpu_now_ns() - t0) / 1000000u);
+        uint32_t us = (uint32_t)((gpu_now_ns() - t0) / 1000u);
+        if (us < 500u)
+            continue;           /* it was off the screen already */
+        u->early_ms += us / 1000u;
         if (++u->early <= 3 || u->early % 200 == 0)
-            LOG("scan-out: %u frames submitted in parts; waited %u ms for their buffers to leave the screen", u->early,
+            LOG("scan-out: %u submits would have drawn on the visible frame; held back %u ms in all", u->early,
                 u->early_ms);
     }
 }
@@ -444,10 +444,8 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
         }
         if (r.ssync.op == 0) {
             fb_scanout_wait(r.ssync.index);
-            u->waited |= 1u << r.ssync.index;
         } else {
             fb_scanout_fence(r.ssync.index, gpu_last_submitted(), gpu_retired);
-            u->waited = 0;      /* the next frame waits again */
         }
         rc = kIOReturnSuccess;  /* run C20: left unset, so the engine saw a refusal */
         break;

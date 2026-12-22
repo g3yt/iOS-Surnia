@@ -412,3 +412,20 @@ in Settings, then a freeze after a Home press (GPU idle, 2321/2321 retired).
 - **Freeze: cause unknown.** Ruled out: IOSurfaceLock across processes
   (IOSurface 10B329 0x808bccd4 only counts locks). Volume Down now makes
   surniamon take a round at once (thread stacks into surnia-mon.txt).
+
+### 2026-12-22, third run: import works (49 fps); a stolen flip buffer
+
+GL Demo 49.3 fps, lists coast. Tearing and errors everywhere, because at 22 s
+the engine took an off-screen 640x1136 picture (surface 23) for the screen and
+gave it flip buffer 0; the real screen surface went back to copies (~half of
+all swaps). fb_scanout_claim now gives a buffer in use only to one of the last
+two surfaces really swapped, and the engine prefers a flip-buffer surface when
+it picks the frame's screen. Not yet run on the phone. Mesa submitting partial
+frames was not the cause (3 cases seen, 0 ms), though that count could miss some.
+
+Two panics in launchctl followed (PEHaltRestart's 30 s callout, pc 0x8026327f):
+iOS asked for a restart before backboardd ran. Most likely its fsck of the card
+failed after a self-restarting test reset the phone while iOS was writing.
+sd_update.sh now repairs the card first. Do not use REBOOT=n images past the
+root mount. To read a panic: boot the shim BEFORE Android (Android overwrites
+/pram); it stops at the post-mortem, and a tap on Power shows the whole log.

@@ -74,6 +74,27 @@ if [ "$(id -u)" != 0 ]; then
     echo "root-owned files needed on the card: asking for sudo"
     exec sudo VIRTUALAUDIO="${VIRTUALAUDIO:-keep}" "$0" "$VOL"   # (the env var survives this way)
 fi
+# The card's file system has no journal, and runs end in a hard reset: check
+# and repair it first. launchctl asks for a restart when its own check of the
+# root fails, which the port cannot do: "panic" 30 s later (2026-12-22).
+DEV=$(df "$VOL" | awk 'NR == 2 { print $1 }')
+case "$DEV" in
+    /dev/disk*)
+        echo "checking the card's file system ($DEV; result in out/card-fsck.txt)"
+        diskutil unmount "$DEV" >/dev/null
+        ok=0
+        for try in 1 2 3; do
+            echo "== fsck_hfs -fy, pass $try" >> "$HERE/out/card-fsck.new"
+            if /sbin/fsck_hfs -fy "$DEV" >> "$HERE/out/card-fsck.new" 2>&1; then ok=1; break; fi
+        done
+        mv -f "$HERE/out/card-fsck.new" "$HERE/out/card-fsck.txt"
+        tail -4 "$HERE/out/card-fsck.txt"
+        diskutil mount "$DEV" >/dev/null
+        [ $ok = 1 ] || { echo "the card's file system could not be repaired: nothing was installed" >&2; exit 1; }
+        [ -f "$VOL/usr/libexec/surniamon" ] || { echo "the card did not come back at $VOL" >&2; exit 1; }
+        ;;
+    *) echo "$VOL is on $DEV, not a disk: file system not checked" ;;
+esac
 diskutil enableOwnership "$VOL" >/dev/null
 mdutil -i off "$VOL" >/dev/null 2>&1 || true
 install -o 0 -g 0 -m 755 "$MON" "$VOL/usr/libexec/surniamon"

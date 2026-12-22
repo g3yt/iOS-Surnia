@@ -284,6 +284,10 @@ static unsigned frames;
 static uint32_t last_target;
 static GLuint last_target_tex;
 static GLIContext last_target_ctx;
+/* The flip-buffer surface last bound for drawing in this frame: the screen,
+ * whatever else was drawn off screen after it. */
+static uint32_t last_scan;
+static GLIContext last_scan_ctx;
 static int scan_failed;                 /* the kernel or Mesa said no: copies from then on */
 
 bool gli_iosurface_get_image(struct pipe_frontend_screen *fs, void *image, struct st_egl_image *out)
@@ -700,6 +704,20 @@ static void note_attachment(GLIContext c, GLenum fb_target, GLenum attachment, G
     pthread_mutex_unlock(&lock);
 }
 
+/* t is about to be drawn into. Lock held. */
+static void note_target(GLIContext c, const struct stex *t)
+{
+    if (t->target != GL_TEXTURE_2D || t->fmt != GL_BGRA_EXT_ || t->w < 320 || t->h < 320)
+        return;
+    last_target = t->sid;
+    last_target_tex = t->name;
+    last_target_ctx = c;
+    if (t->scanout && !t->res) {
+        last_scan = t->sid;
+        last_scan_ctx = c;
+    }
+}
+
 static void h_fb_texture2d(GLIContext c, GLenum fb_target, GLenum attachment, GLenum textarget, GLuint tex,
                            GLint level)
 {
@@ -709,13 +727,10 @@ static void h_fb_texture2d(GLIContext c, GLenum fb_target, GLenum attachment, GL
         gli_enter(c);
         pthread_mutex_lock(&lock);
         struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, tex);
-        if (t && t->fmt == GL_BGRA_EXT_ && t->w >= 320 && t->h >= 320) {
-            last_target = t->sid;
-            last_target_tex = tex;
-            last_target_ctx = c;
-        }
         if (t && was_displayed(t->sid))
             try_scanout(c, t);
+        if (t)
+            note_target(c, t);
         pthread_mutex_unlock(&lock);
     }
     o_fb_texture2d(c, fb_target, attachment, textarget, tex, level);
@@ -760,8 +775,10 @@ static void h_bind_framebuffer(GLIContext c, GLenum target, GLuint fbo)
         return;
     pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < ntab; i++)
-        if (tab[i].s && tab[i].fb_ctx == c && tab[i].fbo == fbo)
+        if (tab[i].s && tab[i].fb_ctx == c && tab[i].fbo == fbo) {
             tab[i].dirty = 1;
+            note_target(c, &tab[i]);
+        }
     pthread_mutex_unlock(&lock);
 }
 
@@ -839,8 +856,15 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
     /* the full-screen surface drawn into last is the one about to be shown */
     pthread_mutex_lock(&lock);
     frames++;
+    /* framebuffer still bound from the frame before: no bind told us */
+    for (unsigned i = 0; i < ntab && !(last_target && last_target_ctx == c); i++)
+        if (tab[i].s && tab[i].fb_ctx == c && tab[i].dirty)
+            note_target(c, &tab[i]);
     uint32_t shown = last_target && last_target_ctx == c ? last_target : 0;
     GLuint shown_tex = last_target_tex;
+    if (last_scan && last_scan_ctx == c)
+        shown = last_scan;
+    last_scan = 0;
     if (shown) {
         if (!was_displayed(shown))
             gli_log("iosurface: surface %u is shown (frame %u)", shown, frames);
@@ -859,7 +883,7 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
     if (shown) {
         pthread_mutex_lock(&lock);
         struct stex *t = find(gli_share_of(c), GL_TEXTURE_2D, shown_tex);
-        if (t && t->sid == shown)
+        if (t && t->sid == shown)     /* not when shown is a scan-out surface already */
             try_scanout(c, t);
         pthread_mutex_unlock(&lock);
     }
