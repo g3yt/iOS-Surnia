@@ -25,6 +25,11 @@
 #define WCN_STAGED        0xbfffffb0u   /* SMP_MBOX_PHYS + 0xb0 */
 #define WCN_STAGED_MAGIC  0x314e4357u   /* "WCN1" */
 
+/* The calibration file, from the shim: behind the firmware's 0x5e0000 bytes, in
+ * the same reserved 6 MB. Word 0: its length; then the bytes. */
+#define WCN_NV            0x8c2e0000u
+#define WCN_NV_MAX        0x10000u
+
 #define WCN_EFORMAT  (-1)   /* not a split 32-bit ELF image */
 #define WCN_EHASH    (-2)   /* no hash segment, or not in the .mdt */
 #define WCN_EROOM    (-3)   /* does not fit its memory, or fixed elsewhere */
@@ -56,6 +61,28 @@ struct wcn_bus {
     void (*sleep_ms)(unsigned ms);
 };
 int wcn_iris(const struct wcn_bus *b, unsigned timeout_ms);
+
+/*
+ * SMD packets of any length: the Wi-Fi processor's channels count FIFO bytes
+ * exactly (stock Android: heads at odd offsets), where rpmcore.c's smd_send and
+ * smd_recv keep to whole words. Opened with rpmcore's smd_open.
+ */
+struct rpm_bus;
+struct smd_chan;
+
+/*
+ * SMEM items of the apps processor and WCNSS alone. The global table that
+ * rpmcore.c reads does not have them: they are in a partition of the two
+ * hosts' own ("$PRT", found through the "$TOC" in SMEM's last 4 KB), a list of
+ * items behind 16-byte headers. The channel table (item 13) and the channels'
+ * info (14 + n) and FIFOs (338 + n) are there. 0, or WCN_ENOITEM/WCN_EFORMAT.
+ */
+#define WCN_ENOITEM (-6)
+int wcn_item(const struct rpm_bus *b, uint32_t item, uint32_t *phys, uint32_t *size);
+int wcn_find(const struct rpm_bus *b, const char *name, struct smd_chan *c);
+int wcn_send(const struct rpm_bus *b, const struct smd_chan *c, const uint8_t *data, uint32_t len, unsigned timeout_ms);
+/* One packet's length, or WCN_ETIMEOUT, WCN_EROOM (longer than max; dropped), WCN_EFORMAT. */
+int wcn_recv(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *buf, uint32_t max, unsigned timeout_ms);
 
 /* Messages on the SMD channel WCNSS_CTRL. */
 #define WCN_VERSION_REQ   0x01000000u

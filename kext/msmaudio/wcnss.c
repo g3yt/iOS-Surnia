@@ -75,7 +75,7 @@ static void wc_channels(const struct rpm_bus *b)
 {
     static char seen[64];
     uint32_t tbl, size;
-    if (smem_item(b, 13, &tbl, &size))
+    if (wcn_item(b, 13, &tbl, &size))
         return;
     for (uint32_t i = 0; i < 64u && 32u * i < size; i++) {
         uint32_t w[8];
@@ -91,6 +91,48 @@ static void wc_channels(const struct rpm_bus *b)
         snprintf(l, sizeof l, "WCNSS: channel %u \"%s\" flags %x\n", w[5], name, w[6]);
         gpu_ramlog(l);
     }
+}
+
+/* The next WCNSS_CTRL message of one type; others are logged and passed over. */
+static int wc_expect(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m, uint32_t type, unsigned ms,
+                     struct wcn_event *e)
+{
+    for (int k = 0; k < 8; k++) {
+        int n = wcn_recv(b, c, m, WCN_NV_PKT_MAX, ms);
+        if (n < 0)
+            return n;
+        if (wcn_parse(m, (uint32_t)n, e))
+            return WCN_EFORMAT;
+        if (e->type == type)
+            return 0;
+        wc_log("other message", (int)e->type);
+    }
+    return WCN_ETIMEOUT;
+}
+
+/* Bluetooth: HCI commands on their own channel, events back on the same. */
+static int wc_bluetooth(const struct rpm_bus *b, uint8_t *m)
+{
+    static const uint8_t cmds[2][3] = { { 0x03, 0x0c, 0 }, { 0x01, 0x10, 0 } };   /* Reset, Read Local Version */
+    struct smd_chan c;
+    char l[128];
+    int rc = wcn_find(b, "APPS_RIVA_BT_CMD", &c);
+    if (rc || (rc = smd_open(b, &c, 3000))) {
+        wc_log("the Bluetooth channel did not open", rc);
+        return rc;
+    }
+    for (int k = 0; k < 2; k++) {
+        if ((rc = wcn_send(b, &c, cmds[k], 3, 100)) || (rc = wcn_recv(b, &c, m, 260, 3000)) < 0) {
+            wc_log("no Bluetooth answer", rc);
+            return rc;
+        }
+        int at = snprintf(l, sizeof l, "WCNSS: Bluetooth event, %d bytes:", rc);
+        for (int i = 0; i < rc && i < 16; i++)
+            at += snprintf(l + at, sizeof l - (uint32_t)at, " %02x", m[i]);
+        snprintf(l + at, sizeof l - (uint32_t)at, "\n");
+        gpu_ramlog(l);
+    }
+    return 0;
 }
 
 static int wc_go(void)
@@ -132,8 +174,16 @@ static int wc_go(void)
     if (r0 || r1)
         return -2;
     struct smd_chan c;
-    for (int t = 0; (rc = smd_find(&b, "WCNSS_CTRL", WCN_SMD_EDGE, &c)); t++) {
+    for (int t = 0; (rc = wcn_find(&b, "WCNSS_CTRL", &c)); t++) {
         wc_channels(&b);
+        if (t % 20 == 0) {      /* the firmware's own entry, item 451: "$SMP", ..., "slave-kernel", bits */
+            uint32_t p, n;
+            if (!wcn_item(&b, 451, &p, &n) && n >= 40u) {
+                snprintf(l, sizeof l, "WCNSS: SMP2P %08x %08x %08x %08x, value %08x\n", msm_readl(p), msm_readl(p + 4u),
+                         msm_readl(p + 8u), msm_readl(p + 12u), msm_readl(p + 36u));
+                gpu_ramlog(l);
+            }
+        }
         if (t >= 100) {
             wc_log("no WCNSS_CTRL channel after 10 s", rc);
             return rc;
@@ -141,23 +191,47 @@ static int wc_go(void)
         IOSleep(100);
     }
     wc_channels(&b);
-    uint32_t w[16];
-    if ((rc = smd_open(&b, &c, 3000)) || (rc = smd_send(&b, &c, w, wcn_version_req((uint8_t *)w)))) {
+    static uint8_t m[WCN_NV_PKT_MAX];
+    if ((rc = smd_open(&b, &c, 3000)) || (rc = wcn_send(&b, &c, m, wcn_version_req(m), 100))) {
         wc_log("WCNSS_CTRL did not open", rc);
         return rc;
     }
     struct wcn_event e;
-    rc = smd_recv(&b, &c, w, sizeof w, 3000);
-    if (rc < 0 || wcn_parse((const uint8_t *)w, (uint32_t)rc, &e) || e.type != WCN_VERSION_RESP) {
+    if ((rc = wc_expect(&b, &c, m, WCN_VERSION_RESP, 3000, &e))) {
         wc_log("no version answer", rc);
-        return -3;
+        return rc;
     }
     snprintf(l, sizeof l, "WCNSS: RUNNING, firmware version %u.%u %u.%u\n", e.version[0], e.version[1], e.version[2],
              e.version[3]);
     gpu_ramlog(l);
-    IOSleep(2000);
+
+    /* The calibration file. Its first word is a bitmap the stock driver does
+     * not send either (its byte count on the channel says so too). */
+    const uint8_t *nv = (const uint8_t *)ml_io_map(WCN_NV, WCN_NV_MAX);
+    uint32_t len = *(const volatile uint32_t *)nv, n;
+    if (len <= 4u || len > WCN_NV_MAX - 4u) {
+        gpu_ramlog("WCNSS: no calibration file\n");
+        return -4;
+    }
+    uint8_t *copy = (uint8_t *)IOMalloc(WCN_NV_MAX);     /* a test: not freed */
+    if (!copy)
+        return -5;
+    for (uint32_t i = 0; i < len; i += 4u)      /* device memory: words only */
+        *(uint32_t *)(void *)(copy + i) = *(const volatile uint32_t *)(const void *)(nv + 4u + i);
+    for (uint32_t q = 0; (n = wcn_nv_req(m, copy + 4, len - 4u, q)); q++)
+        if ((rc = wcn_send(&b, &c, m, n, 1000))) {
+            wc_log("calibration piece not taken", rc);
+            return rc;
+        }
+    if ((rc = wc_expect(&b, &c, m, WCN_NV_RESP, 5000, &e))) {
+        wc_log("no answer to the calibration file", rc);
+        return rc;
+    }
+    wc_log("calibration taken, status (1 done, 2 cold boot goes on)", e.status);
+    if (e.status == 2)
+        wc_log("cold boot calibration complete", wc_expect(&b, &c, m, WCN_CBC_COMPLETE, 10000, &e));
     wc_channels(&b);
-    return 0;
+    return wc_bluetooth(&b, m);
 }
 
 static void wc_thread(void *arg, int wr)

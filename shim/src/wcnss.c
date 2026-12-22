@@ -22,16 +22,24 @@
 
 static uint32_t pil(uint32_t cmd, uint32_t arginfo, uint32_t a, uint32_t b, uint32_t c)
 {
-    uint32_t r = 0, session = 0;
-    __asm__ volatile("dsb sy" ::: "memory");
+    register uint32_t r0 __asm__("r0") = 0, r1 __asm__("r1") = 0, r2 __asm__("r2"), r3 __asm__("r3");
+    register uint32_t r4 __asm__("r4"), r5 __asm__("r5"), r6 __asm__("r6") = 0;
     for (int t = 0; t < 1000; t++) {
-        r = smc_call7(SCM_PIL(cmd), arginfo, a, b, c, 0, session, &session);
-        if (r == 0xfffffff4u)
-            udelay(30);
-        else if (r != 1u)
+        r0 = SCM_PIL(cmd);
+        r1 = arginfo;
+        r2 = a;
+        r3 = b;
+        r4 = c;
+        r5 = 0;
+        __asm__ volatile(".arch_extension sec\n\tdsb sy\n\tsmc #0"
+                         : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3), "+r"(r4), "+r"(r5), "+r"(r6)
+                         :: "ip", "lr", "memory", "cc");
+        if (r0 != 1u && r0 != 0xfffffff4u)      /* interrupted (session in r6), or busy */
             break;
+        if (r0 != 1u)
+            r6 = 0;
     }
-    return r;
+    return r0 ? r0 : r1;    /* the call's own error, then the service's answer */
 }
 
 _Static_assert(WCN_STAGED == SMP_MBOX_PHYS + 0xb0u, "the kext reads it there");
@@ -83,6 +91,11 @@ int wcnss_stage(uint32_t payload_base, uint32_t payload_size)
             k_memcpy((void *)(uintptr_t)s->phys, e.data, s->file);
     }
     __asm__ volatile("dsb sy" ::: "memory");
+    writel(0, WCN_NV);
+    if (!payload_find(&pl, "wcnss.nv", &e) && e.crc_ok && e.size <= WCN_NV_MAX - 4u) {
+        k_memcpy((void *)(uintptr_t)(WCN_NV + 4u), e.data, e.size);
+        writel(e.size, WCN_NV);
+    }
     writel(WCN_STAGED_MAGIC, WCN_STAGED);
     klog(CON_GOOD, "wcnss: %u segments staged, entry %08x\n", p.n, p.entry);
     return 0;

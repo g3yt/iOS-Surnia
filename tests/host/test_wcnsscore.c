@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rpmcore.h"
 #include "wcnsscore.h"
 
 static int checks, failures;
@@ -152,6 +153,113 @@ static void test_messages(void)
     EQ(wcn_parse((const uint8_t *)"\3\0\0", 3, &e), WCN_EFORMAT);
 }
 
+/* A looped-back channel: what is sent on tx is read as rx, at every alignment. */
+#define SM 0x86300000u
+static uint32_t mem[0x4000 / 4];
+static unsigned rings;
+static uint32_t mrd(uint32_t a)
+{
+    if ((a & 3u) || a - SM >= sizeof(mem))
+        abort();
+    return mem[(a - SM) / 4];
+}
+static void mwr(uint32_t a, uint32_t v)
+{
+    (void)mrd(a);
+    mem[(a - SM) / 4] = v;
+}
+static void ring(void) { rings++; }
+
+static void test_smd(void)
+{
+    const struct rpm_bus b = { mrd, mwr, ring, nap, SM, sizeof(mem), 0, 0 };
+    const struct smd_chan c = { SM, SM + 20, 0, SM + 0x1000, SM + 0x1000, 0x400 };
+    static uint8_t in[0x400], out[0x400];
+    uint32_t x = 1, at = 0;
+    EQ(wcn_recv(&b, &c, out, sizeof(out), 2), WCN_ETIMEOUT);
+    for (unsigned n = 0; n < 3000; n++) {
+        x = x * 1103515245u + 12345u;
+        uint32_t len = (x >> 8) % 600u;
+        for (uint32_t i = 0; i < len; i++)
+            in[i] = (uint8_t)(x >> (i & 15u)) ^ (uint8_t)i;
+        memset(out, 0xee, sizeof(out));
+        smd_set(&b, &c, 0, SMD_TAIL, at);               /* the reader has taken everything */
+        EQ(wcn_send(&b, &c, in, len, 0), 0);
+        smd_set(&b, &c, 1, SMD_HEAD, smd_get(&b, &c, 0, SMD_HEAD));
+        if (n % 7u == 3u && len > 4u) {
+            EQ(wcn_recv(&b, &c, out, 4, 0), WCN_EROOM); /* dropped, and still in step */
+        } else {
+            EQ(wcn_recv(&b, &c, out, sizeof(out), 0), len);
+            EQ(memcmp(in, out, len), 0);
+            EQ(out[len], 0xee);
+        }
+        at = (at + 20u + len) & 0x3ffu;
+        EQ(smd_get(&b, &c, 1, SMD_TAIL), at);
+    }
+    EQ(rings, 6000);
+    smd_set(&b, &c, 0, SMD_TAIL, (at + 1u) & 0x3ffu);   /* full */
+    EQ(wcn_send(&b, &c, in, 1, 3), WCN_ETIMEOUT);
+    EQ(wcn_send(&b, &c, in, 0x400, 3), WCN_EROOM);
+}
+
+/* A partition as stock Android's (2026-12-22), small: items 13, 19, 343. */
+#define PSM 0x86300000u
+static uint32_t pm[0x4000 / 4];
+static uint32_t prd(uint32_t a)
+{
+    if ((a & 3u) || a - PSM >= sizeof(pm))
+        abort();
+    return pm[(a - PSM) / 4];
+}
+static uint32_t put_item(uint32_t o, uint32_t item, uint32_t size, uint32_t pad)
+{
+    pm[o / 4] = 0xa5a5u | item << 16;
+    pm[o / 4 + 1] = size + pad;
+    pm[o / 4 + 2] = pad;
+    return o + 16 + size + pad;
+}
+static void test_partition(void)
+{
+    const struct rpm_bus b = { prd, 0, ring, nap, PSM, sizeof(pm), 0, 0 };
+    struct smd_chan c;
+    uint32_t p, n;
+    EQ(wcn_item(&b, 13, &p, &n), WCN_ENOITEM);          /* no table of partitions */
+    pm[0x3000 / 4] = 0x434f5424;
+    pm[0x3008 / 4] = 2;
+    pm[0x302c / 4] = 0x00010000;                        /* the modem's */
+    pm[0x3050 / 4] = 0x1000;
+    pm[0x3054 / 4] = 0x1000;
+    pm[0x305c / 4] = 0x00040000;
+    EQ(wcn_item(&b, 13, &p, &n), WCN_ENOITEM);          /* not made yet */
+    pm[0x1000 / 4] = 0x54525024;
+    pm[0x100c / 4] = 32;
+    EQ(wcn_item(&b, 13, &p, &n), WCN_ENOITEM);          /* empty */
+    uint32_t t = 0x1020 + 16, o = put_item(0x1020, 13, 0x80, 0), i, f;
+    i = o + 16;
+    o = put_item(o, 19, 40, 0);
+    f = o + 16;
+    o = put_item(o, 343, 0x100, 8);
+    pm[0x100c / 4] = o - 0x1000;
+    memcpy(&pm[(t + 32) / 4], "WCNSS_CTRL", 10);
+    pm[(t + 32 + 20) / 4] = 5;
+    pm[(t + 32 + 24) / 4] = 0x206;
+    EQ(wcn_find(&b, "WCNSS_CTRL", &c), WCN_ENOITEM);    /* no reference to it yet */
+    pm[(t + 32 + 28) / 4] = 1;
+    EQ(wcn_find(&b, "WCNSS_CTRL", &c), 0);
+    EQ(c.tx_info, PSM + i);
+    EQ(c.rx_info, PSM + i + 20);
+    EQ(c.tx_fifo, PSM + f);
+    EQ(c.rx_fifo, PSM + f + 0x80);
+    EQ(c.fifo_size, 0x80);
+    EQ(wcn_find(&b, "WCNSS_CTR", &c), WCN_ENOITEM);
+    EQ(wcn_find(&b, "WCNSS_CTRL2", &c), WCN_ENOITEM);
+    EQ(wcn_find(&b, "", &c), WCN_ENOITEM);
+    pm[(i - 16) / 4 + 1] = 0xffffff00;                  /* a length past the end */
+    EQ(wcn_find(&b, "WCNSS_CTRL", &c), WCN_EFORMAT);
+    pm[(i - 16) / 4] = 0;                               /* no canary */
+    EQ(wcn_find(&b, "WCNSS_CTRL", &c), WCN_EFORMAT);
+}
+
 static void plan_file(const char *path)
 {
     static uint8_t d[65536];
@@ -175,6 +283,8 @@ int main(int argc, char **argv)
     test_plan();
     test_iris();
     test_messages();
+    test_smd();
+    test_partition();
     if (argc > 1)
         plan_file(argv[1]);
     printf("test_wcnsscore: %d checks, %d failures\n", checks, failures);

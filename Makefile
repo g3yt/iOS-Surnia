@@ -65,7 +65,7 @@ $(OUT)/obj/%.o: $(SRC)/%.c $(wildcard $(INC)/*.h) Makefile | $(OUT)/obj
 # Shared with the audio kext and the host tests.
 $(OUT)/obj/wcnsscore.o: kext/msmaudio/wcnsscore.c kext/msmaudio/wcnsscore.h | $(OUT)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
-$(OUT)/obj/wcnss.o: CFLAGS += -Ikext/msmaudio
+$(OUT)/obj/wcnss.o $(OUT)/obj/wcnsscore.o: CFLAGS += -Ikext/msmaudio -DWCN_NO_SMD
 $(OUT)/obj/wcnss.o: kext/msmaudio/wcnsscore.h
 
 $(OUT)/obj/%.o: $(SRC)/%.S | $(OUT)/obj
@@ -256,7 +256,7 @@ $(OUT)/audio/gpufw.h: $(GPU_FW) tools/bin2h.py | $(OUT)/audio
 $(OUT)/audio/gpu.o: $(OUT)/audio/gpufw.h
 # The audio kext calls the display kext's SPMI driver (one arbiter lock for
 # both) by address: both kexts are prelinked at fixed addresses.
-AUDIO_FB_SYMS := spmi_read spmi_write rpm_vote msm_readl msm_writel smem_item smd_find smd_get smd_open smd_send smd_recv fb_scanout_claim fb_scanout_mix fb_scanout_release fb_scanout_fence fb_scanout_wait
+AUDIO_FB_SYMS := spmi_read spmi_write rpm_vote msm_readl msm_writel smd_get smd_set smd_open fb_scanout_claim fb_scanout_mix fb_scanout_release fb_scanout_fence fb_scanout_wait
 $(OUT)/audio/imports.ld: $(AUDIO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf tools/fbsyms.py
 	$(NM) -u $(AUDIO_OBJS) > $(OUT)/audio/undefined.txt
 	$(NM) --defined-only $(AUDIO_OBJS) > $(OUT)/audio/defined.txt
@@ -310,10 +310,10 @@ $(OUT)/host/test_rpmcore: tests/host/test_rpmcore.c $(KEXT_DIR)/rpmcore.c $(KEXT
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -I$(KEXT_DIR) tests/host/test_rpmcore.c $(KEXT_DIR)/rpmcore.c -o $@
 
-$(OUT)/host/test_wcnsscore: tests/host/test_wcnsscore.c kext/msmaudio/wcnsscore.c kext/msmaudio/wcnsscore.h
+$(OUT)/host/test_wcnsscore: tests/host/test_wcnsscore.c $(KEXT_DIR)/rpmcore.c kext/msmaudio/wcnsscore.c kext/msmaudio/wcnsscore.h
 	mkdir -p $(OUT)/host
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
-	    -Ikext/msmaudio tests/host/test_wcnsscore.c kext/msmaudio/wcnsscore.c -o $@
+	    -Ikext/msmaudio -I$(KEXT_DIR) tests/host/test_wcnsscore.c kext/msmaudio/wcnsscore.c $(KEXT_DIR)/rpmcore.c -o $@
 
 $(OUT)/host/test_hidcore: tests/host/test_hidcore.c hid/hidcore.c hid/hidcore.h kext/msmfb/tsuser.h
 	mkdir -p $(OUT)/host
@@ -387,7 +387,8 @@ $(OUT)/payload.bin: $(CONFIG) tools/mkpayload.py $(if $(KERNEL),$(OUT)/kernel.lz
 	mkdir -p $(OUT)
 	printf 'surnia shim %s\n' '$(VERSION)' > $(OUT)/build-info
 	$(PYTHON) -I tools/mkpayload.py -o $@ config=$(CONFIG) build-info=$(OUT)/build-info $(PAYLOAD_XNU) \
-	    $(foreach f,$(if $(WCNSS),$(wildcard $(WCNSS)/wcnss.mdt $(WCNSS)/wcnss.b[0-9][0-9])),$(notdir $(f))=$(f))
+	    $(foreach f,$(if $(WCNSS),$(wildcard $(WCNSS)/wcnss.mdt $(WCNSS)/wcnss.b[0-9][0-9])),$(notdir $(f))=$(f)) \
+	    $(if $(WCNSS),$(addprefix wcnss.nv=,$(wildcard $(WCNSS)/WCNSS_qcom_wlan_nv.bin)))
 
 # Decrypt + patch the iOS 6.1.3 iPhone4,1 kernel and device tree into fw/n94
 # (gitignored). IPSW = the restore .ipsw, KEYS = ipsw.me v4 keys JSON.

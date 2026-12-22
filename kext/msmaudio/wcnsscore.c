@@ -45,7 +45,7 @@ int wcn_plan(const uint8_t *mdt, uint32_t len, uint32_t base, uint32_t room, str
     if (!hash || hdrs > len || hash != len - hdrs)
         return WCN_EHASH;
     p->lo = lo;
-    p->size = hi - lo;
+    p->size = ((hi - lo) + 4095u) & ~4095u;     /* whole pages, or TZ's mem_setup says -2 */
     if (p->size > room || (!reloc && lo != base))
         return WCN_EROOM;
     for (unsigned i = 0; i < p->n; i++)
@@ -135,3 +135,161 @@ int wcn_parse(const uint8_t *pkt, uint32_t len, struct wcn_event *e)
     }
     return 0;
 }
+
+#ifndef WCN_NO_SMD      /* the shim has no use for it */
+#include "rpmcore.h"
+#define SMD_HDR 20u
+
+#define APPS_AND_WCNSS 0x00040000u       /* host0 0, host1 4 */
+
+static int partition(const struct rpm_bus *b, uint32_t *at, uint32_t *size)
+{
+    uint32_t toc = b->smem + b->smem_size - 4096u;
+    if (b->rd(toc) != 0x434f5424u)                                  /* "$TOC" */
+        return WCN_ENOITEM;
+    uint32_t n = b->rd(toc + 8u);
+    for (uint32_t i = 0; i < n && i < 84u; i++) {
+        uint32_t e = toc + 32u + 48u * i, off = b->rd(e), sz = b->rd(e + 4u);
+        if (b->rd(e + 12u) != APPS_AND_WCNSS && b->rd(e + 12u) != 4u)
+            continue;
+        if ((off & 3u) || off > b->smem_size || sz > b->smem_size - off || sz < 32u)
+            return WCN_EFORMAT;
+        if (b->rd(b->smem + off) != 0x54525024u)                    /* "$PRT" */
+            return WCN_ENOITEM;
+        *at = b->smem + off;
+        *size = sz;
+        return 0;
+    }
+    return WCN_ENOITEM;
+}
+
+int wcn_item(const struct rpm_bus *b, uint32_t item, uint32_t *phys, uint32_t *size)
+{
+    uint32_t part, psize;
+    int rc = partition(b, &part, &psize);
+    if (rc)
+        return rc;
+    uint32_t end = b->rd(part + 12u);                               /* the first free byte */
+    if (end > psize)
+        return WCN_EFORMAT;
+    for (uint32_t o = 32; o + 16u <= end;) {
+        uint32_t w0 = b->rd(part + o), len = b->rd(part + o + 4u), pad = b->rd(part + o + 8u);
+        uint32_t head = 16u + (pad >> 16), tail = pad & 0xffffu;
+        if ((w0 & 0xffffu) != 0xa5a5u || (o & 3u) || head > end - o || len > end - o - head || tail > len)
+            return WCN_EFORMAT;
+        if (w0 >> 16 == item) {
+            *phys = part + o + head;
+            *size = len - tail;
+            return 0;
+        }
+        o += head + len;
+    }
+    return WCN_ENOITEM;
+}
+
+static uint8_t fifo_get(const struct rpm_bus *b, uint32_t at)
+{
+    return (uint8_t)(b->rd(at & ~3u) >> 8u * (at & 3u));
+}
+
+/* Whole words where possible; the ends by read-modify-write (the reader does
+ * not look at bytes past the head). */
+static uint32_t fifo_put(const struct rpm_bus *b, const struct smd_chan *c, uint32_t head, const uint8_t *d, uint32_t n)
+{
+    uint32_t mask = c->fifo_size - 1u;
+    while (n) {
+        uint32_t at = c->tx_fifo + head, k = 4u - (at & 3u), v;
+        if (k > n)
+            k = n;
+        v = k == 4u ? 0 : b->rd(at & ~3u);
+        for (uint32_t i = 0; i < k; i++) {
+            unsigned sh = 8u * ((at + i) & 3u);
+            v = (v & ~(0xffu << sh)) | (uint32_t)d[i] << sh;
+        }
+        b->wr(at & ~3u, v);
+        head = (head + k) & mask;
+        d += k;
+        n -= k;
+    }
+    return head;
+}
+
+int wcn_find(const struct rpm_bus *b, const char *name, struct smd_chan *c)
+{
+    uint32_t tbl, size, info, isz, fifo, fsz;
+    int rc = wcn_item(b, 13, &tbl, &size);
+    if (rc)
+        return rc;
+    for (uint32_t e = tbl; e + 32u <= tbl + size; e += 32u) {
+        uint32_t i = 0;
+        while (i < 20u && name[i] && fifo_get(b, e + i) == (uint8_t)name[i])
+            i++;
+        if (i == 20u || name[i] || fifo_get(b, e + i) || (b->rd(e + 24u) & 0xffu) != WCN_SMD_EDGE || !b->rd(e + 28u))
+            continue;
+        uint32_t cid = b->rd(e + 20u);
+        if (cid >= 64u)
+            return WCN_EFORMAT;
+        if ((rc = wcn_item(b, 14u + cid, &info, &isz)) || (rc = wcn_item(b, 338u + cid, &fifo, &fsz)))
+            return rc;
+        uint32_t half = fsz / 2u;
+        if (isz != 40u || half < 64u || (half & (half - 1u)) || (fifo & 3u) || (info & 3u))
+            return WCN_EFORMAT;
+        c->word = 0;
+        c->tx_info = info;
+        c->rx_info = info + 20u;
+        c->tx_fifo = fifo;
+        c->rx_fifo = fifo + half;
+        c->fifo_size = half;
+        return 0;
+    }
+    return WCN_ENOITEM;
+}
+
+int wcn_send(const struct rpm_bus *b, const struct smd_chan *c, const uint8_t *data, uint32_t len, unsigned timeout_ms)
+{
+    uint32_t mask = c->fifo_size - 1u, head = smd_get(b, c, 0, SMD_HEAD) & mask;
+    if (len + SMD_HDR >= c->fifo_size)
+        return WCN_EROOM;
+    for (unsigned t = 0; mask - ((head - smd_get(b, c, 0, SMD_TAIL)) & mask) < len + SMD_HDR; t++) {
+        if (t >= timeout_ms)
+            return WCN_ETIMEOUT;
+        b->sleep_ms(1);
+    }
+    uint8_t h[SMD_HDR] = { 0 };
+    p32(h, len);
+    head = fifo_put(b, c, head, h, SMD_HDR);
+    head = fifo_put(b, c, head, data, len);
+    smd_set(b, c, 0, SMD_HEAD, head);
+    smd_set(b, c, 0, SMD_FHEAD, 1);
+    b->ring();
+    return 0;
+}
+
+int wcn_recv(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *buf, uint32_t max, unsigned timeout_ms)
+{
+    uint32_t mask = c->fifo_size - 1u, tail = smd_get(b, c, 1, SMD_TAIL) & mask, len = 0;
+    for (unsigned t = 0;; t++) {
+        uint32_t avail = (smd_get(b, c, 1, SMD_HEAD) - tail) & mask;
+        if (avail >= SMD_HDR) {
+            uint8_t h[4];
+            for (uint32_t i = 0; i < 4u; i++)
+                h[i] = fifo_get(b, c->rx_fifo + ((tail + i) & mask));
+            len = g32(h);
+            if (len >= c->fifo_size - SMD_HDR)
+                return WCN_EFORMAT;
+            if (avail >= SMD_HDR + len)
+                break;
+        }
+        if (t >= timeout_ms)
+            return WCN_ETIMEOUT;
+        b->sleep_ms(1);
+    }
+    smd_set(b, c, 1, SMD_FHEAD, 0);
+    for (uint32_t i = 0; i < len && i < max; i++)
+        buf[i] = fifo_get(b, c->rx_fifo + ((tail + SMD_HDR + i) & mask));
+    smd_set(b, c, 1, SMD_TAIL, (tail + SMD_HDR + len) & mask);
+    smd_set(b, c, 1, SMD_FTAIL, 1);
+    b->ring();
+    return len > max ? WCN_EROOM : (int)len;
+}
+#endif
