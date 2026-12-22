@@ -166,7 +166,7 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         if [ "${SURNIA_CA_GPU:-on}" = off ]; then
             printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
         else
-            printf 'GLDemo\nbackboardd\n' > "$VOL/private/var/surnia-gl-allow"
+            printf 'GLDemo\nbackboardd\nMaps\n' > "$VOL/private/var/surnia-gl-allow"
         fi
         chmod 644 "$VOL/private/var/surnia-gl-allow"
         # Created when missing, never emptied here: the run's logs are copied
@@ -177,6 +177,26 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         done
         chown 501:501 "$VOL/private/var/surnia-gldemo.txt" "$VOL/private/var/surnia-gl-GLDemo.txt"
     fi
+fi
+# Everything the trimmed root left out: Apple's apps, wallpapers, ringtones,
+# fonts, keyboards, voices (tools/fullios.py; about 650 MB, once).
+# `sudo SURNIA_FULL=off tools/sd_update.sh` skips it, SURNIA_FULL=remove takes
+# it off again, SURNIA_SIRI=on adds Siri's files too.
+FULLDMG="$HERE/fw/rootfs/rootfs.udif.dmg" FULLLOG="$HERE/out/full-ios-added.txt"
+if [ "${SURNIA_FULL:-on}" = remove ]; then
+    [ -f "$FULLLOG" ] || { echo "no $FULLLOG: nothing to remove" >&2; exit 1; }
+    /usr/bin/python3 -I "$HERE/tools/fullios.py" --remove "$FULLLOG" "$VOL"
+    mv "$FULLLOG" "$FULLLOG.removed"
+elif [ "${SURNIA_FULL:-on}" = on ] && [ -f "$FULLDMG" ]; then
+    FULLMNT=$(mktemp -d /tmp/surnia-full.XXXXXX)
+    hdiutil attach -quiet -readonly -owners on -nobrowse -noautoopen -mountpoint "$FULLMNT" "$FULLDMG"
+    rc=0
+    /usr/bin/python3 -I "$HERE/tools/fullios.py" "$FULLMNT" "$VOL" --log "$FULLLOG" \
+        $([ "${SURNIA_SIRI:-off}" = on ] && echo --siri) || rc=$?
+    hdiutil detach -quiet "$FULLMNT" || hdiutil detach -quiet -force "$FULLMNT" || true
+    rmdir "$FULLMNT" 2>/dev/null || true
+    [ -n "${SUDO_UID:-}" ] && [ -f "$FULLLOG" ] && chown "$SUDO_UID:${SUDO_GID:-20}" "$FULLLOG"
+    [ $rc = 0 ] || { echo "the full iOS files did not all copy; run this again" >&2; exit 1; }
 fi
 for f in usr/libexec/surniamon usr/libexec/surnia_keybag System/Library/LaunchDaemons/org.surnia.keybag.plist \
          usr/libexec/surnia_hidd System/Library/LaunchDaemons/org.surnia.hidd.plist; do

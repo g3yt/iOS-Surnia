@@ -80,7 +80,7 @@ def unfilter(raw, w, h, bpp):
 def read_png(path):
     """(width, height, rows of RGBA bytes)"""
     d = open(path, "rb").read()
-    cgbi, idat, ihdr = False, b"", None
+    cgbi, idat, ihdr, plte, trns = False, b"", None, b"", b""
     for t, body in chunks(d):
         if t == b"CgBI":
             cgbi = True
@@ -88,10 +88,14 @@ def read_png(path):
             ihdr = struct.unpack(">IIBBBBB", body)
         elif t == b"IDAT":
             idat += body
+        elif t == b"PLTE":
+            plte = body
+        elif t == b"tRNS":
+            trns = body
     w, h, depth, ctype, _, _, interlace = ihdr
-    if depth != 8 or interlace or ctype not in (2, 6):
+    if depth != 8 or interlace or ctype not in (0, 2, 3, 4, 6) or (cgbi and ctype not in (2, 6)):
         raise ValueError("unsupported PNG (depth %d, type %d, interlace %d)" % (depth, ctype, interlace))
-    bpp = 4 if ctype == 6 else 3
+    bpp = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
     raw = zlib.decompress(idat, -15) if cgbi else zlib.decompress(idat)
     px = unfilter(raw, w, h, bpp)
     rows = []
@@ -105,6 +109,12 @@ def read_png(path):
                 a = c[3] if bpp == 4 else 255
                 if 0 < a < 255:
                     r, g, b = (min(255, v * 255 // a) for v in (r, g, b))
+            elif ctype in (0, 4):   # grey (and alpha)
+                r = g = b = c[0]
+                a = c[1] if ctype == 4 else 255
+            elif ctype == 3:        # palette
+                r, g, b = plte[3 * c[0]:3 * c[0] + 3]
+                a = trns[c[0]] if c[0] < len(trns) else 255
             else:
                 r, g, b = c[0], c[1], c[2]
                 a = c[3] if bpp == 4 else 255
@@ -160,7 +170,11 @@ def main(argv):
     dry = "--dry-run" in argv
     made = 0
     for src, dst in plan(argv[1]):
-        w, h, rows = read_png(src)
+        try:
+            w, h, rows = read_png(src)
+        except (ValueError, KeyError, TypeError, IndexError, zlib.error) as e:
+            print("tallapps: %s: %s, skipped" % (src, e))
+            continue
         if w != 640 or h not in (960, 920):
             print("tallapps: %s is %dx%d, skipped" % (src, w, h))
             continue
