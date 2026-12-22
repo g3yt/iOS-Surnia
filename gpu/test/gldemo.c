@@ -29,6 +29,8 @@ typedef struct objc_class *Class;
 typedef struct objc_selector *SEL;
 typedef id (*IMP)(id, SEL, ...);
 typedef struct { float x, y, w, h; } CGRect;
+typedef struct { float x, y; } CGPoint;
+typedef struct { float w, h; } CGSize;
 typedef signed char BOOL;
 
 Class objc_getClass(const char *name);
@@ -39,6 +41,7 @@ BOOL class_addMethod(Class cls, SEL name, IMP imp, const char *types);
 SEL sel_registerName(const char *name);
 void objc_msgSend(void);
 void objc_msgSend_stret(void);
+void objc_msgSendSuper(void);
 int UIApplicationMain(int argc, char *argv[], id principal, id delegate);
 const void *CFStringCreateWithCString(const void *alloc, const char *s, uint32_t enc);
 extern id NSDefaultRunLoopMode;
@@ -77,6 +80,103 @@ static double now(void)
     return tv.tv_sec + tv.tv_usec / 1e6;
 }
 
+/*
+ * Touch recorder: when each touch event reaches the app's window and when
+ * the scroll view at the bottom moves, to tell late events from late
+ * drawing (Settings scrolls only once the finger lifts). Kept in memory;
+ * written once nothing has happened for 0.7 s.
+ */
+static struct { double t, stamp; char what; float y; } rec[600];
+static unsigned recs, rec_drags;
+static id scroller;
+
+static void note(char what, double stamp, float y)
+{
+    if (recs < sizeof rec / sizeof rec[0]) {
+        rec[recs].t = now();
+        rec[recs].stamp = stamp;
+        rec[recs].what = what;
+        rec[recs++].y = y;
+    }
+}
+
+static void rec_flush(double t)
+{
+    if (!recs || t - rec[recs - 1].t < 0.7 || !out)
+        return;
+    unsigned n[128] = { 0 };
+    for (unsigned i = 0; i < recs; i++)
+        n[(int)rec[i].what & 127]++;
+    if (n['M'] && rec_drags++ < 12) {
+        fprintf(out, "drag %u: %u began, %u moved, %u ended; %u drag starts, %u scrolls "
+                "(ms: B/M/E finger y, D drag start, S offset; [age of the event])\n",
+                rec_drags, n['B'], n['M'], n['E'], n['D'], n['S']);
+        for (unsigned i = 0; i < recs; i++) {
+            fprintf(out, " %.0f%c%.0f", (rec[i].t - rec[0].t) * 1e3, rec[i].what, rec[i].y);
+            if (rec[i].stamp > 0)
+                fprintf(out, "[%.0f]", rec[i].stamp * 1e3);
+        }
+        fputc('\n', out);
+        fflush(out);
+        fsync(fileno(out));
+    }
+    recs = 0;
+}
+
+static CGPoint point_of(id obj, SEL sel)
+{
+    CGPoint p;
+    ((void (*)(CGPoint *, id, SEL))objc_msgSend_stret)(&p, obj, sel);
+    return p;
+}
+
+static void win_send_event(id self, SEL _cmd, id event)
+{
+    id touch = MSG(id)(MSG(id)(event, S("allTouches")), S("anyObject"));
+    if (touch) {
+        static const char names[] = "BMSEC";    /* UITouchPhase; stationary shown as '-' */
+        int ph = MSG(int)(touch, S("phase"));
+        CGPoint p;
+        ((void (*)(CGPoint *, id, SEL, id))objc_msgSend_stret)(&p, touch, S("locationInView:"), (id)0);
+        double up = MSG(double)(MSG(id)(CLS("NSProcessInfo"), S("processInfo")), S("systemUptime"));
+        double age = up - MSG(double)(touch, S("timestamp"));
+        note(ph == 2 ? '-' : ph >= 0 && ph < 5 ? names[ph] : '?', age, p.y);
+    }
+    struct { id self; Class super; } sup = { self, objc_getClass("UIWindow") };
+    ((void (*)(void *, SEL, id))objc_msgSendSuper)(&sup, _cmd, event);
+}
+
+static void did_scroll(id self, SEL _cmd, id sv)
+{
+    (void)self; (void)_cmd;
+    note('S', 0, point_of(sv, S("contentOffset")).y);
+}
+
+static void will_drag(id self, SEL _cmd, id sv)
+{
+    (void)self; (void)_cmd;
+    note('D', 0, point_of(sv, S("contentOffset")).y);
+}
+
+/* A striped scroll view over the bottom third. */
+static void add_scroller(id win, id delegate, CGRect b)
+{
+    CGRect f = { 0, b.h * 0.6f, b.w, b.h * 0.4f };
+    scroller = MSG(id)(CLS("UIScrollView"), S("alloc"));
+    scroller = MSG(id, CGRect)(scroller, S("initWithFrame:"), f);
+    MSG(void, CGSize)(scroller, S("setContentSize:"), (CGSize){ b.w, 40 * 60 });
+    MSG(void, id)(scroller, S("setDelegate:"), delegate);
+    for (int i = 0; i < 60; i++) {
+        id v = MSG(id)(CLS("UIView"), S("alloc"));
+        v = MSG(id, CGRect)(v, S("initWithFrame:"), (CGRect){ 0, 40.0f * (float)i, b.w, 40 });
+        id c = MSG(id, float, float, float, float)(CLS("UIColor"), S("colorWithHue:saturation:brightness:alpha:"),
+                                                    (float)(i % 10) / 10.0f, 0.6f, 0.9f, 1.0f);
+        MSG(void, id)(v, S("setBackgroundColor:"), c);
+        MSG(void, id)(scroller, S("addSubview:"), v);
+    }
+    MSG(void, id)(win, S("addSubview:"), scroller);
+}
+
 static GLuint shader(GLenum type, const char *src)
 {
     GLuint s = glCreateShader(type);
@@ -96,6 +196,7 @@ static void frame(id self, SEL _cmd, id link)
 {
     (void)self; (void)_cmd; (void)link;
     double t = now();
+    rec_flush(t);
     MSG(BOOL, id)(CLS("EAGLContext"), S("setCurrentContext:"), ctx);
     glBindFramebuffer(GL_FRAMEBUFFER, fb);
     glViewport(0, 0, width, height);
@@ -141,7 +242,7 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     float scale = ((float (*)(id, SEL))objc_msgSend)(screen, S("scale"));
     say("screen %.0fx%.0f points, scale %.1f", b.w, b.h, scale);
 
-    id win = MSG(id)(CLS("UIWindow"), S("alloc"));
+    id win = MSG(id)(CLS("GLDemoWindow"), S("alloc"));
     win = MSG(id, CGRect)(win, S("initWithFrame:"), b);
     id view = MSG(id)(CLS("GLDemoView"), S("alloc"));
     view = MSG(id, CGRect)(view, S("initWithFrame:"), b);
@@ -152,6 +253,7 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     layer = MSG(id)(view, S("layer"));
     MSG(void, BOOL)(layer, S("setOpaque:"), 1);
     MSG(void, id)(win, S("addSubview:"), view);
+    add_scroller(win, self, b);
     MSG(void)(win, S("makeKeyAndVisible"));
 
     double t0 = now();
@@ -215,9 +317,14 @@ int main(int argc, char *argv[])
     class_addMethod(object_getClass((id)view), S("layerClass"), (IMP)layer_class, "#@:");
     class_addMethod(view, S("touchesBegan:withEvent:"), (IMP)tapped, "v@:@@");
     objc_registerClassPair(view);
+    Class wc = objc_allocateClassPair(objc_getClass("UIWindow"), "GLDemoWindow", 0);
+    class_addMethod(wc, S("sendEvent:"), (IMP)win_send_event, "v@:@");
+    objc_registerClassPair(wc);
     Class del = objc_allocateClassPair(objc_getClass("NSObject"), "GLDemoDelegate", 0);
     class_addMethod(del, S("application:didFinishLaunchingWithOptions:"), (IMP)did_finish, "c@:@@");
     class_addMethod(del, S("frame:"), (IMP)frame, "v@:@");
+    class_addMethod(del, S("scrollViewDidScroll:"), (IMP)did_scroll, "v@:@");
+    class_addMethod(del, S("scrollViewWillBeginDragging:"), (IMP)will_drag, "v@:@");
     objc_registerClassPair(del);
     id name = (id)CFStringCreateWithCString(NULL, "GLDemoDelegate", 0x08000100u);
     return UIApplicationMain(argc, argv, NULL, name);
