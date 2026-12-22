@@ -886,7 +886,10 @@ static GLuint target_of(GLIContext c, IOSurfaceRef s)
     return ok ? n.fbo : 0;
 }
 
-/* The view's renderbuffer (bound for reading) into framebuffer fbo, on the GPU. */
+/* The view's renderbuffer (bound for reading) into framebuffer fbo, on the GPU,
+ * turned over: GL's first row is the bottom one, CoreAnimation takes a surface's
+ * first row as the top. (swap's flag 1 does not say otherwise: QuartzCore only
+ * marks the surface with it. Geometry Dash was upside down, 2026-12-22.) */
 static void draw_across(struct gli_view *v, GLuint fbo)
 {
     GLint fb = 0;
@@ -896,11 +899,25 @@ static void draw_across(struct gli_view *v, GLuint fbo)
         ((void (GLAPIENTRYP)(GLenum))P("glDisable"))(GL_SCISSOR_TEST);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, fbo);
     ((void (GLAPIENTRYP)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum))P(
-        "glBlitFramebuffer"))(0, 0, v->w, v->h, 0, 0, v->w, v->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        "glBlitFramebuffer"))(0, 0, v->w, v->h, 0, v->h, v->w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, (GLuint)fb);
     if (sc)
         ((void (GLAPIENTRYP)(GLenum))P("glEnable"))(GL_SCISSOR_TEST);
     ((void (GLAPIENTRYP)(void))P("glFlush"))();     /* submitted before the swap: drawn before it is shown */
+}
+
+/* The same for rows read back. */
+static void turn_over(uint8_t *p, size_t bpr, size_t row, int h)
+{
+    uint8_t *t = malloc(row);
+    if (!t)
+        return;
+    for (int a = 0, b = h - 1; a < b; a++, b--) {
+        memcpy(t, p + (size_t)a * bpr, row);
+        memcpy(p + (size_t)a * bpr, p + (size_t)b * bpr, row);
+        memcpy(p + (size_t)b * bpr, t, row);
+    }
+    free(t);
 }
 
 EXPORT int gliPresentViewES(GLIContext c)
@@ -942,13 +959,13 @@ EXPORT int gliPresentViewES(GLIContext c)
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, 4);
     ((void (GLAPIENTRYP)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, GLvoid *))P("glReadPixels"))(
         0, 0, v->w, v->h, GL_BGRA_EXT_, GL_UNSIGNED_BYTE, IOSurfaceGetBaseAddress(s));
+    turn_over(IOSurfaceGetBaseAddress(s), bpr, (size_t)v->w * 4, v->h);
     IOSurfaceUnlock(s, 0, NULL);
     }
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, prev_row);
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, prev_align);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
     double t2 = ms_now();
-    /* 1: the rows are GL's, bottom first (as Apple's engine renders them). */
     const volatile uint32_t *w = (const volatile uint32_t *)v->win;
     uint32_t before34 = w[0x34 / 4], before4c = w[0x4c / 4];
     int ok = v->win->swap(v->win, 1);

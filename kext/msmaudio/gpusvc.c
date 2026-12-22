@@ -46,7 +46,6 @@
  */
 #define UNUSED_PHYS 0x90000000u
 #define IOS_HIGH_MAX 0x12000000u        /* mem_size of the 270 MB layout, with room */
-#define kIOMapCopybackCache 0x300u
 extern uint32_t mem_size;
 static const uint32_t UNUSED_MB_TRY[] = { 256, 192, 128, 96 };
 
@@ -62,6 +61,7 @@ static struct {
     uint32_t *bitmap;
     struct gbo *zombies;
     int ready;
+    int wc;                 /* never in the data cache, in here or in programs (poolmap.s) */
     int selftest;           /* 1 OK; < 0 the step that failed */
     uint32_t selftest_us, w0, w1;
 } g;
@@ -134,11 +134,13 @@ static int pool_unused(void)
     for (unsigned i = 0; i < sizeof UNUSED_MB_TRY / sizeof UNUSED_MB_TRY[0]; i++) {
         uint32_t bytes = UNUSED_MB_TRY[i] << 20;
         void *md = IOMemoryDescriptor_withPhysicalAddress(UNUSED_PHYS, bytes, kIODirectionInOut);
-        void *map = md ? IOMemoryDescriptor_map(md, kIOMapCopybackCache) : 0;
+        void *map = md ? IOMemoryDescriptor_map(md, kIOMapWriteCombineCache) : 0;
         if (map) {              /* kept for good */
             uint8_t *va = (uint8_t *)(uintptr_t)IOMemoryMap_getVirtualAddress(map);
-            if (va && unused_ok(va, bytes))
-                return pool_set(va, UNUSED_PHYS, bytes);
+            if (va && unused_ok(va, bytes) && !pool_set(va, UNUSED_PHYS, bytes)) {
+                g.wc = 1;
+                return 0;
+            }
             os_release(map);
         }
         if (md)
@@ -315,7 +317,13 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
      * pool's kernel alias; the caches are physically tagged), in case user
      * space's mappings are cached despite kIOMapWriteCombineCache: the first
      * GL submit of a process hung the GPU (G5b-G5d) as if the GPU read stale
-     * commands or shaders. Timed, to see what it costs. */
+     * commands or shaders. Timed, to see what it costs: 12.7 ms a frame for
+     * Geometry Dash's 72 MB of textures. The pool in unused RAM is never in
+     * the cache: there the barrier alone drains what was written. */
+    if (g.wc) {
+        __asm__ volatile("dsb sy" ::: "memory");
+        goto clean;
+    }
     static uint32_t flushes;
     uint64_t f0 = gpu_now_ns();
     uint32_t fbytes = 0;
@@ -334,6 +342,7 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
     if (++flushes <= 3 || flushes % 1000 == 0)
         LOG("submit flush %u: %u buffers, %u KB in %u us", flushes, n + nbos, fbytes / 1024u,
             (uint32_t)((gpu_now_ns() - f0) / 1000u));
+clean:
     reap();
     uint32_t seq = gpu_hw_submit(iova, ndw, n);
     if (!seq)

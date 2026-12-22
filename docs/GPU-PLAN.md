@@ -610,8 +610,15 @@ would not have fitted in the old 64 MB. Draw calls took 2% of the time.
 - **GL_APPLE_row_bytes** (glPixelStorei 0x8A16) was refused with
   GL_INVALID_ENUM at the game's launch; now supported (gpu/gli/rowbytes.c). It
   may be the black lines seen only while the game loads. Not yet run.
-- **Open: the picture is backwards and upside down** against the side Notification
-  Center comes from. Ruled out: gliSetInteger 0x399 (never asked for on an imported
-  surface), window properties 0x10 (pixel format only, no rotation). The game
-  allows both landscape directions. Next: a photo, to tell a half turn from a mirror
-  image.
+
+Second run: 40-50 fps by the user's estimate, all later frames drawn in place.
+
+- **Upside down** (the user's photo: a mirror image top to bottom, not a half turn):
+  GL's first row is the bottom one and CoreAnimation takes a surface's first row
+  as the top. The native window's swap flag 1, taken for "bottom first", only sets a
+  mark on the surface (QuartzCore update_texture_flags). The engine now turns the
+  picture over in the blit it already does. Not yet run.
+- **12.7 ms of every game frame** went into cleaning the submit's buffers from the
+  data cache (submit flush 5000: 55 buffers, 72716 KB in 12723 us). The pool in
+  unused RAM is write-combined everywhere, so a barrier is enough; the old pool
+  in iOS's RAM still cleans. Not yet run.
