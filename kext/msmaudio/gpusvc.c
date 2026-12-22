@@ -142,6 +142,8 @@ static int pool_alloc(uint32_t n, uint32_t *first)
 static void bo_free_now(struct gbo *bo)
 {
     if (bo->external) {
+        if (bo->import)
+            gpu_import_put(bo->import);
         IOFree(bo, sizeof(*bo));
         return;
     }
@@ -589,6 +591,7 @@ static int gsvc_start(struct gsvc *s, void *provider)
 {
     if (!IOService_start(s, provider))
         return 0;
+    gpu_import_init();
     g.lock = IOLockAlloc();
     int hw = g.lock ? gpu_hw_start() : -10;
     int pool = hw ? -1 : pool_init();

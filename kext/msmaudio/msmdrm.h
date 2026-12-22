@@ -44,7 +44,8 @@ typedef int64_t msm_s64 __attribute__((aligned(4)));
 #define MSMGPU_SEL_VERSION    0x41  /* struct msmgpu_version, out */
 #define MSMGPU_SEL_GEM_SCANOUT 0x42 /* struct msmgpu_scanout, in/out */
 #define MSMGPU_SEL_SCANOUT_SYNC 0x43 /* struct msmgpu_scanout_sync, in */
-#define MSMGPU_SEL_COUNT      0x44
+#define MSMGPU_SEL_GEM_IMPORT 0x44  /* struct msmgpu_import, in/out */
+#define MSMGPU_SEL_COUNT      0x45
 
 #define MSMGPU_MMAP_SHIFT     12    /* MSM_INFO_GET_OFFSET = handle << 12 */
 
@@ -67,6 +68,15 @@ struct msmgpu_scanout {
  * for it: msmfb flips to it once the GPU has finished what was submitted. */
 struct msmgpu_scanout_sync {
     uint32_t index, op;
+};
+
+/* An IOSurface's own pages as a GPU buffer (GPU plan N2, N4; import.c).
+ * write 1: the caller's GPU will draw into it. write 0: only a surface that
+ * a GPU draws into (someone holds a write import): the others are written by
+ * the CPU through its cache, and are copied. kIOReturnNotFound otherwise. */
+struct msmgpu_import {
+    uint32_t surface_id, write;             /* in */
+    uint32_t handle, pitch, width, height;  /* out */
 };
 
 #ifndef _DRM_H_                 /* Linux's drm.h (Mesa's drm-uapi) has the same struct */

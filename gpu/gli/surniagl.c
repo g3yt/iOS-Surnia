@@ -117,6 +117,13 @@ struct gli_view {
                                nothing until swap takes it back */
     int w, h;
     unsigned frames;
+    struct view_target {    /* the layer's surfaces the GPU draws into (they come round in turn) */
+        uint32_t sid;
+        GLuint tex, fbo;
+        struct pipe_resource *res;
+    } to[4];
+    unsigned to_next;
+    int no_target;          /* it did not work: readbacks */
     double copy_ms;
     double t_begin, t_read, t_swap;     /* ms since the last timing line */
     unsigned timed;
@@ -130,6 +137,7 @@ struct gli_context {
 };
 
 static void view_detach(struct gli_view *v);
+static void targets_drop(struct gli_view *v);
 
 /* The pixel-format record OpenGLES copies (0x34 bytes). */
 struct gli_pixel_format {
@@ -584,6 +592,8 @@ EXPORT int gliDestroyContext(GLIContext c)
 {
     if (!c)
         return GLI_OK;
+    if (c->view.win)
+        gli_enter(c);       /* its GL objects go too */
     view_detach(&c->view);
     pthread_mutex_lock(&lock);
     if (current == c || current == (struct gli_context *)-1) {
@@ -710,8 +720,10 @@ static double ms_now(void)
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
+/* The view's context is current (gli_enter). */
 static void view_detach(struct gli_view *v)
 {
+    targets_drop(v);
     if (v->win)
         v->win->detach(v->win);
     v->win = NULL;
@@ -749,6 +761,7 @@ EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GL
         return 0;
     }
     v->surf = s;
+    targets_drop(v);        /* a new size has new surfaces */
     v->w = (int)IOSurfaceGetWidth(s);
     v->h = (int)IOSurfaceGetHeight(s);
     GLint rb = 0;
@@ -763,6 +776,80 @@ EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GL
 
 /* The frame: the view renderbuffer read back into the image queue's
  * buffer, which then goes to the layer. */
+static void targets_drop(struct gli_view *v)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        struct view_target *t = &v->to[i];
+        if (t->fbo)
+            ((void (GLAPIENTRYP)(GLsizei, const GLuint *))P("glDeleteFramebuffers"))(1, &t->fbo);
+        if (t->tex)
+            ((void (GLAPIENTRYP)(GLsizei, const GLuint *))P("glDeleteTextures"))(1, &t->tex);
+        if (t->res)
+            pipe_resource_reference(&t->res, NULL);
+        memset(t, 0, sizeof *t);
+    }
+}
+
+/* The framebuffer over surface s's own memory; 0: none (read back instead). */
+static GLuint target_of(GLIContext c, IOSurfaceRef s)
+{
+    struct gli_view *v = &c->view;
+    uint32_t sid = (uint32_t)IOSurfaceGetID(s);
+    for (unsigned i = 0; i < 4; i++)
+        if (v->to[i].fbo && v->to[i].sid == sid)
+            return v->to[i].fbo;
+    if (v->no_target || c->api != GLI_API_ES2)
+        return 0;
+    struct view_target *t = &v->to[v->to_next++ % 4], n = { .sid = sid };
+    GLint tex = 0, fb = 0;
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_TEXTURE_BINDING_2D, &tex);
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+    ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenTextures"))(1, &n.tex);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, n.tex);
+    int ok = gli_iosurface_target(sid, v->w, v->h, &n.res);
+    if (ok) {
+        ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenFramebuffers"))(1, &n.fbo);
+        ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, n.fbo);
+        ((void (GLAPIENTRYP)(GLenum, GLenum, GLenum, GLuint, GLint))P("glFramebufferTexture2D"))(
+            GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, n.tex, 0);
+        GLenum st = ((GLenum (GLAPIENTRYP)(GLenum))P("glCheckFramebufferStatus"))(GL_DRAW_FRAMEBUFFER);
+        ok = st == GL_FRAMEBUFFER_COMPLETE;
+        ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, (GLuint)fb);
+        gli_log("present: surface %u (%dx%d): %s (framebuffer status %#x)", sid, v->w, v->h,
+                ok ? "the GPU draws straight into it" : "cannot be drawn into", st);
+    }
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)tex);
+    struct view_target old = ok ? *t : n;
+    if (ok)
+        *t = n;
+    else
+        v->no_target = 1;
+    if (old.fbo)
+        ((void (GLAPIENTRYP)(GLsizei, const GLuint *))P("glDeleteFramebuffers"))(1, &old.fbo);
+    if (old.tex)
+        ((void (GLAPIENTRYP)(GLsizei, const GLuint *))P("glDeleteTextures"))(1, &old.tex);
+    if (old.res)
+        pipe_resource_reference(&old.res, NULL);
+    return ok ? n.fbo : 0;
+}
+
+/* The view's renderbuffer (bound for reading) into framebuffer fbo, on the GPU. */
+static void draw_across(struct gli_view *v, GLuint fbo)
+{
+    GLint fb = 0;
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
+    GLboolean sc = ((GLboolean (GLAPIENTRYP)(GLenum))P("glIsEnabled"))(GL_SCISSOR_TEST);
+    if (sc)
+        ((void (GLAPIENTRYP)(GLenum))P("glDisable"))(GL_SCISSOR_TEST);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, fbo);
+    ((void (GLAPIENTRYP)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum))P(
+        "glBlitFramebuffer"))(0, 0, v->w, v->h, 0, 0, v->w, v->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, (GLuint)fb);
+    if (sc)
+        ((void (GLAPIENTRYP)(GLenum))P("glEnable"))(GL_SCISSOR_TEST);
+    ((void (GLAPIENTRYP)(void))P("glFlush"))();     /* submitted before the swap: drawn before it is shown */
+}
+
 EXPORT int gliPresentViewES(GLIContext c)
 {
     static unsigned no_view, no_surface;
@@ -792,6 +879,10 @@ EXPORT int gliPresentViewES(GLIContext c)
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, v->read_fb);
     ((void (GLAPIENTRYP)(GLenum, GLenum, GLenum, GLuint))P("glFramebufferRenderbuffer"))(
         GL_READ_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, v->rb);
+    GLuint to = target_of(c, s);
+    if (to) {
+        draw_across(v, to);
+    } else {
     IOSurfaceLock(s, 0, NULL);
     size_t bpr = IOSurfaceGetBytesPerRow(s);
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, (GLint)(bpr / 4));
@@ -799,6 +890,7 @@ EXPORT int gliPresentViewES(GLIContext c)
     ((void (GLAPIENTRYP)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, GLvoid *))P("glReadPixels"))(
         0, 0, v->w, v->h, GL_BGRA_EXT_, GL_UNSIGNED_BYTE, IOSurfaceGetBaseAddress(s));
     IOSurfaceUnlock(s, 0, NULL);
+    }
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, prev_row);
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, prev_align);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
@@ -814,7 +906,7 @@ EXPORT int gliPresentViewES(GLIContext c)
     v->t_read += t2 - t1;
     v->t_swap += t3 - t2;
     if (++v->timed == (v->frames < 120 ? 30u : 300u)) {
-        gli_log("frames %u-%u, ms a frame: %.1f waiting for a buffer, %.1f GPU + readback into it, %.1f queueing; "
+        gli_log("frames %u-%u, ms a frame: %.1f waiting for a buffer, %.1f drawing or reading back into it, %.1f queueing; "
                 "surface id %u at %p",
                 v->frames + 2 - v->timed, v->frames + 1, v->t_begin / v->timed, v->t_read / v->timed,
                 v->t_swap / v->timed, (unsigned)IOSurfaceGetID(s), IOSurfaceGetBaseAddress(s));

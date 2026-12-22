@@ -44,6 +44,8 @@ struct guc {
     uint32_t cap;
     uint32_t submits;
     int scanout;            /* claimed flip buffers (released at close) */
+    uint32_t waited;        /* bit k: this frame already waited for flip buffer k */
+    uint32_t early, early_ms;
 };
 
 #define MAX_HANDLES 65536u
@@ -70,6 +72,7 @@ static const struct { uint8_t in, out; } shape[MSMGPU_SEL_COUNT] = {
     [MSMGPU_SEL_VERSION] = { 0, 1 },
     [MSMGPU_SEL_GEM_SCANOUT] = { sizeof(struct msmgpu_scanout), 1 },
     [MSMGPU_SEL_SCANOUT_SYNC] = { sizeof(struct msmgpu_scanout_sync), 0 },
+    [MSMGPU_SEL_GEM_IMPORT] = { sizeof(struct msmgpu_import), 1 },
 };
 
 static struct gbo *lookup(struct guc *u, uint32_t h)
@@ -182,6 +185,37 @@ static IOReturn gem_info(struct guc *u, struct drm_msm_gem_info *r)
     return kIOReturnBadArgument;
 }
 
+/*
+ * Before a submit that draws into a flip buffer: that buffer is off the
+ * screen. The engine asks for this at a frame's end (SCANOUT_SYNC op 0),
+ * but Mesa also submits in the middle of one (a texture it must update is
+ * in use, a batch is full), and that part of the frame was drawn over the
+ * picture still being shown. Handles are looked up again by submit().
+ */
+static void wait_scanout(struct guc *u, const struct drm_msm_gem_submit_bo *ubo, uint32_t n)
+{
+    uint32_t want = 0;
+    gpu_lock();
+    for (uint32_t i = 0; i < n; i++) {
+        struct gbo *bo = (ubo[i].flags & MSM_SUBMIT_BO_WRITE) ? lookup(u, ubo[i].handle) : 0;
+        if (bo && bo->scan)
+            want |= 1u << (bo->scan - 1u);
+    }
+    gpu_unlock();
+    want &= ~u->waited;
+    for (uint32_t k = 0; k < 2; k++) {
+        if (!(want & (1u << k)))
+            continue;
+        uint64_t t0 = gpu_now_ns();
+        fb_scanout_wait(k);
+        u->waited |= 1u << k;
+        u->early_ms += (uint32_t)((gpu_now_ns() - t0) / 1000000u);
+        if (++u->early <= 3 || u->early % 200 == 0)
+            LOG("scan-out: %u frames submitted in parts; waited %u ms for their buffers to leave the screen", u->early,
+                u->early_ms);
+    }
+}
+
 static IOReturn submit(struct guc *u, struct drm_msm_gem_submit *s)
 {
     if ((s->flags & MSM_PIPE_ID_MASK) != MSM_PIPE_3D0 ||
@@ -202,6 +236,8 @@ static IOReturn submit(struct guc *u, struct drm_msm_gem_submit *s)
     if ((s->bos >> 32) || (s->cmds >> 32) || (bo_bytes && copyin((uint32_t)s->bos, ubo, bo_bytes)) ||
         copyin((uint32_t)s->cmds, ucmd, cmd_bytes))
         goto out;
+    if (u->scanout)
+        wait_scanout(u, ubo, s->nr_bos);
 
     struct gbo *ib[MAX_CMDS];
     uint32_t off[MAX_CMDS], bytes[MAX_CMDS];
@@ -276,6 +312,7 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
         struct msmgpu_version version;
         struct msmgpu_scanout scanout;
         struct msmgpu_scanout_sync ssync;
+        struct msmgpu_import import;
         uint32_t id;
     } r;
     uint32_t in = shape[sel].in;
@@ -390,6 +427,7 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
             gpu_bo_put(bo);
             break;
         }
+        bo->scan = o[4] + 1u;
         u->scanout = 1;
         LOG("scan-out: surface %u renders into flip buffer %u at %08x (pitch %u, %ux%u), handle %u",
             r.scanout.surface_id, o[4], o[0], o[1], o[2], o[3], r.scanout.handle);
@@ -404,12 +442,25 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
             rc = kIOReturnBadArgument;
             break;
         }
-        if (r.ssync.op == 0)
+        if (r.ssync.op == 0) {
             fb_scanout_wait(r.ssync.index);
-        else
+            u->waited |= 1u << r.ssync.index;
+        } else {
             fb_scanout_fence(r.ssync.index, gpu_last_submitted(), gpu_retired);
+            u->waited = 0;      /* the next frame waits again */
+        }
         rc = kIOReturnSuccess;  /* run C20: left unset, so the engine saw a refusal */
         break;
+    case MSMGPU_SEL_GEM_IMPORT: {
+        struct gbo *bo = 0;
+        rc = gpu_import(&r.import, &bo);
+        if (rc)
+            break;
+        rc = handle_new(u, bo, &r.import.handle);
+        if (rc)
+            gpu_bo_put(bo);
+        break;
+    }
     case MSMGPU_SEL_VERSION:
         r.version.major = MSMGPU_VERSION_MAJOR;
         r.version.minor = MSMGPU_VERSION_MINOR;
@@ -434,6 +485,8 @@ static IOReturn guc_clientMemoryForType(struct guc *u, uint32_t type, IOOptionBi
 {
     gpu_lock();
     struct gbo *bo = u->owner ? lookup(u, type) : 0;
+    if (bo && bo->import)
+        bo = 0;                 /* its address means nothing to the CPU */
     uint32_t phys = bo ? bo->phys : 0, size = bo ? bo->size : 0;
     gpu_unlock();
     if (!bo)

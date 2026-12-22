@@ -391,3 +391,24 @@ one picture into the scan-out surface. tools/bblog.py sets it;
 `SURNIA_LAYERS=on` for sd_update.sh undoes it. Still copied: the app's frame
 into its IOSurface (glReadPixels), and from there into backboardd's texture
 (upload). N2/N4 (import) remove those.
+
+### 2026-12-22, second run: one picture works but costs an upload; import (N2, N4)
+
+GL Demo 22.8 fps (2.9-4.4 before), no mixed frames, but backboardd spent 50%
+of its time uploading the app's 640x960 frames (32 ms each), and the app
+waited 33-37 ms for a buffer. The user saw: no coasting after a drag, tearing
+in Settings, then a freeze after a Home press (GPU idle, 2321/2321 retired).
+
+- **Coasting:** the demo drew on its main thread in the common run loop modes;
+  back to the default mode (all 5 drags of this run stopped at the release, the
+  previous run's coasted).
+- **Import:** kext/msmaudio/import.c maps an IOSurface's pages into a 4 MB slot
+  at 0x60000000 (MSMGPU_SEL_GEM_IMPORT). The app's present blits its
+  renderbuffer into it, backboardd samples it in place. Read imports are only
+  given for surfaces a GPU draws into. `SURNIA_IMPORT=off` goes back.
+- **Tearing (a guess until counted):** Mesa can submit part of a frame before
+  the engine's wait at the frame's end. The kernel now waits before any submit
+  that writes a flip buffer, and logs "frames submitted in parts".
+- **Freeze: cause unknown.** Ruled out: IOSurfaceLock across processes
+  (IOSurface 10B329 0x808bccd4 only counts locks). Volume Down now makes
+  surniamon take a round at once (thread stacks into surnia-mon.txt).

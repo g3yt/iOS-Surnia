@@ -14,6 +14,8 @@ struct gbo {
     uint8_t *va;            /* the pool's cached kernel mapping; only for zeroing and the self-test
                                (NULL for external memory) */
     uint32_t external;      /* memory not from the pool (a flip buffer): never freed to it */
+    uint32_t scan;          /* 1 + the flip buffer it is */
+    uint32_t import;        /* 1 + its slot in import.c: phys is then only a GPU address */
     struct gbo *next;       /* the zombie list, once closed while busy */
 };
 
@@ -38,6 +40,12 @@ uint32_t gpu_last_submitted(void);
  * clock behind CLOCK_MONOTONIC on surnia); kIOReturnSuccess or kIOReturnTimeout. */
 IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns);
 uint64_t gpu_now_ns(void);
+
+/* import.c */
+struct msmgpu_import;
+IOReturn gpu_import(struct msmgpu_import *r, struct gbo **out);
+void gpu_import_put(uint32_t import);   /* gpu_lock held, the GPU done with it */
+void gpu_import_init(void);
 
 /* gpuuc.c */
 void *gpuuc_alloc(void);

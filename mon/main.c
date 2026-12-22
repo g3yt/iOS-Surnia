@@ -92,6 +92,7 @@ static void say(const char *fmt, ...)
 static char kmsg[KMSG_SIZE];
 static char kmsg_tail[KMSG_TAIL];
 static uint32_t kmsg_tail_len;
+static int asked; /* Volume Down was pressed: a round now (what is everything stuck on?) */
 static int kmsg_fd = -2; /* -2: not opened yet, -1: cannot be written */
 
 static void kmsg_append(const char *s, uint32_t n)
@@ -141,6 +142,10 @@ static void kmsg_save(void)
             kmsg_append(gap, sizeof(gap) - 1);
         }
     }
+    static const char voldn[] = "msmts: buttons 00 -> 02";
+    for (uint32_t i = from; kmsg_tail_len && i + sizeof(voldn) - 1 <= len; i++)
+        if (kmsg[i] == 'm' && k_memcmp(kmsg + i, voldn, sizeof(voldn) - 1) == 0)
+            asked = 1;
     if (from < len) {
         kmsg_append(kmsg + from, len - from);
         sys_fsync(kmsg_fd);
@@ -156,6 +161,8 @@ static void sleep_saving(uint32_t ms)
 {
     for (;;) {
         kmsg_save();
+        if (asked == 1 && ms > 3000)
+            return;     /* the wait between rounds is over */
         uint32_t step = ms < 3000 ? ms : 3000;
         if (!step)
             return;
@@ -994,9 +1001,11 @@ static void profile(void)
  * waits on securityd, stuck in an AppleKeyStore call (runs 54-57). */
 static const char *const watch[] = { "securityd", "backboardd", "SpringBoard" };
 
+static int quick;   /* an asked-for round goes to the file; nobody reads the screen */
+
 static void pause_page(void)
 {
-    sleep_saving(PAGE_PAUSE_MS);
+    sleep_saving(quick ? 300 : PAGE_PAUSE_MS);
 }
 
 static void do_round(void)
@@ -1071,6 +1080,14 @@ int mon_main(void)
             uint32_t now = uptime();
             if (now >= at)
                 break;
+            if (asked) {
+                asked = 0;
+                say("=== Volume Down: a round, up %us ===\n", (unsigned)now);
+                quick = 1;
+                do_round();
+                quick = 0;
+                kmsg_save();
+            }
             uint32_t nap = at - now < 15 ? at - now : 15;
             sleep_saving(nap * 1000);
             static uint32_t last_prof;

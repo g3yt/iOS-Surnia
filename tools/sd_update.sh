@@ -135,6 +135,13 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         else
             rm -f "$VOL/private/var/surnia-gl-nopipeline"
         fi
+        # SURNIA_IMPORT=off: app GL frames are read back and uploaded again
+        # instead of drawn straight into their surface.
+        if [ "${SURNIA_IMPORT:-on}" = off ]; then
+            touch "$VOL/private/var/surnia-gl-noimport"
+        else
+            rm -f "$VOL/private/var/surnia-gl-noimport"
+        fi
         if [ "${SURNIA_CA_GPU:-on}" = off ]; then
             printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
         else

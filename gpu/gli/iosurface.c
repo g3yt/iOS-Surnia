@@ -85,6 +85,7 @@ struct stex {
     int dirty;
     uint32_t sid;               /* the IOSurface id */
     int scanout;                /* lives in a display flip buffer: never uploaded or read back */
+    struct pipe_resource *res;  /* the surface's own memory (imported; scanout is set too) */
 };
 
 #define MAXSTEX 256
@@ -146,6 +147,8 @@ static struct stex *find(void *share, GLenum target, GLuint name)
 
 static void drop(struct stex *t)
 {
+    if (t->res)
+        pipe_resource_reference(&t->res, NULL);
     if (t->s)
         CFRelease(t->s);
     memset(t, 0, sizeof(*t));
@@ -266,6 +269,8 @@ static struct scan {
     struct pipe_resource *res;
     unsigned shown;             /* the frame it was last shown at */
 } scans[2];
+/* The image for an imported surface, while it is being bound (lock held). */
+static struct scan imported;
 /* Surfaces seen as the screen at a frame's end (0x2c1): only those are
  * scanned out. CoreAnimation also renders full-screen surfaces it never
  * shows (run C7: surface 67 took a flip buffer from the screen's surface 1,
@@ -284,7 +289,7 @@ static int scan_failed;                 /* the kernel or Mesa said no: copies fr
 bool gli_iosurface_get_image(struct pipe_frontend_screen *fs, void *image, struct st_egl_image *out)
 {
     struct scan *sc = image;
-    if (sc != &scans[0] && sc != &scans[1])
+    if (sc != &scans[0] && sc != &scans[1] && sc != &imported)
         return false;
     if (!sc->res)
         return false;
@@ -298,7 +303,8 @@ bool gli_iosurface_get_image(struct pipe_frontend_screen *fs, void *image, struc
 
 bool gli_iosurface_validate_image(struct pipe_frontend_screen *fs, void *image)
 {
-    return (image == &scans[0] && scans[0].res) || (image == &scans[1] && scans[1].res);
+    return (image == &scans[0] && scans[0].res) || (image == &scans[1] && scans[1].res) ||
+           (image == &imported && imported.res);
 }
 
 static int was_displayed(uint32_t sid)
@@ -434,6 +440,86 @@ static int bind_scanout(struct stex *t, struct scan *sc)
     return 0;
 }
 
+/*
+ * Import (GPU plan N2, N4): the surface's own memory as a Mesa resource, so
+ * the app's GPU work draws into it and backboardd's samples it, with no
+ * readback and no upload. The kernel takes a surface for reading only when
+ * some GPU draws into it. Both sides use one ring, so an app's frame,
+ * submitted before its swap, is drawn before backboardd's that shows it.
+ */
+#define MSMGPU_SEL_GEM_IMPORT 0x44
+struct msmgpu_import {                  /* kext/msmaudio/msmdrm.h */
+    uint32_t surface_id, write;
+    uint32_t handle, pitch, width, height;
+};
+
+static struct pipe_resource *import_surface(uint32_t sid, int w, int h, int write)
+{
+    static int off = -1;
+    if (off < 0 && (off = access("/private/var/surnia-gl-noimport", F_OK) == 0))
+        gli_log("iosurface: import off (/private/var/surnia-gl-noimport)");
+    struct pipe_screen *ps = gli_pipe_screen();
+    if (off || !ps || gli_drm_fd() < 0)
+        return NULL;
+    struct msmgpu_import req = { .surface_id = sid, .write = (uint32_t)write };
+    int rc = drmCommandWriteRead(gli_drm_fd(), MSMGPU_SEL_GEM_IMPORT, &req, sizeof req);
+    if (rc) {
+        if (write)
+            gli_log("iosurface: surface %u (%dx%d): the GPU cannot draw into it (%d): copies", sid, w, h, rc);
+        return NULL;
+    }
+    struct pipe_resource tmpl;
+    memset(&tmpl, 0, sizeof tmpl);
+    tmpl.target = PIPE_TEXTURE_2D;
+    tmpl.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+    tmpl.width0 = (uint32_t)w;
+    tmpl.height0 = (uint16_t)h;
+    tmpl.depth0 = 1;
+    tmpl.array_size = 1;
+    tmpl.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHARED;
+    struct winsys_handle wh;
+    memset(&wh, 0, sizeof wh);
+    wh.type = WINSYS_HANDLE_TYPE_KMS;
+    wh.handle = req.handle;
+    wh.stride = req.pitch;
+    struct pipe_resource *res = NULL;
+    if ((uint32_t)w <= req.width && (uint32_t)h <= req.height)
+        res = ps->resource_from_handle(ps, &tmpl, &wh, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
+    if (!res) {
+        struct drm_gem_close cl = { .handle = req.handle };
+        drmIoctl(gli_drm_fd(), DRM_IOCTL_GEM_CLOSE, &cl);
+        gli_log("iosurface: Mesa would not take surface %u (%dx%d of %ux%u, pitch %u)", sid, w, h, req.width,
+                req.height, req.pitch);
+    }
+    return res;
+}
+
+/* res becomes the texture bound to GL_TEXTURE_2D. Lock held. 0 = done. */
+static int bind_import(struct pipe_resource *res)
+{
+    GLenum (GLAPIENTRYP get_error)(void) = (GLenum (GLAPIENTRYP)(void))P("glGetError");
+    for (int i = 0; i < 8 && get_error(); i++)
+        ;
+    imported.res = res;
+    ((void (GLAPIENTRYP)(GLenum, void *))P("glEGLImageTargetTexture2DOES"))(GL_TEXTURE_2D, &imported);
+    imported.res = NULL;
+    GLenum e = get_error();
+    if (e)
+        gli_log("iosurface: import: glEGLImageTargetTexture2DOES: error %#x", e);
+    return e ? -1 : 0;
+}
+
+int gli_iosurface_target(uint32_t sid, int w, int h, struct pipe_resource **res)
+{
+    pthread_mutex_lock(&lock);
+    *res = import_surface(sid, w, h, 1);
+    int ok = *res && !bind_import(*res);
+    if (*res && !ok)
+        pipe_resource_reference(res, NULL);
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
 /* A shown full-screen surface's texture t becomes (or stays) its flip
  * buffer. Lock held, context c current. */
 static void try_scanout(GLIContext c, struct stex *t)
@@ -518,14 +604,22 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
         t->seed = IOSurfaceGetSeed(s);
     } else {
         struct scan *sc = t->fmt == GL_BGRA_EXT_ ? scan_of(id) : NULL;
-        if (!sc || bind_scanout(t, sc))
+        if (!sc && t->fmt == GL_BGRA_EXT_ && (t->res = import_surface(id, w, h, 0))) {
+            if (bind_import(t->res))
+                pipe_resource_reference(&t->res, NULL);
+            else
+                t->scanout = t->made = 1;
+        }
+        if (!t->res && (!sc || bind_scanout(t, sc)))
             upload(t);
     }
+    int direct = t->res != NULL;
     pthread_mutex_unlock(&lock);
-    gli_log("iosurface: surface %u ('%c%c%c%c', %dx%d, %zu bytes a row) backs %s %u (gl %#x/%#x/%#x)", id,
+    gli_log("iosurface: surface %u ('%c%c%c%c', %dx%d, %zu bytes a row) backs %s %u (gl %#x/%#x/%#x)%s", id,
             (char)(IOSurfaceGetPixelFormat(s) >> 24), (char)(IOSurfaceGetPixelFormat(s) >> 16),
             (char)(IOSurfaceGetPixelFormat(s) >> 8), (char)IOSurfaceGetPixelFormat(s), w, h,
-            IOSurfaceGetBytesPerRow(s), target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", name, ifmt, fmt, type);
+            IOSurfaceGetBytesPerRow(s), target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", name, ifmt, fmt, type,
+            direct ? ", read in place" : "");
     return 0;
 }
 
@@ -539,7 +633,9 @@ int gli_iosurface_invert(GLIContext c, const GLint *v)
     struct stex *t = find(gli_share_of(c), target, name);
     if (t && t->invert != (v[1] != 0)) {
         t->invert = v[1] != 0;
-        if (target != GL_RENDERBUFFER_)
+        if (t->res)
+            gli_log("iosurface: surface %u is imported and wanted inverted: shown upside down", t->sid);
+        else if (target != GL_RENDERBUFFER_)
             upload(t);
     }
     pthread_mutex_unlock(&lock);

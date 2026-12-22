@@ -48,6 +48,11 @@ struct st_egl_image;
 bool gli_iosurface_get_image(struct pipe_frontend_screen *fs, void *image, struct st_egl_image *out);
 bool gli_iosurface_validate_image(struct pipe_frontend_screen *fs, void *image);
 
+/* A GL texture over an IOSurface's own memory, bound to GL_TEXTURE_2D, for
+ * the GPU to draw into; 0 if it cannot be. *res is the caller's to drop. */
+struct pipe_resource;
+int gli_iosurface_target(uint32_t sid, int w, int h, struct pipe_resource **res);
+
 /* surniagl.c: the GPU connection and screen (after the first context) */
 int gli_drm_fd(void);
 struct pipe_screen *gli_pipe_screen(void);
