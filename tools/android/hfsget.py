@@ -1,5 +1,5 @@
 """hfsget.py OUTDIR [PATH ...]: read files from the HFS+ root partition of the card in the phone, through
-root on Android (raw block reads only; nothing on the card is written)."""
+root on Android; a PATH ending in / is every file in that folder (raw block reads only; nothing on the card is written)."""
 import subprocess,struct,sys,os,time
 import tempfile
 T=tempfile.mkdtemp()
@@ -86,6 +86,9 @@ def look(path):
 out=sys.argv[1]; os.makedirs(out,exist_ok=True)
 vd=look("/private/var")
 names=sys.argv[2:] or ["/private/var/"+n for (p,n),e in ents.items() if p==vd[1] and n.startswith("surnia-") and n.endswith(".txt") and "mesa" not in n]+["/private/var/log/syslog"]
+for p in [p for p in names if p.endswith("/")]:     # "DIR/": every file right in it
+    names.remove(p); e=look(p)
+    names+=[p+n for (c,n),x in ents.items() if e and c==e[1] and x[0]==2]
 for p in names:
     e=look(p)
     if not e or e[0]!=2: print("missing",p); continue

@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include "gli_priv.h"
+#include "pixconv.h"
 #include "frontend/api.h"
 #include "frontend/winsys_handle.h"
 #include "pipe/p_screen.h"
@@ -79,6 +80,8 @@ struct stex {
     uint32_t seed;              /* the surface's seed our texture matches */
     int w, h, bpe, invert, made;
     GLenum ifmt, fmt, type;     /* what glTexImage2D gets */
+    int from555;                /* 16-bit surface behind a BGRA8888 texture (pixconv.h) */
+    int blank;                  /* a layout we do not know: never read or written */
     /* as a render target: the framebuffer it is attached to, in which context */
     GLIContext fb_ctx;
     GLuint fbo;
@@ -159,13 +162,27 @@ static void drop(struct stex *t)
 static void upload(struct stex *t)
 {
     double t0 = now_ms();
+    if (t->blank)
+        return;
     if (IOSurfaceLock(t->s, kIOSurfaceLockReadOnly, NULL) != 0)
         return;
     const uint8_t *base = IOSurfaceGetBaseAddress(t->s);
     size_t bpr = IOSurfaceGetBytesPerRow(t->s);
-    uint8_t *flip = NULL;
+    uint8_t *flip = NULL, *wide = NULL;
+    int bpe = t->bpe;
+    if (t->from555) {
+        wide = malloc((size_t)t->w * 4u * (size_t)t->h);
+        if (!wide) {
+            IOSurfaceUnlock(t->s, kIOSurfaceLockReadOnly, NULL);
+            return;
+        }
+        bgra_from_555((uint32_t *)(void *)wide, base, bpr, t->w, t->h);
+        base = wide;
+        bpr = (size_t)t->w * 4u;
+        bpe = 4;
+    }
     if (t->invert) {
-        size_t row = (size_t)t->w * (size_t)t->bpe;
+        size_t row = (size_t)t->w * (size_t)bpe;
         flip = malloc(row * (size_t)t->h);
         if (flip) {
             for (int y = 0; y < t->h; y++)
@@ -175,7 +192,7 @@ static void upload(struct stex *t)
         }
     }
     GLint row_len = get_int(GL_UNPACK_ROW_LENGTH_), align = get_int(GL_UNPACK_ALIGNMENT);
-    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_UNPACK_ROW_LENGTH_, (GLint)(bpr / (size_t)t->bpe));
+    ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_UNPACK_ROW_LENGTH_, (GLint)(bpr / (size_t)bpe));
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_UNPACK_ALIGNMENT, 1);
     if (!t->made) {
         ((void (GLAPIENTRYP)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *))P(
@@ -189,6 +206,7 @@ static void upload(struct stex *t)
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_UNPACK_ALIGNMENT, align);
     IOSurfaceUnlock(t->s, kIOSurfaceLockReadOnly, NULL);
     free(flip);
+    free(wide);
     t->seed = IOSurfaceGetSeed(t->s);
     upload_ms += now_ms() - t0;
     sum_up_ms += now_ms() - t0;
@@ -204,6 +222,8 @@ static void upload(struct stex *t)
 /* The framebuffer's colour into the surface (current context = t->fb_ctx). */
 static void readback(struct stex *t)
 {
+    if (t->from555 || t->blank)     /* 4 bytes a pixel would not fit the surface */
+        return;
     double t0 = now_ms();
     GLint prev = get_int(GL_READ_FRAMEBUFFER_BINDING_), row_len = get_int(GL_PACK_ROW_LENGTH_),
           align = get_int(GL_PACK_ALIGNMENT);
@@ -596,6 +616,12 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
         t->ifmt = GL_BGRA_EXT_;
         t->fmt = GL_BGRA_EXT_;
         t->type = GL_UNSIGNED_BYTE;
+        /* ... unless the surface has two bytes a pixel: reading four ran off
+         * its end and crashed backboardd (wallpaper page, 2026-12-22). */
+        if (t->bpe != 4) {
+            t->from555 = t->bpe == 2 && IOSurfaceGetPixelFormat(s) == 0x4c353535u;     /* 'L555' */
+            t->blank = !t->from555;
+        }
     } else {
         t->ifmt = fmt;          /* ES: unsized internal format = format */
         t->fmt = fmt;
@@ -607,8 +633,8 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
         t->made = 1;
         t->seed = IOSurfaceGetSeed(s);
     } else {
-        struct scan *sc = t->fmt == GL_BGRA_EXT_ ? scan_of(id) : NULL;
-        if (!sc && t->fmt == GL_BGRA_EXT_ && (t->res = import_surface(id, w, h, 0))) {
+        struct scan *sc = t->fmt == GL_BGRA_EXT_ && t->bpe == 4 ? scan_of(id) : NULL;
+        if (!sc && t->fmt == GL_BGRA_EXT_ && t->bpe == 4 && (t->res = import_surface(id, w, h, 0))) {
             if (bind_import(t->res))
                 pipe_resource_reference(&t->res, NULL);
             else
@@ -623,7 +649,7 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
             (char)(IOSurfaceGetPixelFormat(s) >> 24), (char)(IOSurfaceGetPixelFormat(s) >> 16),
             (char)(IOSurfaceGetPixelFormat(s) >> 8), (char)IOSurfaceGetPixelFormat(s), w, h,
             IOSurfaceGetBytesPerRow(s), target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", name, ifmt, fmt, type,
-            direct ? ", read in place" : "");
+            direct ? ", read in place" : t->from555 ? ", 16 bits widened" : t->blank ? ": LAYOUT NOT KNOWN, left blank" : "");
     return 0;
 }
 

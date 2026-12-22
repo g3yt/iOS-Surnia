@@ -17,4 +17,18 @@ onto the card as it is: settings and the port's own changes stay.
 
 Tried on the Mac on a copy of the card's system: all files checked for size
 and mode, a second run adds nothing, an interrupted copy is redone, removal
-and putting back work. Not yet run on the phone.
+and putting back work.
+
+## First run on the phone (2026-12-22, 14:28)
+
+The apps are there. Two crashes, both ours, both fixed the same day:
+
+- **Settings' wallpaper page took down backboardd** (so the whole interface,
+  twice). The photo library's thumbnails are 'L555' surfaces, 2 bytes a pixel;
+  the GL engine took every BGRA surface for 4 and read past the end. Now
+  widened to BGRA8888 (gpu/gli/pixconv.h); a layout not known is left blank and
+  logged ("LAYOUT NOT KNOWN").
+- **Calendar crashed at start** (twice). The sandbox lets apps open
+  IOMobileFramebufferUserClient; ours was called MSMFramebufferUserClient, was
+  refused, and UIKit released a surface it never got. Our display and GPU
+  clients now report Apple's name (gpu.c, sandbox_names).

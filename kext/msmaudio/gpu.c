@@ -861,6 +861,30 @@ void gpu_ramlog(const char *s)
 int spmi_read(uint8_t sid, uint16_t addr, uint8_t *val);        /* kext/msmfb */
 #define KMSGBUF ((volatile uint32_t *)0x802e8ef8u)   /* magic, size, write index, read index, buffer */
 #include "watch.c"
+/*
+ * iOS's sandbox lets apps open user clients by class name, Apple's names:
+ * Calendar was refused "MSMFramebufferUserClient" and UIKit's screen snapshot
+ * then released a surface it never got (2026-12-22). Apple's class of the
+ * allowed name is in the kernel too, so ours cannot be registered as that;
+ * instead our two client classes report it (OSMetaClass +0xc, the name's
+ * OSSymbol, all getClassName reads). 1 when both are done.
+ */
+static int sandbox_names(void)
+{
+    static const char *const ours[2] = { "MSMFramebufferUserClient", "MSMGPUClient" };
+    static uint8_t done;
+    for (int i = 0; i < 2; i++) {
+        void **meta = done & (1u << i) ? 0 : OSMetaClass_getMetaClassWithName(OSSymbol_withCStringNoCopy(ours[i]));
+        const char *now = meta ? OSMetaClass_getClassName(meta) : 0;
+        if (!now || now[0] != 'M')
+            continue;
+        meta[3] = (void *)(uintptr_t)OSSymbol_withCStringNoCopy("IOMobileFramebufferUserClient");
+        done |= (uint8_t)(1u << i);
+        IOLog("msmgpu: %s goes by %s\n", ours[i], OSMetaClass_getClassName(meta));
+    }
+    return done == 3;
+}
+
 static void recorder(void *arg, int wr)
 {
     (void)arg;
@@ -871,6 +895,9 @@ static void recorder(void *arg, int wr)
     gpu_ramlog(ok ? "[recorder on]\n" : "[recorder: no message buffer]\n");
     for (uint32_t t = 0;; t++) {
         watch_alive();
+        static int named;
+        if (!named)
+            named = sandbox_names();
         if (ok) {
             const volatile char *b = (const volatile char *)(uintptr_t)KMSGBUF[4];
             uint32_t n = 0, w = KMSGBUF[2];

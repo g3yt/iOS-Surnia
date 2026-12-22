@@ -148,6 +148,7 @@ void *current_thread(void);
 /* OSMetaClass */
 void *OSMetaClass_ctor(void *self, const char *name, const void *super, unsigned size)
     KSYM("_ZN11OSMetaClassC2EPKcPKS_j");
+void *OSMetaClass_getMetaClassWithName(const void *symbol) KSYM("_ZN11OSMetaClass20getMetaClassWithNameEPK8OSSymbol");
 void *OSMetaClass_dtor(void *self) KSYM("_ZN11OSMetaClassD2Ev");
 void OSMetaClass_instanceConstructed(const void *self) KSYM("_ZNK11OSMetaClass19instanceConstructedEv");
 void *OSMetaClassBase_safeMetaCast(const void *obj, const void *meta)
