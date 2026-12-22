@@ -491,3 +491,11 @@ of 16384 pages, because nothing held back a program that draws faster than the
 GPU. Now a submit waits while 32 before it are unfinished (MAX_AHEAD, gpuuc.c),
 and a full pool waits once for the GPU and tries again (gpu_bo_new). Not yet
 run on the phone.
+
+Second try: the same crash, the pool full (16358 pages). Mesa itself held the
+memory: it merges up to 128 commands' worth of submits (should_defer), each
+frame with ~100 KB of command buffers, so a limit counted in submits was no
+limit on memory; and a refused buffer was not looked for again among its own,
+by then idle, cached ones. Mesa patch 0006: merge up to 16 commands; when the
+kernel refuses, use the cache or empty it and ask again. MAX_AHEAD is 8 now.
+Not yet run on the phone.

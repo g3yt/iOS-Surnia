@@ -215,7 +215,6 @@ static void bn_upload(int f)
 }
 
 static const struct { const char *name; void (*draw)(int); int exact; } bn_scene[] = {
-    { "clear only", bn_clear, 1 },
     { "8 full-screen blends", bn_fill, 1 },
     { "1 full-screen picture", bn_picture, 1 },
     { "6 blended pictures", bn_layers, 1 },
@@ -223,6 +222,8 @@ static const struct { const char *name; void (*draw)(int); int exact; } bn_scene
     { "20000 triangles", bn_tris, 1 },
     { "heavy shader maths", bn_math, 0 },       /* chaotic: rounding differs */
     { "256x256 upload a frame", bn_upload, 1 },
+    /* last: thousands of tiny frames, which filled the GPU's memory twice (2026-12-22) */
+    { "clear only", bn_clear, 1 },
 };
 #define BN_SCENES (int)(sizeof bn_scene / sizeof bn_scene[0])
 

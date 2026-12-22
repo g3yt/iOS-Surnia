@@ -209,7 +209,7 @@ static void run_bench(void)
     char s[100];
     int bad = bench_run(fps);
     snprintf(s, sizeof s, "Speed test %s\nblends %.0f, picture %.0f, layers %.0f, draws %.0f fps", bad ? "FAILED" : "done",
-             fps[1], fps[2], fps[3], fps[4]);
+             fps[0], fps[1], fps[2], fps[3]);
     set_label(s);
 }
 

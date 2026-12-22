@@ -1,0 +1,35 @@
+surnia: a fixed 64 MB pool: hold back fewer submits; when it is full, use the cache's idle buffers
+--- a/src/freedreno/drm/freedreno_bo.c	2026-12-22 11:17:50
++++ b/src/freedreno/drm/freedreno_bo.c	2026-12-22 11:17:50
+@@ -142,6 +142,17 @@
+       return bo;
+ 
+    bo = dev->funcs->bo_new(dev, size, flags);
++   if (!bo) {
++      /* surnia: GPU memory is a fixed pool. The kernel has waited for the GPU
++       * before refusing, so the cache's buffers are idle now: take one, or
++       * give them all back and ask again.
++       */
++      bo = fd_bo_cache_alloc(cache, &size, flags);
++      if (bo)
++         return bo;
++      fd_bo_cache_cleanup(cache, 0);
++      bo = dev->funcs->bo_new(dev, size, flags);
++   }
+    if (!bo)
+       return NULL;
+ 
+--- a/src/freedreno/drm/freedreno_ringbuffer_sp.c	2026-12-22 11:17:50
++++ b/src/freedreno/drm/freedreno_ringbuffer_sp.c	2026-12-22 11:17:50
+@@ -319,7 +319,10 @@
+     * deadlock writing into the RB (ie. kernel doesn't finish writing into
+     * the RB so it doesn't kick the GPU to start consuming from the RB)
+     */
+-   if (submit->pipe->dev->deferred_cmds > 128)
++   /* surnia: 16, not 128: each held-back frame keeps ~100 KB of command
++    * buffers, and the GPU's memory is a pool of 64 MB.
++    */
++   if (submit->pipe->dev->deferred_cmds > 16)
+       return false;
+ 
+    return true;

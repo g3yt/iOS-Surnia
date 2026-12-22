@@ -55,7 +55,7 @@ struct guc {
  * that draws faster than the GPU (the speed test's "clear only", 2026-12-22)
  * piled up unfinished frames until the 64 MB pool was gone, and Mesa crashed
  * on the refused buffer. Mesa reuses its buffers once their frame is done. */
-#define MAX_AHEAD   32u
+#define MAX_AHEAD   8u
 
 /* Minimum struct-in size (the uapi struct up to its last field) and whether
  * the struct is copied back out (Linux DRM_IOWR). 0 = no such selector. */

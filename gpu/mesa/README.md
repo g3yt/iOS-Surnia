@@ -20,6 +20,9 @@ out/mesa and never committed. The patches here apply on top of it, in order.
   build-id; there is none in Mach-O and no shader disk cache on iOS 6.
 - 0004-freedreno-no-linux-only-calls.patch: sysinfo() for the RAM size becomes
   Mesa's portable os_get_total_physical_memory(); gettid off Linux is getpid.
+- 0006-freedreno-small-fixed-pool.patch: GPU memory is a 64 MB pool. Fewer submits
+  are held back for merging (16 commands, not 128), and a refused buffer is looked
+  for again in Mesa's own cache, or the cache is given back (speed test crash).
 
 ## Toolchain (gpu/toolchain)
 
