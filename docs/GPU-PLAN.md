@@ -429,3 +429,15 @@ failed after a self-restarting test reset the phone while iOS was writing.
 sd_update.sh now repairs the card first. Do not use REBOOT=n images past the
 root mount. To read a panic: boot the shim BEFORE Android (Android overwrites
 /pram); it stops at the post-mortem, and a tap on Power shows the whole log.
+
+### 2026-12-22, fourth run: the kernel stopped 13 s after auto-lock
+
+About 200 frames, all scanned out; then the lock screen's auto-lock turned the
+display off, and 13 s later the recorder itself stopped (no panic, no button
+ever logged). Discharging on battery at the time. Probably system sleep, which
+the port cannot wake from: surnia_hidd now holds a NoIdleSleepAssertion. Only
+one recording has a display-off, so this is not proven. It is not the freeze
+after a Home press (there the kernel and touch stayed alive).
+
+fsck found nothing wrong with the card, so the cause of the two launchctl
+panics is open again (macOS may have repaired it when it was inserted).

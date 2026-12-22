@@ -8,7 +8,7 @@ current-version: 1.0
 compatibility-version: 1.0
 exports:
   - archs:       [ armv7 ]
-    symbols:     [ _IOConnectCallStructMethod, _IOHIDEventAppendEvent,
+    symbols:     [ _IOPMAssertionCreateWithName, _IOConnectCallStructMethod, _IOHIDEventAppendEvent,
                    _IOHIDEventCreateDigitizerEvent, _IOHIDEventCreateDigitizerFingerEvent,
                    _IOHIDEventCreateKeyboardEvent, _IOHIDEventSetFloatValue,
                    _IOHIDEventGetIntegerValue, _IOHIDEventGetTimeStamp, _IOHIDEventGetType,

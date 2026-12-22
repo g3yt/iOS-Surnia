@@ -91,6 +91,9 @@ CFTypeID CFNumberGetTypeID(void);
 void CFRelease(CFTypeRef o);
 #define kCFNumberSInt32Type 3
 
+kern_return_t IOPMAssertionCreateWithName(CFStringRef type, uint32_t level, CFStringRef name, uint32_t *id);
+#define kIOPMAssertionLevelOn 255u
+
 IOHIDEventSystemClientRef IOHIDEventSystemClientCreate(CFAllocatorRef a);
 void IOHIDEventSystemClientDispatchEvent(IOHIDEventSystemClientRef c, IOHIDEventRef e);
 void IOHIDEventSystemClientScheduleWithRunLoop(IOHIDEventSystemClientRef c, CFRunLoopRef rl, CFStringRef mode);
@@ -491,12 +494,38 @@ static IOHIDEventSystemClientRef open_events(void)
     }
 }
 
+/*
+ * Keeps iOS from system sleep. On battery, iOS sleeps the machine soon after
+ * the display goes off; the port has no wake-up path (run of 2026-12-22: lock
+ * screen, auto-lock after 9 s, and 13 s later the kernel stopped for good,
+ * with buttons dead). The display still turns off. powerd takes the request
+ * only once it runs, hence the retries, on a thread of their own.
+ */
+static void *stay_awake(void *arg)
+{
+    (void)arg;
+    for (unsigned n = 1;; n++) {
+        uint32_t id = 0;
+        kern_return_t kr = IOPMAssertionCreateWithName(CFSTR("NoIdleSleepAssertion"), kIOPMAssertionLevelOn,
+                                                       CFSTR("org.surnia.hidd"), &id);
+        if (!kr) {
+            SAY("surnia_hidd: system sleep is held off (assertion %x, try %u)\n", (unsigned)id, n);
+            return 0;           /* held until this process exits */
+        }
+        if (n <= 3 || n % 30 == 0)
+            SAY("surnia_hidd: powerd did not take the no-sleep request (%x, try %u)\n", (unsigned)kr, n);
+        usleep(1000000);
+    }
+}
+
 int main(void)
 {
     log_fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
     pthread_t wt;
     pthread_create(&wt, 0, log_writer, 0);  /* before go_realtime: it stays ordinary */
     say("surnia_hidd: start\n");
+    pthread_t at;
+    pthread_create(&at, 0, stay_awake, 0);  /* also before: an ordinary thread */
     go_realtime("main");
     mach_port_t conn = open_touch();
     read_geometry();
