@@ -1,13 +1,14 @@
 # Wi-Fi and Bluetooth: plan (started 2026-12-22)
 
-Nothing here has run on the phone yet. Facts are from the stock device tree
+**State: the processor runs under iOS and both halves answer (2026-12-22, run
+wcn3); nothing of iOS uses it yet.** Facts are from the stock device tree
 (board 0x46/0x8300), the stock firmware package and mainline Linux v6.6.
 
 ## The hardware
 
 One processor inside the MSM8916 (WCNSS, "Pronto") runs signed Qualcomm
 firmware and does both Wi-Fi and Bluetooth, through a separate radio chip
-("IRIS"; Linux's MSM8916 supplies match a WCN3620, the exact chip is unread).
+("IRIS"; Linux's MSM8916 supplies match a WCN3620, IRIS register 0x51120004 on Android).
 
 | What | Value |
 |---|---|
@@ -24,24 +25,37 @@ firmware and does both Wi-Fi and Bluetooth, through a separate radio chip
 Channels: WCNSS_CTRL (version, calibration file), WLAN_CTRL (Wi-Fi commands,
 Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
 
-## Steps
+## What runs (`make WCN=1`, WCNSS=fw/wcnss, a test image with msmsd=0)
 
-1. **Done, on the Mac only:** `kext/msmaudio/wcnsscore.c`: firmware load plan,
-   IRIS reset sequence, WCNSS_CTRL messages; `tests/host/test_wcnsscore.c`. The
-   real firmware (5.9 MB, relocatable) plans into its 6 MB.
-2. Read the running state on stock Android: supplies, clocks, PMU, SMEM channel
-   table, the calibration file (WCNSS_qcom_wlan_nv.bin) and addresses.
-3. Start the firmware: shim puts wcnss.* in the boot payload; supplies and
-   clocks on; PAS init_image (the whole .mdt), mem_setup, copy the segments,
-   auth_and_reset. Success: WCNSS_CTRL appears in SMEM and answers a version
-   request. Test images use msmsd=0.
-4. Send the calibration file. rpmcore.c's SMD code already takes an edge and a
-   doorbell; it only sends multiples of 4 bytes, which the last piece may not be.
-5. Bluetooth: HCI over the two channels. The transport is small; how iOS 6's
-   BluetoothServer, which expects Apple's UART chip, attaches is not studied.
-6. Wi-Fi: scan, join (WPA2), data rings, then an iOS network interface. iOS's
-   Wi-Fi settings talk to Apple's own Broadcom driver through Apple80211 calls
-   that we would have to imitate. This is by far the biggest part.
+1. Shim (`shim/src/wcnss.c`): crypto clocks, PAS init_image, mem_setup (whole
+   pages, or TZ answers -2), segments and calibration file into the 6 MB.
+2. Kext (`kext/msmaudio/wcnss.c`): pins, supplies, radio clock, IRIS reset,
+   PAS auth_and_reset (0, result 0).
+3. The channels are NOT in SMEM's global table but in the partition of hosts 0
+   and 4 ("$PRT" at SMEM + 0x5a000 here), and count bytes, not words:
+   `wcn_find`, `wcn_send`, `wcn_recv` (`wcnsscore.c`, host-tested).
+4. WCNSS_CTRL: version 1.5 1.2 (as on Android); calibration file accepted
+   without its first 4 bytes, status 1. The Bluetooth channels appear only then.
+5. APPS_RIVA_BT_CMD: HCI Reset -> 0e 04 01 03 0c 00; Read Local Version ->
+   Bluetooth 4.1, Qualcomm (0x1d).
+6. WLAN_CTRL: START_REQ without settings -> status 0, "WCN v2.0 RadioPhy
+   vRhea_GF_1.12 with 19.2MHz XO", "CNSS-PR-2-0-1-1-c1-00011-1".
+
+## Next
+
+- **Bluetooth into iOS.** BTServer opens /dev/uart.bluetooth (or
+  cu.bluetooth) and speaks HCI over a serial line (H4: a type byte, then the
+  packet). A character device of that name in our kext can translate: type 1 to
+  the CMD channel, 2 to ACL, events back as 4. To find out: what BlueTool wants
+  first (it loads Broadcom firmware and drives /dev/btreset, btwake,
+  btpoweroff), and the address (Android keeps it in /persist/bluetooth).
+- **Into the normal image:** start it after the root mount, not blocking boot;
+  the firmware adds about 4 MB to the image.
+- **Wi-Fi:** the data rings (DXE), a scan, joining (WPA2), then a driver for
+  Apple's IO80211Family, which is in the kernelcache (IO80211Controller,
+  IO80211Interface); its Broadcom driver shows what wifid expects. By far the
+  biggest part.
+- Not done: SMP2P/SMSM signalling (crash notices, sleep), power saving.
 
 The firmware goes in fw/wcnss/ (not in the repository), from NON-HLOS.bin in
 the stock package: Android sparse image, ext4 inside, /image/wcnss.*.

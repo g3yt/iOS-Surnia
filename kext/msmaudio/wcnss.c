@@ -116,7 +116,9 @@ static int wc_bluetooth(const struct rpm_bus *b, uint8_t *m)
     static const uint8_t cmds[2][3] = { { 0x03, 0x0c, 0 }, { 0x01, 0x10, 0 } };   /* Reset, Read Local Version */
     struct smd_chan c;
     char l[128];
-    int rc = wcn_find(b, "APPS_RIVA_BT_CMD", &c);
+    int rc;
+    for (int t = 0; (rc = wcn_find(b, "APPS_RIVA_BT_CMD", &c)) && t < 50; t++)
+        IOSleep(100);                       /* it comes some time after the calibration file */
     if (rc || (rc = smd_open(b, &c, 3000))) {
         wc_log("the Bluetooth channel did not open", rc);
         return rc;
@@ -133,6 +135,39 @@ static int wc_bluetooth(const struct rpm_bus *b, uint8_t *m)
         gpu_ramlog(l);
     }
     return 0;
+}
+
+/* Wi-Fi: the firmware's MAC layer started (Linux's wcn36xx_smd_start, without
+ * its table of settings); it answers with its versions. */
+static int wc_wlan(const struct rpm_bus *b, uint8_t *m)
+{
+    static const uint8_t start[16] = { 0, 0, 0, 0, 16 };    /* START_REQ, version 0, length; production, no settings */
+    struct smd_chan c;
+    char l[200];
+    int rc = wcn_find(b, "WLAN_CTRL", &c);
+    if (rc || (rc = smd_open(b, &c, 3000)) || (rc = wcn_send(b, &c, start, sizeof start, 100))) {
+        wc_log("WLAN_CTRL did not open", rc);
+        return rc;
+    }
+    for (int k = 0; k < 8; k++) {
+        if ((rc = wcn_recv(b, &c, m, WCN_NV_PKT_MAX, 5000)) < 0) {
+            wc_log("no Wi-Fi answer", rc);
+            return rc;
+        }
+        uint32_t type = (uint32_t)m[0] | (uint32_t)m[1] << 8;
+        if (type != 1u || rc < 16 + 128) {                  /* START_RSP */
+            snprintf(l, sizeof l, "WCNSS: Wi-Fi message %u, %d bytes\n", type, rc);
+            gpu_ramlog(l);
+            continue;
+        }
+        m[16 + 63] = m[16 + 127] = 0;
+        snprintf(l, sizeof l, "WCNSS: Wi-Fi started: status %u, %u stations, %u networks, API %u.%u.%u.%u, \"%s\", \"%s\"\n",
+                 (uint32_t)m[8] | (uint32_t)m[9] << 8, m[10], m[11], m[15], m[14], m[13], m[12], (char *)m + 16 + 64,
+                 (char *)m + 16);
+        gpu_ramlog(l);
+        return m[8] | m[9];
+    }
+    return WCN_ETIMEOUT;
 }
 
 static int wc_go(void)
@@ -231,7 +266,10 @@ static int wc_go(void)
     if (e.status == 2)
         wc_log("cold boot calibration complete", wc_expect(&b, &c, m, WCN_CBC_COMPLETE, 10000, &e));
     wc_channels(&b);
-    return wc_bluetooth(&b, m);
+    rc = wc_bluetooth(&b, m);
+    wc_channels(&b);
+    int rw = wc_wlan(&b, m);
+    return rc ? rc : rw;
 }
 
 static void wc_thread(void *arg, int wr)
