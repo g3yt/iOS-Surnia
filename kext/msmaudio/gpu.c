@@ -827,23 +827,80 @@ void gpu_hw_report(void)
  */
 #define RL_PHYS 0xaf020000u
 #define RL_ZONE 0x40000u
+#define RL_CAP  (RL_ZONE - 12u)
 void gpu_ramlog(const char *s)
 {
-    static volatile uint32_t *hdr;
-    static uint32_t n;
+    static volatile uint32_t *hdr;      /* persistent_ram_buffer: sig, start (next write), size */
+    static uint32_t at, size;
     if (!hdr) {
         hdr = (volatile uint32_t *)ml_io_map(RL_PHYS, RL_ZONE);
         if (!hdr)
             return;
-        hdr[0] = 0x43474244u;          /* persistent_ram's "DBGC" */
+        hdr[0] = 0x43474244u;          /* "DBGC" */
     }
     volatile uint8_t *d = (volatile uint8_t *)(hdr + 3);
-    while (*s && n < RL_ZONE - 13u)
-        d[n++] = (uint8_t)*s++;
+    for (; *s; s++) {
+        d[at] = (uint8_t)*s;
+        at = at + 1u < RL_CAP ? at + 1u : 0;
+        if (size < RL_CAP)
+            size++;
+    }
     __asm__ volatile("dsb sy" ::: "memory");
-    hdr[1] = n;
-    hdr[2] = n;
+    hdr[1] = at;
+    hdr[2] = size;
     __asm__ volatile("dsb sy" ::: "memory");
+}
+
+/*
+ * The flight recorder: the kernel's message buffer (10B329: the static
+ * struct msgbuf at 0x802e8ef8) followed into gpu_ramlog every 100 ms, with a
+ * heartbeat every 2 s, so a freeze shows its last moments and whether the
+ * kernel was still running.
+ */
+#define KMSGBUF ((volatile uint32_t *)0x802e8ef8u)   /* magic, size, write index, read index, buffer */
+static void recorder(void *arg, int wr)
+{
+    (void)arg;
+    (void)wr;
+    int ok = KMSGBUF[0] == 0x063061u && KMSGBUF[1] >= 256u && KMSGBUF[1] <= 0x400000u && KMSGBUF[2] < KMSGBUF[1];
+    uint32_t r = ok ? (KMSGBUF[2] + 1u) % KMSGBUF[1] : 0;
+    char out[128];
+    gpu_ramlog(ok ? "[recorder on]\n" : "[recorder: no message buffer]\n");
+    for (uint32_t t = 0;; t++) {
+        if (ok) {
+            const volatile char *b = (const volatile char *)(uintptr_t)KMSGBUF[4];
+            uint32_t n = 0, w = KMSGBUF[2];
+            while (r != w) {
+                char c = b[r];
+                r = r + 1u < KMSGBUF[1] ? r + 1u : 0;
+                if (c)
+                    out[n++] = c;
+                if (n == sizeof out - 1u || (r == w && n)) {
+                    out[n] = 0;
+                    gpu_ramlog(out);
+                    n = 0;
+                }
+            }
+            if (n) {
+                out[n] = 0;
+                gpu_ramlog(out);
+            }
+        }
+        if (t % 20u == 0) {
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+            snprintf(out, sizeof out, "[hb %u ms gpu %u/%u st %08x port %x]\n", (uint32_t)(ns / 1000000u),
+                     h.seqno, gpu_hw_retired(), h.up ? h.gpu[RBBM_STATUS] : 0, R(BIMC_GPU_RCGR + 4));
+            gpu_ramlog(out);
+        }
+        IOSleep(100);
+    }
+}
+
+void gpu_recorder_start(void)
+{
+    void *th = 0;
+    kernel_thread_start(recorder, 0, &th);
 }
 
 #ifdef GPU_LAB

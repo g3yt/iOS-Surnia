@@ -32,14 +32,7 @@
 #include "gpusvc.h"
 #include "msmdrm.h"
 
-/* Also into Android's ramoops buffer (gpu.c gpu_ramlog): readable after a
- * warm reset without the card. */
-#define LOG(fmt, ...) do { \
-        char lb_[320]; \
-        snprintf(lb_, sizeof lb_, "msmgpu: " fmt "\n", ##__VA_ARGS__); \
-        IOLog("%s", lb_); \
-        gpu_ramlog(lb_); \
-    } while (0)
+#define LOG(fmt, ...) IOLog("msmgpu: " fmt "\n", ##__VA_ARGS__)
 
 /* RAM taken from iOS for good: 64 MB holds a few full-screen render targets
  * (640x1136x4 = 2.8 MB each), textures and command buffers. */
@@ -618,6 +611,9 @@ static int gsvc_start(struct gsvc *s, void *provider)
         port_up();
     }
     gpu_report();
+#ifndef GPU_LAB
+    gpu_recorder_start();
+#endif
 #ifdef GPU_LAB
     gpu_lab_start();
 #endif
