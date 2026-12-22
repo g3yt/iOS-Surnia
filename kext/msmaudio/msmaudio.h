@@ -33,6 +33,7 @@ uint64_t gpu_hw_busy_cycles(void);
 uint32_t gpu_port_cfg(uint32_t cfg);
 void gpu_port_clocks(uint32_t khz[3]);
 uint32_t gpu_port_gating(uint32_t v);
+void gpu_ramlog(const char *s);
 void gpu_reg_dump(void);
 void gpu_lab_start(void);   /* LAB=1 builds: gpulab.c */
 int gpu_bimc_vote(uint32_t khz);

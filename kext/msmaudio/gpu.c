@@ -194,27 +194,9 @@ static uint32_t gpu_hz = 19200000u;
  * MHz, with every GPU memory access through it: ~27 ms a frame. 400 MHz is
  * gpll0 / 2 in mainline's table (CFG src 1, div 2*2-1).
  */
-#define BIMC_GPU_CFG_400   0x103u
 #define BIMC_GFX_CBCR      0x31024
 #define BIMC_GPU_CBCR      0x31040
 
-static __attribute__((unused)) void gpu_port_up(void)
-{
-    uint32_t cfg0 = R(BIMC_GPU_RCGR + 4);
-    R(BIMC_GPU_RCGR + 4) = (cfg0 & ~0x71Fu) | BIMC_GPU_CFG_400;
-    R(BIMC_GPU_RCGR) |= 1u;                     /* UPDATE */
-    int i;
-    for (i = 0; i < 500 && (R(BIMC_GPU_RCGR) & 1u); i++)
-        IODelay(1);
-    if (R(BIMC_GPU_RCGR) & 1u) {
-        IOLog("msmgpu: bimc_gpu 400 MHz update stuck (CMD %08x); back to cfg %08x\n", R(BIMC_GPU_RCGR), cfg0);
-        R(BIMC_GPU_RCGR + 4) = cfg0;
-        R(BIMC_GPU_RCGR) |= 1u;
-        return;
-    }
-    IOLog("msmgpu: bimc_gpu at 400 MHz (cfg %08x -> %08x, %d us); gfx CBCR %08x, gpu CBCR %08x\n", cfg0,
-          R(BIMC_GPU_RCGR + 4), i, R(BIMC_GFX_CBCR), R(BIMC_GPU_CBCR));
-}
 
 /*
  * The GPU's BIMC master port QoS (run C22). Android's bus driver
@@ -356,21 +338,6 @@ static void clock_up(void)
     gpu_hz = 400000000u;
     bus_up();
     gpu_qos_fixed();
-#ifdef GPU_PORT400
-    /* `make PORT400=1` (run C25 experiment, with NO_SMMU=1): bimc_gpu at
-     * gpll0 / 2 before the GPU's first use. C17 and C24 did this with the
-     * SMMU translating: frames ~10x slower, display black. */
-    {
-        extern uint32_t gpu_port_cfg(uint32_t cfg);
-        uint32_t old = gpu_port_cfg(0x103);
-        IOLog("msmgpu: PORT400 build: bimc_gpu cfg %03x -> %03x, measured %u kHz\n", old, R(BIMC_GPU_RCGR + 4) & 0x71Fu,
-              measure_khz(343));
-    }
-#endif
-    /* gpu_port_up() is not called: run C17 set bimc_gpu to gpll0/2 and every
-     * GPU memory access got ~10x slower (self-test 441 -> 5077 us, frames
-     * 330 ms, display black). Its CFG reading 0 does not mean 19.2 MHz: the
-     * RPM runs that clock (mainline marks it CLK_GET_RATE_NOCACHE). */
     IOLog("msmgpu: MX/CX at SUPER_TURBO; gfx3d at 400 MHz (CFG %08x, %d us)\n", R(GFX3D_CFG), i);
 }
 
@@ -851,6 +818,32 @@ void gpu_hw_report(void)
           "gfx CBCR %08x, gpu CBCR %08x\n",
           bus_refused, R(BIMC_DDR_RCGR + 4), bus_before[0], R(BIMC_GPU_RCGR), R(BIMC_GPU_RCGR + 4), bus_before[1],
           R(BIMC_GFX_CBCR), R(BIMC_GPU_CBCR));
+}
+
+/*
+ * Text into the console buffer of stock Android's ramoops (0xaf020000, RAM
+ * iOS never uses: xnu.h), which survives a warm reset (Power held ~9 s):
+ * out/android-debug.img shows it as /sys/fs/pstore/console-ramoops.
+ */
+#define RL_PHYS 0xaf020000u
+#define RL_ZONE 0x40000u
+void gpu_ramlog(const char *s)
+{
+    static volatile uint32_t *hdr;
+    static uint32_t n;
+    if (!hdr) {
+        hdr = (volatile uint32_t *)ml_io_map(RL_PHYS, RL_ZONE);
+        if (!hdr)
+            return;
+        hdr[0] = 0x43474244u;          /* persistent_ram's "DBGC" */
+    }
+    volatile uint8_t *d = (volatile uint8_t *)(hdr + 3);
+    while (*s && n < RL_ZONE - 13u)
+        d[n++] = (uint8_t)*s++;
+    __asm__ volatile("dsb sy" ::: "memory");
+    hdr[1] = n;
+    hdr[2] = n;
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 
 #ifdef GPU_LAB

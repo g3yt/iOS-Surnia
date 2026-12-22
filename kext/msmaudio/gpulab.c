@@ -8,14 +8,8 @@
  * out/android-debug.img then shows them as /sys/fs/pstore/console-ramoops.
  * Every setting is put back after its turn.
  */
-#define LAB_PHYS  0xaf020000u
-#define LAB_ZONE  0x40000u
-#define LAB_CAP   (LAB_ZONE - 12u)
-#define LAB_SIG   0x43474244u          /* persistent_ram's "DBGC" */
 
 static struct {
-    volatile uint32_t *hdr;
-    uint32_t n;
     int runs, busy, small;
 } lab;
 
@@ -26,27 +20,10 @@ static uint64_t lab_ns(void)
     return ns;
 }
 
-static void lab_put(const char *s)
-{
-    if (!lab.hdr) {
-        lab.hdr = (volatile uint32_t *)ml_io_map(LAB_PHYS, LAB_ZONE);
-        if (!lab.hdr)
-            return;
-        lab.hdr[0] = LAB_SIG;
-    }
-    volatile uint8_t *d = (volatile uint8_t *)(lab.hdr + 3);
-    while (*s && lab.n < LAB_CAP - 1u)
-        d[lab.n++] = (uint8_t)*s++;
-    __asm__ volatile("dsb sy" ::: "memory");
-    lab.hdr[1] = lab.n;
-    lab.hdr[2] = lab.n;
-    __asm__ volatile("dsb sy" ::: "memory");
-}
-
 #define LAB(fmt, ...) do { \
         char lb_[256]; \
         snprintf(lb_, sizeof lb_, "LAB " fmt "\n", ##__VA_ARGS__); \
-        lab_put(lb_); \
+        gpu_ramlog(lb_); \
     } while (0)
 
 static void lab_reboot(const char *why)
@@ -66,7 +43,7 @@ static void lab_deadline(void *arg, int wr)
 {
     (void)arg;
     (void)wr;
-    while (lab_ns() < 240000000000ull)
+    while (lab_ns() < 210000000000ull)
         IOSleep(1000);
     lab_reboot("deadline");
     for (;;)
@@ -97,8 +74,7 @@ static const struct lab_cfg lab_cfg[] = {
     { "port200+ungated", 0x107, 0, 0xaaaaaaaau, 0, 1 },
     { "port200+rbbmclk0", 0x107, 0, 0, 0, 0 },
     { "port200+androidclk", 0x107, 0, 0xaaa8aaaau, 1, 0 },
-    { "port200+gfx200", 0x107, 0x107, 0xaaaaaaaau, 0, 0 },
-    { "port400", 0x103, 0, 0xaaaaaaaau, 0, 0 },
+    /* { "port400", 0x103 }: hung the GPU in run L3; never again. */
     { "base again", 0, 0, 0xaaaaaaaau, 0, 0 },
 };
 
@@ -110,18 +86,34 @@ static void lab_gfx(uint32_t cfg)
         IODelay(1);
 }
 
-/* One submit, timed (us; 0 = not done in 2 s) and, with s, sampled. */
+/* One submit, timed with interrupts off (run L1: times in steps of ~5 ms,
+ * other threads' turns on the CPU), us; 0 = not done in 1.5 s. at[0]: the CP
+ * passed the frame's commands (scratch register); at[1]: the fence is in RAM
+ * (uncached read); the result: the driver's own cached fence read sees it. */
 struct lab_smp { uint32_t n, bit[32], pos[24][3], npos; };
+static volatile uint32_t *lab_ufence;
+int ml_set_interrupts_enabled(int on);
 
-static uint32_t lab_run(const uint32_t *iova, const uint32_t *ndw, unsigned n, struct lab_smp *s)
+static uint32_t lab_run(const uint32_t *iova, const uint32_t *ndw, unsigned n, struct lab_smp *s, uint32_t at[2])
 {
+    if (!lab_ufence)
+        lab_ufence = (volatile uint32_t *)ml_io_map(h.fence_phys, 0x1000);
+    at[0] = at[1] = 0;
+    int was = ml_set_interrupts_enabled(0);
     uint64_t t0 = lab_ns();
-    uint32_t seq = gpu_hw_submit(iova, ndw, n);
-    if (!seq)
-        return 0;
-    while ((int32_t)(gpu_hw_retired() - seq) < 0) {
-        if (lab_ns() - t0 > 2000000000ull)
-            return 0;
+    uint32_t seq = gpu_hw_submit(iova, ndw, n), us = 0;
+    while (seq) {
+        uint32_t now = (uint32_t)((lab_ns() - t0) / 1000u) + 1u;
+        if (now > 1500000u)
+            break;
+        if (!at[0] && h.gpu[CP_SCRATCH_REG2] == seq)
+            at[0] = now;
+        if (!at[1] && lab_ufence && lab_ufence[0] == seq)
+            at[1] = now;
+        if ((int32_t)(gpu_hw_retired() - seq) >= 0) {
+            us = now;
+            break;
+        }
         if (s) {
             uint32_t st = h.gpu[RBBM_STATUS], b = h.gpu[CP_IB1_BASE], z = h.gpu[CP_IB1_BUFSZ], k;
             s->n++;
@@ -138,10 +130,10 @@ static uint32_t lab_run(const uint32_t *iova, const uint32_t *ndw, unsigned n, s
             if (k < 24)
                 s->pos[k][2]++;
         }
-        IODelay(5);
+        IODelay(2);
     }
-    uint32_t us = (uint32_t)((lab_ns() - t0) / 1000u);
-    return us ? us : 1;
+    ml_set_interrupts_enabled(was);
+    return us;
 }
 
 static struct lab_smp lab_s;
@@ -170,15 +162,17 @@ static void lab_replay(const uint32_t *iova, const uint32_t *ndw, unsigned n)
             lab_gfx(k->gfx);
         gpu_port_cfg(k->port);
         IODelay(100);
-        uint32_t t[4], e[3], clk[3];
+        uint32_t t[4], e[3], clk[3], ta[4][2], ea[3][2];
         gpu_port_clocks(clk);
         for (int i = 0; i < 3; i++)
-            e[i] = lab_run(&none[1], &none[1], 0, 0);
+            e[i] = lab_run(&none[1], &none[1], 0, 0, ea[i]);
         bzero(&lab_s, sizeof lab_s);
         for (int i = 0; i < 4; i++)
-            t[i] = lab_run(iova, ndw, n, i == 3 ? &lab_s : 0);
-        LAB("cfg %s: port %u kHz; empty %u %u %u us; frame %u %u %u us, sampled %u us", k->name, clk[0], e[0], e[1],
-            e[2], t[0], t[1], t[2], t[3]);
+            t[i] = lab_run(iova, ndw, n, i == 3 ? &lab_s : 0, ta[i]);
+        LAB("cfg %s: port %u kHz; us as cp/ram/seen: empty %u/%u/%u %u/%u/%u %u/%u/%u", k->name, clk[0], ea[0][0],
+            ea[0][1], e[0], ea[1][0], ea[1][1], e[1], ea[2][0], ea[2][1], e[2]);
+        LAB("  frame %u/%u/%u %u/%u/%u %u/%u/%u sampled %u/%u/%u, %u samples", ta[0][0], ta[0][1], t[0], ta[1][0],
+            ta[1][1], t[1], ta[2][0], ta[2][1], t[2], ta[3][0], ta[3][1], t[3], lab_s.n);
         for (uint32_t b = 0; b < 32 && lab_s.n; b += 8)
             LAB("  busy%% bit %u: %u %u %u %u %u %u %u %u", b, lab_s.bit[b] * 100 / lab_s.n,
                 lab_s.bit[b + 1] * 100 / lab_s.n, lab_s.bit[b + 2] * 100 / lab_s.n, lab_s.bit[b + 3] * 100 / lab_s.n,
@@ -224,8 +218,24 @@ static void lab_on_submit(const uint32_t *iova, const uint32_t *ndw, unsigned n,
     uint64_t t0 = lab_ns();
     while ((int32_t)(gpu_hw_retired() - seq) < 0 && lab_ns() - t0 < 2000000000ull)
         IODelay(20);
-    uint32_t us = (uint32_t)((lab_ns() - t0) / 1000u);
-    if (us >= min_us[lab.runs] || (lab.runs == 1 && us >= 8000 && ++lab.small > 150)) {
+    uint32_t us = (uint32_t)((lab_ns() - t0) / 1000u), at[2];
+    uint32_t dw = 0;
+    for (unsigned i = 0; i < n; i++)
+        dw += ndw[i];
+    static uint32_t seen, slow;
+    seen++;
+    if (dw < 40 || us < 6000) {
+        lab.busy = 0;
+        return;
+    }
+    slow++;
+    uint32_t r[2];
+    for (int i = 0; i < 2; i++)
+        r[i] = lab_run(iova, ndw, n, 0, at);
+    if (slow <= 100)
+        LAB("slow submit %u of %u at %u ms: %u dw, %u us; replays %u %u us (cp %u ram %u)", slow, seen,
+            (uint32_t)(t0 / 1000000u), dw, us, r[0], r[1], at[0], at[1]);
+    if (us >= min_us[lab.runs] || (lab.runs == 1 && ++lab.small > 25)) {
         lab.runs++;
         LAB("capture %d at %u ms: %u us, %u IBs, first %08x/%u", lab.runs, (uint32_t)(t0 / 1000000u), us, n, iova[0],
             ndw[0]);

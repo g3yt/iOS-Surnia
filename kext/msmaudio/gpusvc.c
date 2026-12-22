@@ -32,7 +32,14 @@
 #include "gpusvc.h"
 #include "msmdrm.h"
 
-#define LOG(fmt, ...) IOLog("msmgpu: " fmt "\n", ##__VA_ARGS__)
+/* Also into Android's ramoops buffer (gpu.c gpu_ramlog): readable after a
+ * warm reset without the card. */
+#define LOG(fmt, ...) do { \
+        char lb_[320]; \
+        snprintf(lb_, sizeof lb_, "msmgpu: " fmt "\n", ##__VA_ARGS__); \
+        IOLog("%s", lb_); \
+        gpu_ramlog(lb_); \
+    } while (0)
 
 /* RAM taken from iOS for good: 64 MB holds a few full-screen render targets
  * (640x1136x4 = 2.8 MB each), textures and command buffers. */
@@ -275,7 +282,7 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
  */
 static uint32_t mb_us[5];               /* MB/s: read, write, copy (cached); WC write, WC read (mem_bench) */
 
-static void bimc_sweep_log(void);
+static void port_log(void);
 static int port_kept = -1;
 static uint32_t port_boot_cfg, port_reverted;
 
@@ -311,7 +318,7 @@ static void wait_stat(uint64_t d, int slow)
     }
     static int mb_said;
     if (mb_said < 3)
-        bimc_sweep_log();
+        port_log();
     if (mb_said++ < 3)
         LOG("memory (CPU, MB/s): cached read %u, write %u, copy %u; GPU pool (write-combined) write %u, read %u",
             mb_us[0], mb_us[1], mb_us[2], mb_us[3], mb_us[4]);
@@ -543,154 +550,29 @@ static void mem_bench(void)
         mb_us[0], mb_us[1], mb_us[2], mb_us[3], mb_us[4]);
 }
 
+static uint32_t port_khz[4];     /* bimc, bimc_gpu, bimc_gfx, gfx_tbu, after port_up */
+
 /*
- * Port clock probe (run C28), measuring only: the boot setting is always
- * back before anything else uses the GPU. The RPM ignores BIMC votes (run
- * C27: bimc 800 MHz at every vote, bimc_gpu 19.2), and a working Android
- * to measure is not on this phone. With bimc_gpu forced to 400 MHz (runs
- * C17, C24, C26) reads got ~20x faster but writes stalled (self-test never
- * finished, ~170 ms a frame, display black). Here, per setting: the
- * measured clocks, a small GPU write (CP_MEM_WRITE + fence) and a 1 MB CP
- * read, at XO, 100, 200, 400 MHz, and 400 MHz with the BIMC GPU port's
- * clock gating (M_CLK_CTRL, 3 at boot) off: a write response lost to the
- * gating handshake would look like this.
+ * The GPU's port into BIMC at 200 MHz (GPLL0 / 4, CFG 0x107), as stock
+ * Android runs it (0x107 or 0x207, 200 or 266.5 MHz); the boot loader leaves
+ * it at XO, 19.2 MHz. Lab run L3 (gpulab.c), a real frame replayed: 11.5 ms
+ * at XO, 3.5 at 100 MHz, 2.9 at 200 (every time), and a GPU hang at 400
+ * (0x103). The black displays of C17-C31 came from builds that visited 400:
+ * NEVER set 0x103. The GPU is idle here.
  */
-#define SWEEP_BYTES (1u << 20)
-#define CP_NOP 0x10u
-#define NPROBE 5
-static const uint32_t probe_cfg[NPROBE] = { 0, 0x10f, 0x107, 0x103, 0x103 };
-static const char *const probe_name[NPROBE] = { "XO", "100", "200", "400", "400 ungated" };
-static uint32_t pr_clk[NPROBE][4], pr_wr[NPROBE], pr_rd[NPROBE], pr_ok[NPROBE], pr_bw[NPROBE], pr_bok[NPROBE];
-static int pr_n = -1;
-/* Run C29: at 100-400 MHz (set after the GPU's start) a small write landed
- * in 10 us (5.3 ms at XO) and 1 MB reads took 2.3-4.2 ms (11.4 at XO). But
- * kept at a faster setting (C24) frames went ~10x slower and the display
- * black. Now a 1 MB GPU write is tested too, 200 MHz is kept when it passes
- * everything, and wait_stat's watchdog puts the boot setting back if the
- * GPU's waits average over 80 ms in a 5 s window. */
-#define PORT_KEEP 2                     /* probe index kept: 200 MHz */
-
-
-static uint32_t timed_submit(struct gbo *ibo, uint32_t bytes, struct gbo *dst, uint64_t limit_ns)
+#define PORT_CFG_200 0x107u
+static void port_up(void)
 {
-    uint32_t off = 0;
-    struct gbo *bos[2] = { ibo, dst };
-    uint64_t t0 = gpu_now_ns();
-    gpu_lock();
-    uint32_t seq = gpu_submit_locked(&ibo, &off, &bytes, 1, bos, dst ? 2 : 1);
-    gpu_unlock();
-    if (!seq || gpu_wait(seq, t0 + limit_ns) != kIOReturnSuccess)
-        return 0;
-    uint32_t us = (uint32_t)((gpu_now_ns() - t0) / 1000u);
-    return us ? us : 1;
+    port_boot_cfg = gpu_port_cfg(PORT_CFG_200);
+    port_kept = 1;
+    IODelay(100);
+    gpu_bus_clocks(port_khz);
+    LOG("GPU memory port: cfg %03x -> %03x, measured %u kHz", port_boot_cfg, PORT_CFG_200, port_khz[1]);
 }
 
-static __attribute__((unused)) void port_probe(void)
+static void port_log(void)
 {
-    struct gbo *rd = gpu_bo_new(SWEEP_BYTES, MSM_BO_WC), *wib = gpu_bo_new(PAGE, MSM_BO_WC),
-               *dst = gpu_bo_new(PAGE, MSM_BO_WC), *bib = gpu_bo_new(SWEEP_BYTES + PAGE, MSM_BO_WC),
-               *big = gpu_bo_new(SWEEP_BYTES, MSM_BO_WC);
-    if (!rd || !wib || !dst || !bib || !big) {
-        LOG("port probe: no buffers");
-        goto out;
-    }
-    /* PKT3(CP_MEM_WRITE): an address and 16383 words, 64 KB (run C30: 1 MB
-     * of CP writes outlasted 300 ms at XO, and the GPU reset after it left
-     * the GPU dead: black display) */
-    uint32_t *bw = (uint32_t *)bib->va, nb = 0;
-    for (uint32_t p = 0; p < 1; p++) {
-        bw[nb++] = 0xC0000000u | (0x3fffu << 16) | (CP_MEM_WRITE << 8);
-        bw[nb++] = big->phys + p * 16383u * 4u;
-        for (uint32_t k = 0; k < 16383u; k++)
-            bw[nb++] = p * 16383u + k;
-    }
-    flush_dcache((uint32_t)(uintptr_t)bw, nb * 4u, 0);
-    volatile uint32_t *bv = (volatile uint32_t *)big->va;
-    uint32_t *ib = (uint32_t *)rd->va;
-    for (uint32_t i = 0; i < SWEEP_BYTES / 4u; i += 0x4000u) {
-        ib[i] = 0xC0000000u | (0x3ffeu << 16) | (CP_NOP << 8);    /* PKT3(CP_NOP, 0x3fff): 64 KB */
-        for (uint32_t k = 1; k < 0x4000u; k++)
-            ib[i + k] = 0;
-    }
-    flush_dcache((uint32_t)(uintptr_t)ib, SWEEP_BYTES, 0);
-    uint32_t *w = (uint32_t *)wib->va;
-    volatile uint32_t *dv = (volatile uint32_t *)dst->va;
-    uint32_t boot = gpu_port_cfg(0);    /* reads the boot CFG (XO either way) */
-    uint32_t gate = gpu_port_gating(0xffffffffu);
-    for (int i = 0; i < NPROBE; i++) {
-        gpu_port_cfg(i ? probe_cfg[i] : boot);
-        gpu_port_gating(i == 4 ? 0 : gate);
-        IODelay(50);
-        gpu_port_clocks(pr_clk[i]);
-        w[0] = 0xC0000000u | (1u << 16) | (CP_MEM_WRITE << 8);
-        w[1] = dst->phys;
-        w[2] = 0x5ee00000u + (uint32_t)i;
-        flush_dcache((uint32_t)(uintptr_t)w, 16, 0);
-        __asm__ volatile("dsb sy" ::: "memory");
-        pr_wr[i] = timed_submit(wib, 12, dst, 2000000000ull);
-        flush_dcache((uint32_t)(uintptr_t)dv, 32, 0);
-        pr_ok[i] = dv[0] == 0x5ee00000u + (uint32_t)i;
-        pr_rd[i] = pr_wr[i] ? timed_submit(rd, SWEEP_BYTES, NULL, 2000000000ull) : 0;
-        bv[16383u - 1u] = 0;
-        flush_dcache((uint32_t)(uintptr_t)(bv + 16383u - 1u), 4, 0);
-        __asm__ volatile("dsb sy" ::: "memory");
-        pr_bw[i] = pr_rd[i] ? timed_submit(bib, nb * 4u, big, 2000000000ull) : 0;
-        flush_dcache((uint32_t)(uintptr_t)(bv + 16383u - 1u), 4, 0);
-        pr_bok[i] = bv[16383u - 1u] == 16383u - 1u;
-        pr_n = i + 1;
-        LOG("port probe %s (cfg %03x, gating %x): bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz; write %u us (%s), 1 MB "
-            "read %u us",
-            probe_name[i], i ? probe_cfg[i] : boot, i == 4 ? 0 : gate, pr_clk[i][0], pr_clk[i][1], pr_clk[i][2],
-            pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i]);
-        LOG("port probe %s: 64 KB write %u us (%s)", probe_name[i], pr_bw[i], pr_bok[i] ? "landed" : "NOT landed");
-        if (!pr_wr[i] || !pr_rd[i] || !pr_bw[i]) {
-            /* No GPU reset here (run C30: it left the GPU dead): the boot
-             * setting back, and the work given time to finish. */
-            gpu_port_cfg(boot);
-            gpu_port_gating(gate);
-            port_kept = 0;
-            uint64_t t0 = gpu_now_ns();
-            IOReturn rc = gpu_wait(gpu_last_submitted(), t0 + 5000000000ull);
-            LOG("port probe: the GPU did not finish at %s: boot setting back; the queue %s", probe_name[i],
-                rc == kIOReturnSuccess ? "drained" : "is STILL BUSY after 5 s");
-            goto out;
-        }
-    }
-    gpu_port_gating(gate);
-    port_boot_cfg = boot;
-    if (pr_ok[PORT_KEEP] && pr_bok[PORT_KEEP] && pr_wr[PORT_KEEP] < 1000u && pr_bw[PORT_KEEP] < 30000u &&
-        pr_rd[PORT_KEEP] * 2u < pr_rd[0]) {
-        gpu_port_cfg(probe_cfg[PORT_KEEP]);
-        port_kept = PORT_KEEP;
-        LOG("port probe: keeping %s MHz (watchdog: back to cfg %03x if waits average over 80 ms)",
-            probe_name[PORT_KEEP], boot);
-    } else {
-        gpu_port_cfg(boot);
-        port_kept = 0;
-        LOG("port probe: done, boot setting back (cfg %03x, gating %x)", boot, gate);
-    }
-out:
-    if (rd)
-        gpu_bo_put(rd);
-    if (wib)
-        gpu_bo_put(wib);
-    if (dst)
-        gpu_bo_put(dst);
-    if (bib)
-        gpu_bo_put(bib);
-    if (big)
-        gpu_bo_put(big);
-}
-
-static void bimc_sweep_log(void)
-{
-    if (pr_n == -2)
-        LOG("rpm clocks: bimc %u bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz", pr_clk[0][0], pr_clk[0][1], pr_clk[0][2],
-            pr_clk[0][3]);
-    for (int i = 0; i < pr_n; i++)
-        LOG("port probe %s: bimc_gpu %u gfx_tbu %u kHz; write %u us (%s), 1 MB read %u us, 64 KB write %u us (%s)%s",
-            probe_name[i], pr_clk[i][0], pr_clk[i][2], pr_wr[i], pr_ok[i] ? "landed" : "NOT landed", pr_rd[i],
-            pr_bw[i], pr_bok[i] ? "landed" : "NOT landed", i == port_kept ? " KEPT" : "");
+    LOG("clocks: bimc %u bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz", port_khz[0], port_khz[1], port_khz[2], port_khz[3]);
     if (port_reverted)
         LOG("port watchdog: went back to the boot setting %u s after start", port_reverted);
 }
@@ -733,10 +615,7 @@ static int gsvc_start(struct gsvc *s, void *provider)
 #endif
     mem_bench();
     if (g.selftest == 1) {
-        /* Run C32: no forcing (C17-C31 went black); what the RPM set after
-         * the bandwidth vote, measured. */
-        gpu_bus_clocks(pr_clk[0]);
-        pr_n = -2;
+        port_up();
     }
     gpu_report();
 #ifdef GPU_LAB
