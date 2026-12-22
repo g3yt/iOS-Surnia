@@ -274,6 +274,17 @@ static uint32_t wait_int(struct sdhc *h, uint32_t want, uint32_t us)
     return 0;
 }
 
+/* The controller finished nothing and reported no error: its state, and any
+ * power request it may be waiting on answered. */
+static void stalled(struct sdhc *h, unsigned idx)
+{
+    static uint32_t said;
+    if (said++ < 12u)
+        LOG(h, "CMD%u stalled: ps %08x pwr %x clk %04x cbcr %08x", idx, hr32(h, SDHCI_PRESENT_STATE),
+            cr32(h, CORE_PWRCTL_STATUS), hr16(h, SDHCI_CLOCK_CONTROL), msm_readl(cfg(h)->apps_cbcr));
+    pwr_ack(h, 0);
+}
+
 /*
  * One command, with an optional PIO data phase of `blocks` 512-byte blocks.
  * Returns 0, or the error interrupt bits (or an E_* code); resp[0..3] get the
@@ -284,6 +295,7 @@ static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp
 {
     uint32_t inhibit = PRES_CMD_INHIBIT | ((dir || rsp == SD_RSP_R1B) ? PRES_DAT_INHIBIT : 0);
     if (poll32(h->hc + SDHCI_PRESENT_STATE, inhibit, 0, 200000)) {
+        stalled(h, idx);
         host_reset(h, RESET_CMD | RESET_DATA);
         return E_INHIBIT;
     }
@@ -300,6 +312,8 @@ static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp
 
     uint32_t st = wait_int(h, INT_CMD_COMPLETE, 1000000);
     uint32_t err = !st ? E_NOCMPL : (st & INT_ERRORS);
+    if (!st)
+        stalled(h, idx);
     if (!err) {
         hw32(h, SDHCI_INT_STATUS, INT_CMD_COMPLETE);
         if (rsp == SD_RSP_R2) {
@@ -400,6 +414,9 @@ static int controller_init(struct sdhc *h)
     hw8(h, SDHCI_POWER_CONTROL, PWR_300 | PWR_ON);
     if (!(pwr_ack(h, 100000) & 0x2u))
         LOG(h, "no bus-on power request seen (PWRCTL %x); going on", cr32(h, CORE_PWRCTL_STATUS));
+    /* Bus and I/O requests can come one after the other: answer them all. */
+    while (pwr_ack(h, 5000))
+        ;
     h->data_port = iomap_va(h->hc + SDHCI_BUFFER);
     return set_clock(h, 400000u);
 }
@@ -551,10 +568,20 @@ static int sd_init(struct sdhc *h)
  * RPM cannot be reached the card is used as it is (and retried). */
 static void sd_power_cycle(void)
 {
+    static uint32_t cuts;
+    uint8_t en11 = 0, en12 = 0;
+    /* Nothing may feed the card through its pins meanwhile: its clock off,
+     * CMD and DATA pulled down (controller_init sets them up again). A card
+     * Android left in 1.8 V UHS mode leaves it only when fully off. */
+    msm_writel(msm_readl(slots[1].apps_cbcr) & ~1u, slots[1].apps_cbcr);
+    msm_writel((msm_readl(slots[1].pad) & ~0x1E00u) | 0x0A00u, slots[1].pad);
     if (rpm_ldo(11, 2950000u, 400u, 0) | rpm_ldo(12, 2950000u, 50u, 0))
         IOLog("msmsd2: no power cycle\n");
     else
-        IOSleep(200);
+        IOSleep(300u + 500u * (cuts < 4u ? cuts++ : 4u));
+    spmi_read(PM8916_SID_1, PM8916_L11_BASE + SPMI_REG_ENABLE, &en11);
+    spmi_read(PM8916_SID_1, PM8916_L12_BASE + SPMI_REG_ENABLE, &en12);
+    IOLog("msmsd2: cut: L11 %02x L12 %02x\n", en11, en12);
     rpm_ldo(12, 2950000u, 50u, 1);
     rpm_ldo(11, 2950000u, 400u, 1);
     IOSleep(20);

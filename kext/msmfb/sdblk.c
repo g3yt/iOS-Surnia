@@ -153,9 +153,9 @@ static void worker(void *arg, int wait_result)
      * This runs before the card is published, never while it is in use.
      */
     int fail = sdhc_init(&b->s.h, b->s.slot);
-    for (int i = 1; fail && b->s.slot == SDHC_SLOT_SD && i <= 3; i++) {
+    for (int i = 1; fail && b->s.slot == SDHC_SLOT_SD && i <= 6; i++) {
         IOSleep(250);
-        LOG(b, "retry %d of 3", i);
+        LOG(b, "retry %d of 6", i);
         fail = sdhc_init(&b->s.h, b->s.slot);
     }
     if (fail) {
