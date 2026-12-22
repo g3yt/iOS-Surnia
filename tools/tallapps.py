@@ -16,6 +16,10 @@ repeating a row band in the middle (the top 40% -- status and navigation
 bars -- and the bottom 25% kept as they are). The name follows UIKit's
 lookup: base + "-568h" + "@2x" + "~iphone" (e.g. Default-568h@2x~iphone.png).
 
+Settings' wallpaper page too: on a tall screen its preview asks for frame
+images only the iPhone 5 root has (OVERLAYS below) and takes its size from
+them, so without them it was drawn 0x0 (2026-12-22).
+
 Apple's PNGs are "CgBI" (raw deflate, BGRA, premultiplied); this reads those
 and plain PNGs and writes a plain RGBA PNG, which UIKit also loads.
 Files are written with mode 0644; the caller (sd_update.sh, as root) owns
@@ -148,6 +152,28 @@ def stretch(rows, height):
 NAME = re.compile(r"^(Default[^@]*)@2x(~iphone)?\.png$")
 
 
+PREVIEW = "System/Library/PreferenceBundles/Wallpaper.bundle"
+OVERLAYS = {   # 226x328 (a 206x309 screen in a frame) -> 226x384 (206x365)
+    "homeScreenFrameOverlay@2x.png": "homeScreenFrameOverlay_2only_-568h@2x~iphone.png",
+    "lockScreenOverlay@2x~iphone.png": "lockScreenOverlay_2only_-568h@2x~iphone.png",
+}
+
+
+def overlays(root, dry):
+    d = os.path.join(root, PREVIEW)
+    for src, tall in OVERLAYS.items():
+        a, b = os.path.join(d, src), os.path.join(d, tall)
+        if os.path.exists(b) or not os.path.exists(a):
+            continue
+        w, h, rows = read_png(a)
+        if (w, h) != (226, 328):
+            print("tallapps: %s is %dx%d, skipped" % (a, w, h))
+            continue
+        if not dry:
+            write_png(b, w, stretch(rows, 384))
+        print("tallapps: %s/%s/%s" % ("would write " if dry else "", PREVIEW, tall))
+
+
 def plan(root):
     for app in sorted(os.listdir(os.path.join(root, "Applications"))):
         d = os.path.join(root, "Applications", app)
@@ -168,6 +194,7 @@ def main(argv):
         print(__doc__)
         return 2
     dry = "--dry-run" in argv
+    overlays(argv[1], dry)
     made = 0
     for src, dst in plan(argv[1]):
         try:

@@ -174,6 +174,31 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         else
             printf 'GLDemo\nbackboardd\nMaps\n' > "$VOL/private/var/surnia-gl-allow"
         fi
+        # Your own apps: every out/apps/NAME.app (tools/addipa.py unpacks an
+        # .ipa there) goes on the Home Screen and gets the GPU.
+        mkdir -p "$VOL/private/var/mobile/Documents"
+        chown 501:501 "$VOL/private/var/mobile/Documents"
+        for a in "$HERE"/out/apps/*.app; do
+            [ -d "$a" ] || continue
+            n=$(basename "$a")
+            x=$(plutil -extract CFBundleExecutable raw -o - "$a/Info.plist")
+            case "$x" in ''|*/*) echo "$n: no usable CFBundleExecutable, skipped" >&2; continue ;; esac
+            if [ -d "$VOL/Applications/$n" ] && [ ! -f "$VOL/Applications/$n/.surnia-app" ]; then
+                echo "$n: an app of that name is already there and is not ours, skipped" >&2; continue
+            fi
+            mkdir -p "$VOL/Applications/$n"
+            touch "$VOL/Applications/$n/.surnia-app"
+            COPYFILE_DISABLE=1 cp -RX "$a/" "$VOL/Applications/$n/"
+            chown -R 0:0 "$VOL/Applications/$n"
+            chmod -R u=rwX,go=rX "$VOL/Applications/$n"
+            chmod 755 "$VOL/Applications/$n/$x"
+            cmp -s "$a/$x" "$VOL/Applications/$n/$x" || { echo "$n: copy did not verify" >&2; exit 1; }
+            /usr/bin/python3 -I "$HERE/tools/addapp.py" "$VOL" "/Applications/$n"
+            printf '%s\n' "$x" >> "$VOL/private/var/surnia-gl-allow"
+            [ -f "$VOL/private/var/surnia-gl-$x.txt" ] || touch "$VOL/private/var/surnia-gl-$x.txt"
+            chown 501:501 "$VOL/private/var/surnia-gl-$x.txt"
+            echo "installed $n"
+        done
         chmod 644 "$VOL/private/var/surnia-gl-allow"
         # Created when missing, never emptied here: the run's logs are copied
         # to out/card-logs further down (the app rewrites its own log; the

@@ -533,6 +533,30 @@ EXPORT int gliDestroyRendererInfo(void *info)
     return GLI_OK;
 }
 
+/*
+ * Every GL error Mesa raises, by name, in the log: CoreAnimation's own report
+ * is only "rendering error 500". Each message once, at most 48.
+ */
+static void GLAPIENTRY gl_error(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei len, const GLchar *msg,
+                                const void *user)
+{
+    static uint32_t seen[48];
+    static unsigned n;
+    (void)source; (void)id; (void)severity; (void)len; (void)user;
+    if (type != 0x824C /* GL_DEBUG_TYPE_ERROR */ || !msg)
+        return;
+    uint32_t h = 5381;
+    for (const char *p = msg; *p; p++)
+        h = h * 33 + (uint8_t)*p;
+    for (unsigned i = 0; i < n; i++)
+        if (seen[i] == h)
+            return;
+    if (n == 48)
+        return;
+    seen[n++] = h;
+    gli_log("GL error: %s", msg);
+}
+
 EXPORT int gliCreateContextWithShared(GLIContext *out, struct gli_pixel_format *pf, struct gli_share *share,
                                       void **dispatch, void **dispatch2, uint32_t api)
 {
@@ -573,6 +597,10 @@ EXPORT int gliCreateContextWithShared(GLIContext *out, struct gli_pixel_format *
             share->any = c;
     }
     pthread_mutex_unlock(&lock);
+    gli_enter(c);
+    ((void (GLAPIENTRYP)(GLDEBUGPROC, const void *))gli_proc(_mesa_glapi_get_proc_offset("glDebugMessageCallback")))(
+        gl_error, NULL);
+    ((void (GLAPIENTRYP)(GLenum))gli_proc(_mesa_glapi_get_proc_offset("glEnable")))(0x92E0);  /* GL_DEBUG_OUTPUT */
     gli_fill_dispatch(dispatch);
     gli_iosurface_fill(dispatch);
     gli_timing_fill(dispatch);
