@@ -24,14 +24,13 @@ struct fbdev {
     struct mdp_scanout so;    /* the pipe LK lit (from the shim's retarget) */
     struct fb_geom g;
     uint32_t console_addr, console_stride;
-    uint32_t flip_phys[2];
-    uint8_t *flip_va[2];
+    uint32_t flip_phys[4];    /* 0, 1: the flip buffers; 2, 3: fb_scanout_mix's */
+    uint8_t *flip_va[4];
     void *flip_md, *flip_map;
     int front;                /* flip buffer on screen; -1: still the console */
     struct mdp_vig_plan vig;  /* tall frame: LK's pipe -> VIG0, done at the first flip */
     int vig_pending;
     int vig_noscale;          /* msmfb_tall=2: VIG0 without its scaler (A/B test) */
-    uint32_t vig_flips;       /* flips since the switch, for vig_report */
 
     int hw_frames;            /* the INTF frame counter runs */
     uint32_t frame_lo;        /* last 32-bit counter value, for widening */

@@ -14,6 +14,7 @@
 #include "msmaudio.h"
 #include "gpusvc.h"
 #include "msmdrm.h"
+#include "fbmem.h"
 
 #define LOG(fmt, ...) IOLog("msmgpu: " fmt "\n", ##__VA_ARGS__)
 
@@ -370,6 +371,11 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
     }
     case MSMGPU_SEL_GEM_SCANOUT: {
         uint32_t o[5] = { 0, 0, r.scanout.width, r.scanout.height, r.scanout.index };
+        static struct gbo *mix;     /* the display driver's from now on, never freed */
+        if (!mix && (mix = gpu_bo_new(2u * FB_FLIP_SLOT, MSM_BO_WC))) {
+            LOG("scan-out: frames of several layers are mixed at %08x", mix->phys);
+            fb_scanout_mix(mix->phys);
+        }
         if (fb_scanout_claim(r.scanout.surface_id, o)) {
             rc = kIOReturnNotFound;
             break;

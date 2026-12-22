@@ -109,22 +109,6 @@ static void fill32(uint8_t *dst, uint32_t word, uint32_t bytes)
         p[i] = word;
 }
 
-/*
- * After the VIG0 switch (run 80: iOS's frames went out, the panel showed
- * nothing): what the hardware did. INTR_STATUS's underrun bits are cleared
- * after each report, so a later one tells whether underruns continue. CTL
- * FLUSH bits still set mean the flush never latched.
- */
-__attribute__((noinline, optimize("Os"))) static void vig_report(struct fbdev *d)
-{
-    uint32_t st = msm_readl(MDP_INTR_STATUS), v = MDP_PIPE_VIG0;
-    IOLog("msmfb: vig %u: intr %x/%x ctl %x/%x addr %x src %x out %x scale %x op %x clk %x\n", d->vig_flips, st,
-          msm_readl(MDP_INTR_EN), msm_readl(MDP_CTL0 + MDP_CTL_LAYER0), msm_readl(MDP_CTL0 + MDP_CTL_FLUSH),
-          msm_readl(v + SSPP_SRC0_ADDR), msm_readl(v + SSPP_SRC_SIZE), msm_readl(v + SSPP_OUT_SIZE),
-          msm_readl(v + SSPP_SCALE_CONFIG), msm_readl(v + SSPP_VIG_OP_MODE), msm_readl(GCC_MDP_CFG_RCGR));
-    msm_writel(st & 0x55000000u, MDP_INTR_CLEAR);   /* the INTF0-3 underrun bits */
-}
-
 static void flip_to(struct fbdev *d, int buf, uint32_t unpack)
 {
     __asm__ volatile("dsb sy" ::: "memory");
@@ -142,12 +126,8 @@ static void flip_to(struct fbdev *d, int buf, uint32_t unpack)
         }
         mdp_vig_switch(&d->so, &d->vig, addr, d->g.stride, unpack, w, h, sx, sy);
         IOLog("msmfb: VIG0 on, %ux%u (%x %x)\n", w, h, sx, sy);
-        d->vig_flips = 1;
-        vig_report(d);
     } else {
         mdp_retarget(&d->so, addr, d->g.stride, unpack);
-        if (d->vig_flips && d->vig_flips < 120 && ++d->vig_flips % 30 == 2)
-            vig_report(d);
     }
     d->flip_frame = d->hw_frames ? intf_frame_count() : 0;
     d->flip_time = mach_absolute_time();
@@ -171,11 +151,31 @@ static uint32_t rd_u32(const void *obj, uint32_t off)
 }
 
 /* One row of a layer, for blending (FB_MAX_W pixels); used under swap_lock. */
-static uint8_t *layer_row; /* FB_MAX_W * 4 bytes, kmod_alloc in fb_meta_init */
+static uint8_t *layer_row; /* 2 rows of FB_MAX_W * 4 bytes, kmod_alloc in fb_meta_init */
 /* Swaps each layer slot has been in, for log_layer. */
 static uint32_t layer_swaps[FB_LAYERS];
 
 enum { LAYER_COPY, LAYER_BLEND };
+
+/* The surfaces the GPU draws straight into flip buffers 0 and 1 (see
+ * fb_scanout_claim). */
+static uint32_t scan_surface[2];
+
+static int scan_index(uint32_t surface_id)
+{
+    return !surface_id ? -1 : surface_id == scan_surface[0] ? 0 : surface_id == scan_surface[1] ? 1 : -1;
+}
+
+/* The buffer for a frame this driver puts together. While surfaces are
+ * claimed, flip buffers 0 and 1 hold the compositor's own frames, which it
+ * redraws only in part: mixing there left garbage on screen, also after the
+ * app that needed it was gone. */
+static int next_buf(const struct fbdev *d)
+{
+    if (d->flip_va[2] && (scan_surface[0] | scan_surface[1]))
+        return d->front == 2 ? 3 : 2;
+    return d->front == 0 ? 1 : 0;
+}
 
 /*
  * Where a layer's pixels are read from. A surface whose client asked for an
@@ -387,7 +387,10 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
      * clean is a no-op and nothing stale can be read. */
     uint32_t cache = rd_u32(surf, IOSURF_CACHEMODE) & 0x700u;
     struct layer_src in = { md, 0, 0 };
-    if (cache) {
+    int k = scan_index(surface_id);
+    if (k >= 0) {   /* its pixels are in its flip buffer, not in the surface */
+        in.va = d->flip_va[k];
+    } else if (cache) {
         in.va = map_surface(md, 0, &in.map);
         if (!in.va)
             warn_once(d, WARN_MAP, "cannot map an uncached surface; read cached (surface, cache mode)",
@@ -409,8 +412,13 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
         *fmt = sf.pixel_format;
     } else {
         for (uint32_t y = 0; y < c.rows; y++) {
+            /* Blended in cached memory: the frame is write-combined, slow
+             * to read a byte at a time. */
+            uint8_t *row = layer_row + FB_MAX_W * 4u, *to = va + c.dst_off + y * c.dst_pitch;
             src_read(&in, c.src_off + y * c.src_pitch, layer_row, c.row_bytes);
-            fb_blend_row(va + c.dst_off + y * c.dst_pitch, layer_row, c.row_bytes / 4u, sf.pixel_format, *fmt);
+            K_MEMCPY(row, to, c.row_bytes);
+            fb_blend_row(row, layer_row, c.row_bytes / 4u, sf.pixel_format, *fmt);
+            K_MEMCPY(to, row, c.row_bytes);
         }
     }
     VCALL(md, VT_MD_COMPLETE, IOReturn (*)(void *, uint32_t))(md, kIODirectionOut);
@@ -427,7 +435,6 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
  * made them closes (fb_scanout_release).
  */
 static struct fbdev *scan_dev;
-static uint32_t scan_surface[2];
 /* Pipelined frames (run C19): the engine submits a frame without waiting
  * for the GPU and gives its fence here; the swap flips once the fence has
  * retired (at once, or from the vsync timer or the next wait). */
@@ -496,7 +503,7 @@ int fb_scanout_claim(uint32_t surface_id, uint32_t out[5])
     if (fb_plan_copy(&d->g, &sf, &whole, &whole, &c) != FB_PLAN_OK || !c.covers_display)
         return -1;
     lck_mtx_lock(d->swap_lock);
-    int k = surface_id == scan_surface[0] ? 0 : surface_id == scan_surface[1] ? 1 : -1;
+    int k = scan_index(surface_id);
     if (k < 0) {
         k = (int)(out[4] & 1u);
         scan_surface[k] = surface_id;
@@ -508,6 +515,24 @@ int fb_scanout_claim(uint32_t surface_id, uint32_t out[5])
     out[4] = (uint32_t)k;
     lck_mtx_unlock(d->swap_lock);
     return 0;
+}
+
+/* msmaudio, before the first claim: two buffers (one after the other,
+ * FB_FLIP_SLOT each, from the GPU's pool) for frames of several layers. */
+void fb_scanout_mix(uint32_t phys)
+{
+    struct fbdev *d = scan_dev;
+    if (!d || d->flip_va[2])
+        return;
+    void *md = IOMemoryDescriptor_withPhysicalAddress(phys, FB_FLIP_SLOT * 2u, kIODirectionInOut);
+    void *map = md ? IOMemoryDescriptor_map(md, kIOMapWriteCombineCache) : 0;
+    if (!map)
+        return;
+    uint8_t *va = (uint8_t *)IOMemoryMap_getVirtualAddress(map);
+    d->flip_phys[2] = phys;
+    d->flip_phys[3] = phys + FB_FLIP_SLOT;
+    d->flip_va[3] = va + FB_FLIP_SLOT;
+    d->flip_va[2] = va;
 }
 
 /* Word stores: a swap sees a claim or none (msmfb's slot has no room for
@@ -527,15 +552,14 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
         return kIOReturnBadArgument;
 
     lck_mtx_lock(d->swap_lock);
-    int buf = d->front == 0 ? 1 : 0;
+    int buf = next_buf(d);
     uint64_t t0 = mach_absolute_time();
     wait_released(d, buf);
     uint64_t t1 = mach_absolute_time();
     int base = fb_base_layer(&s);
     uint32_t bg = fb_bg_pixel(&s), unpack = MDP_UNPACK_XRGB8888, fmt = FB_FMT_BGRA;
     IOReturn r = kIOReturnSuccess;
-    int k = base < 0 || fb_extra_layers(&s, base) || !s.surface[base] ? -1
-          : s.surface[base] == scan_surface[0] ? 0 : s.surface[base] == scan_surface[1] ? 1 : -1;
+    int k = base < 0 || fb_extra_layers(&s, base) ? -1 : scan_index(s.surface[base]);
     if (k >= 0) {               /* the GPU drew (or is drawing) it there */
         /* With vsync notifications on, the vsync timer flips once the fence
          * retires; without, nothing would: wait here (up to 50 ms). */
@@ -552,6 +576,12 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
         swap_stats(t1 - t0, mach_absolute_time() - t1);
         lck_mtx_unlock(d->swap_lock);
         return kIOReturnSuccess;
+    }
+    scan_pend = 0;              /* this frame replaces it */
+    for (int i = 0; i < FB_LAYERS; i++) {   /* a layer the GPU is still drawing */
+        k = scan_index(s.surface[i]);
+        for (int n = 0; k >= 0 && n < 50 && !scan_ready(k); n++)
+            IOSleep(1);
     }
     if (base < 0) {
         fill32(d->flip_va[buf], bg, d->g.stride * d->g.disp_h);
@@ -577,7 +607,7 @@ IOReturn fb_show_surface(struct clcd *c, uint32_t surface_id)
 {
     struct fbdev *d = &c->d;
     lck_mtx_lock(d->swap_lock);
-    int buf = d->front == 0 ? 1 : 0;
+    int buf = next_buf(d);
     wait_released(d, buf);
     uint32_t unpack = MDP_UNPACK_XRGB8888;
     uint32_t fmt = FB_FMT_BGRA;
@@ -995,7 +1025,7 @@ _Static_assert(sizeof(iomfb_guards) / sizeof(iomfb_guards[0]) == 70, "guards");
 
 void fb_meta_init(void)
 {
-    layer_row = kmod_alloc(FB_MAX_W * 4u);
+    layer_row = kmod_alloc(2u * FB_MAX_W * 4u);
     vfn *svc = VT_SLOTS(IOService_vtable);
     clcd_vt = kmod_vt_alloc(VT_IOMFB_SLOTS);
     for (int i = 0; i < VT_IOSERVICE_SLOTS; i++)

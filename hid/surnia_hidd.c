@@ -294,7 +294,12 @@ static void send_touches(IOHIDEventSystemClientRef sys, const struct mts_report 
     if (!hand)
         return;
     for (unsigned i = 0; i < n; i++) {
-        IOHIDEventRef e = IOHIDEventCreateDigitizerFingerEvent(kCFAllocatorDefault, now, f[i].slot, f[i].slot + 2u,
+        /* The finger's index starts at 1: SpringBoard's touch table takes 0
+         * for "no finger", so with index 0 it saw each move as a new touch
+         * and no distance, and never told apps that no system gesture was
+         * coming (10 points of movement do): scroll views stood still until
+         * the finger lifted. */
+        IOHIDEventRef e = IOHIDEventCreateDigitizerFingerEvent(kCFAllocatorDefault, now, f[i].slot + 1u, f[i].slot + 2u,
                                                                f[i].mask, f[i].x, f[i].y, 0, f[i].pressure, 0,
                                                                f[i].touching, f[i].touching, 0);
         if (e) {
