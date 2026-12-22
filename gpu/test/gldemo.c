@@ -186,7 +186,6 @@ static void add_scroller(id win, id delegate, CGRect b)
 #include "bench.h"
 
 static id label;                /* the bar at the top */
-static int tiled;               /* this start: textures in tiles (tiling_trial) */
 static int bench_wait;          /* frames until the test starts; 0 = not asked for */
 #define BAR_H 60
 
@@ -202,19 +201,43 @@ static void add_label(id win, CGRect b)
     label = MSG(id, CGRect)(label, S("initWithFrame:"), (CGRect){ 0, 20, b.w, BAR_H });
     MSG(void, int)(label, S("setTextAlignment:"), 1);
     MSG(void, int)(label, S("setNumberOfLines:"), 2);
-    set_label(tiled ? "Tap here for the speed test\n(B: tiled textures, 20 seconds)"
-                    : "Tap here for the speed test\n(A: plain textures, 20 seconds)");
+    set_label("Tap here for the speed test\n(about 50 seconds)");
     MSG(void, id)(win, S("addSubview:"), label);
 }
 
+/* Twice: textures in plain rows (A), then in the GPU's 4x4 tiles (B; rowbytes.c).
+ * With the same pictures and faster sprites, B is switched on for the programs
+ * started from now on (surniagl.c reads the file; sd_update.sh makes it). */
 static void run_bench(void)
 {
-    float fps[BN_SCENES] = { 0 };
-    char s[100];
-    say("bench: textures %s", tiled ? "TILED (B)" : "plain (A)");
-    int bad = bench_run(fps);
-    snprintf(s, sizeof s, "Speed test %s %s\npicture %.0f, layers %.0f, draws %.0f, sprites %.0f fps", tiled ? "B" : "A",
-             bad ? "FAILED" : "done", fps[1], fps[2], fps[3], fps[4]);
+    float a[BN_SCENES] = { 0 }, b[BN_SCENES] = { 0 };
+    uint32_t sum[BN_SCENES];
+    char s[120];
+    say("bench: A, plain textures");
+    glPixelStorei(0x53550002, 0);
+    int bad = bench_run(a), differ = 0, sprites = 0;
+    memcpy(sum, bn_sum, sizeof sum);
+    say("bench: B, tiled textures");
+    glPixelStorei(0x53550002, 1);
+    bad |= bench_run(b);
+    glPixelStorei(0x53550002, 0);
+    for (int i = 0; i < BN_SCENES; i++) {
+        differ += sum[i] != bn_sum[i];
+        if (bn_scene[i].draw == bn_sprites)
+            sprites = i;
+    }
+    int on = !bad && !differ && b[sprites] > a[sprites] * 1.05f;
+    FILE *f = fopen("/private/var/surnia-gl-tiled", "r+");
+    if (f) {
+        fputs(on ? "1\n" : "0\n", f);
+        fflush(f);
+        fsync(fileno(f));
+        fclose(f);
+    }
+    say("bench: tiles %s (%d of %d pictures differ, sprites %.0f -> %.0f fps)%s", on ? "ON" : "off", differ,
+        (int)BN_SCENES, a[sprites], b[sprites], f ? "" : ", but no file to say so in");
+    snprintf(s, sizeof s, "Test %s. Sprites %.0f, tiled %.0f fps\nTiles %s", bad ? "FAILED" : "done", a[sprites],
+             b[sprites], on ? "ON: try the game again" : differ ? "off: pictures differ" : "off");
     set_label(s);
 }
 
@@ -286,7 +309,7 @@ static void tapped(id self, SEL _cmd, id touches, id event)
     if (p.y < 20 + BAR_H) {
         if (!bench_wait) {
             bench_wait = 20;
-            set_label("Speed test running...\nabout 20 seconds, please wait");
+            set_label("Speed test running...\nabout 50 seconds, please wait");
         }
         return;
     }
@@ -378,30 +401,8 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     return 1;
 }
 
-/* Textures in the GPU's own 4x4 tiles (Mesa's a3xx has it, off by default):
- * every other start, so two starts compare. The count is in a file. */
-static void tiling_trial(void)
-{
-    static const char path[] = "/private/var/tmp/surnia-gldemo-starts";
-    unsigned n = 0;
-    FILE *f = fopen(path, "r");
-    if (f) {
-        if (fscanf(f, "%u", &n) != 1)
-            n = 0;
-        fclose(f);
-    }
-    if ((f = fopen(path, "w"))) {
-        fprintf(f, "%u\n", n + 1);
-        fclose(f);
-    }
-    tiled = n & 1;
-    if (tiled)
-        setenv("FD_MESA_DEBUG", "ttile", 1);
-}
-
 int main(int argc, char *argv[])
 {
-    tiling_trial();
     Class view = objc_allocateClassPair(objc_getClass("UIView"), "GLDemoView", 0);
     class_addMethod(object_getClass((id)view), S("layerClass"), (IMP)layer_class, "#@:");
     class_addMethod(view, S("touchesBegan:withEvent:"), (IMP)tapped, "v@:@@");

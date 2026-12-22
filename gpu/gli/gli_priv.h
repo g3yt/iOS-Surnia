@@ -59,6 +59,7 @@ struct surnia_fd_stats {
     unsigned z_passes, z_loads, z_stores, z_tested, z_garbage;
 };
 extern struct surnia_fd_stats surnia_fd;
+extern _Bool surnia_tile;                /* Mesa patch 0010: RGBA8 textures in tiles */
 
 /* iosurface.c: IOSurface-backed textures (gliSetInteger 0x38e, 0x399) */
 int gli_iosurface_attach(GLIContext c, const GLint *v);

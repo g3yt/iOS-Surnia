@@ -290,6 +290,15 @@ static int is_enabled(void)
          * fast in the speed test, pictures alike. Before any screen exists. */
         if (enabled && access("/private/var/surnia-gl-nofp16", F_OK))
             setenv("SURNIA_FP16", "1", 0);
+        /* Tiled textures, once GL Demo's speed test found them right and
+         * faster (it writes the 1; sd_update.sh a 0). Not for backboardd. */
+        const char *me = getprogname();
+        FILE *f = enabled && !(me && !strcmp(me, "backboardd")) ? fopen("/private/var/surnia-gl-tiled", "r") : NULL;
+        if (f) {
+            surnia_tile = fgetc(f) == '1';
+            fclose(f);
+            gli_log("textures %s", surnia_tile ? "in 4x4 tiles" : "in plain rows (GL Demo's speed test has not passed tiles)");
+        }
     }
     return enabled;
 }
@@ -1089,11 +1098,11 @@ EXPORT int gliPresentViewES(GLIContext c)
         const struct surnia_fd_stats *a = &v->fd0, *b = &surnia_fd;
         double n = v->timed, now = ms_now();
         gli_log("  a frame: %.1f ms, GPU %.1f ms at 400 MHz (all programs); %.1f passes (%.1f untiled), %.0f tiles, "
-                "%.0f draws, %.1f colour loads; depth: %.1f passes, %.1f loads, %.1f stores; %u drawn direct",
+                "%.0f draws, %.1f colour loads; depth: %.1f passes, %.1f tested, %.1f loads, %.1f stores; %u drawn direct",
                 (now - v->t_line) / n, v->busy0 && busy ? (double)(busy - v->busy0) / 400e3 / n : 0.0,
                 (b->passes - a->passes) / n, (b->bypass - a->bypass) / n, (b->tiles - a->tiles) / n,
                 (b->draws - a->draws) / n, (b->colour_loads - a->colour_loads) / n, (b->z_passes - a->z_passes) / n,
-                (b->z_loads - a->z_loads) / n, (b->z_stores - a->z_stores) / n, v->directs);
+                (b->z_tested - a->z_tested) / n, (b->z_loads - a->z_loads) / n, (b->z_stores - a->z_stores) / n, v->directs);
         v->fd0 = *b;
         v->busy0 = busy;
         v->t_line = now;

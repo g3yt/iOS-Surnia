@@ -641,3 +641,24 @@ Changes, none run yet:
 - **Trial: tiled textures** (Mesa's FD_MESA_DEBUG=ttile, off by default on a3xx
   upstream), GL Demo only, every other start: the bar says A (plain) or B (tiled).
   New scene "60 turned sprites"; stock Android: 289 fps.
+
+Fourth run (0d323ab): direct drawing works (one pass a frame, no loads, no depth
+stores, 0.7 ms at the present). Fingerdash: 24.4 ms GPU a frame, 41 fps, 67 draws, 42
+tiles; menus 11.8 ms, 57 fps. The GPU alone is the limit. Speed test, cycles a pixel
+after the clear, iOS / Android: blends 0.52 / 0.51, picture 0.87 / 0.65, **turned
+sprites 3.04 / 1.36, shader maths 12.95 / 7.21** (sprites 130 fps against 289).
+
+- **Compiler bug found (Mesa patch 0009):** ir3_legalize.c's delay_update takes
+  mergedregs and never uses it, so on a3xx, where half and full registers are
+  separate, a write to hr0.x held up the next read of r0.x for 6 cycles. Only seen
+  with half precision, which upstream does not do on a3xx. The game's main shader
+  (texture x colour) was 30 instructions, 18 of them nops; now 14 (host ir3_compiler).
+  Not yet run on the phone.
+- **Tiled textures (patch 0010):** RGBA8 only, switched while running. GL Demo's one tap
+  runs the test in plain rows and in tiles; with equal pictures and sprites 5% faster it
+  writes 1 to /private/var/surnia-gl-tiled, which programs read at their start (not
+  backboardd). sd_update.sh sets it back to 0. Not yet run on the phone.
+- The count of starts for the first A/B trial was lost at the Power hold (never
+  synced): both runs were A.
+- Left: 42 tiles a frame because of the 16-bit depth buffer (about 24 without), and
+  the game seems to test depth. Memory port at 200 MHz as on Android.

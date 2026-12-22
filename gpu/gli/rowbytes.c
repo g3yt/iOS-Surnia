@@ -70,8 +70,16 @@ static void end(GLIContext c, struct unpack u)
     o_pixel_store(c, UNPACK_ALIGNMENT, u.align);
 }
 
+/* Ours: textures made from now on go into 4x4 tiles (Mesa patch 0010) or not.
+ * GL Demo's speed test compares the two. */
+#define TILES_SURNIA 0x53550002
+
 static void h_pixel_store(GLIContext c, GLenum name, GLint v)
 {
+    if (name == TILES_SURNIA) {
+        surnia_tile = v != 0;
+        return;
+    }
     if (name == UNPACK_ROW_BYTES_APPLE && v >= 0)
         *gli_row_bytes_of(c) = v;
     else

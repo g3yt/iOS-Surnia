@@ -20,6 +20,7 @@ static GLuint bn_flat, bn_texp, bn_alu, bn_spr;
 static GLint bn_flat_xf, bn_flat_col, bn_tex_xf, bn_tex_a, bn_alu_xf, bn_alu_t;
 static uint32_t bn_px[256 * 256];
 static int bn_bad;
+static uint32_t bn_sum[16];     /* the last run's pictures */
 
 static GLuint bn_shader(GLenum type, const char *src)
 {
@@ -298,6 +299,7 @@ static int bench_run(float fps[])
             for (int x = 7; x < BENCH_W; x += 16)
                 sum += (row[x] & 255u) / 8u + (row[x] >> 8 & 255u) / 8u + (row[x] >> 16 & 255u) / 8u;
         }
+        bn_sum[s] = sum;
         for (int f = 0; f < 6; f++) {
             bn_frame(s, f);
             glFlush();

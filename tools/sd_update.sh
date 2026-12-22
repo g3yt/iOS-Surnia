@@ -207,6 +207,11 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
             [ -f "$VOL/private/var/$f" ] || touch "$VOL/private/var/$f"
         done
         chown 501:501 "$VOL/private/var/surnia-gldemo.txt" "$VOL/private/var/surnia-gl-GLDemo.txt"
+        # Tiled textures: off after every update, until GL Demo's speed test finds
+        # them right and faster on this build and writes a 1.
+        printf '0\n' > "$VOL/private/var/surnia-gl-tiled"
+        chown 501:501 "$VOL/private/var/surnia-gl-tiled"
+        chmod 644 "$VOL/private/var/surnia-gl-tiled"
     fi
 fi
 # Everything the trimmed root left out: Apple's apps, wallpapers, ringtones,
