@@ -1,0 +1,48 @@
+surnia: count passes, tiles and depth traffic for the engine's log
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c	2026-12-22 16:25:00
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c	2026-12-22 16:25:00
+@@ -692,7 +692,32 @@
+       fd_fence_del(fence);
+    }
+ }
++
++/* surnia: what a frame costs, for the engine's log (gpu/gli/gli_priv.h) */
++struct surnia_fd_stats {
++   unsigned passes, bypass, tiles, draws, colour_loads;
++   unsigned z_passes, z_loads, z_stores, z_tested, z_garbage;
++} surnia_fd;
+ 
++static void
++surnia_count(struct fd_batch *batch, unsigned tiles)
++{
++   const unsigned z = FD_BUFFER_DEPTH;
++   surnia_fd.passes++;
++   surnia_fd.bypass += !tiles;
++   surnia_fd.tiles += tiles;
++   surnia_fd.draws += batch->num_draws;
++   surnia_fd.colour_loads += !!(batch->restore & FD_BUFFER_COLOR);
++   if (!batch->framebuffer.zsbuf || !((batch->cleared | batch->restore | batch->resolve) & z ||
++                                      batch->gmem_reason & FD_GMEM_DEPTH_ENABLED))
++      return;
++   surnia_fd.z_passes++;
++   surnia_fd.z_loads += !!(batch->restore & z);
++   surnia_fd.z_stores += !!(batch->resolve & z);
++   surnia_fd.z_tested += !!(batch->gmem_reason & FD_GMEM_DEPTH_ENABLED);
++   surnia_fd.z_garbage += (batch->gmem_reason & FD_GMEM_DEPTH_ENABLED) && !(batch->cleared & z);
++}
++
+ void
+ fd_gmem_render_tiles(struct fd_batch *batch)
+ {
+@@ -774,9 +799,11 @@
+       render_sysmem(batch);
+       trace_end_render_pass(&batch->trace, batch->gmem);
+       ctx->stats.batch_sysmem++;
++      surnia_count(batch, 0);
+    } else {
+       struct fd_gmem_stateobj *gmem = lookup_gmem_state(batch, false, false);
+       batch->gmem_state = gmem;
++      surnia_count(batch, gmem->nbins_x * gmem->nbins_y);
+       trace_render_gmem(&batch->trace, batch->gmem, gmem->nbins_x, gmem->nbins_y,
+                         gmem->bin_w, gmem->bin_h);
+       trace_start_render_pass(&batch->trace, batch->gmem,

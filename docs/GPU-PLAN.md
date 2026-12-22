@@ -622,3 +622,22 @@ Second run: 40-50 fps by the user's estimate, all later frames drawn in place.
   data cache (submit flush 5000: 55 buffers, 72716 KB in 12723 us). The pool in
   unused RAM is write-combined everywhere, so a barrier is enough; the old pool
   in iOS's RAM still cleans. Not yet run.
+
+Third run (Fingerdash, 20-30 fps by the user's estimate; right way up not reported,
+black lines gone, wallpaper preview works): drawing or copying into the layer 14.8 ->
+1.4 ms a frame, but 38-52 fps over 300 frames. **Now the GPU is the limit**: 17.77 G
+busy cycles in 57.6 s over about 1920 frames = 23 ms a frame at 400 MHz.
+
+Changes, none run yet:
+
+- **No second full-screen pass** (gpu/gli/direct.c): the layer's renderbuffer gets
+  the next IOSurface as its storage, its framebuffers marked FlipY. Off with a file
+  /private/var/surnia-gl-nodirect. Expected about 3.7 ms a frame (the speed test's "1
+  full-screen picture", 267 fps).
+- **Depth not written out** once 30 frames in a row cleared it before use; back on by
+  itself if a frame turns out to need it. The game asks for a 16-bit depth buffer.
+- **A line of figures every 300 frames** in the program's GL log: GPU ms, passes, tiles,
+  draws, loads, depth traffic (Mesa patch 0008, kernel GET_PARAM 0x53550001).
+- **Trial: tiled textures** (Mesa's FD_MESA_DEBUG=ttile, off by default on a3xx
+  upstream), GL Demo only, every other start: the bar says A (plain) or B (tiled).
+  New scene "60 turned sprites"; stock Android: 289 fps.

@@ -186,6 +186,7 @@ static void add_scroller(id win, id delegate, CGRect b)
 #include "bench.h"
 
 static id label;                /* the bar at the top */
+static int tiled;               /* this start: textures in tiles (tiling_trial) */
 static int bench_wait;          /* frames until the test starts; 0 = not asked for */
 #define BAR_H 60
 
@@ -201,7 +202,8 @@ static void add_label(id win, CGRect b)
     label = MSG(id, CGRect)(label, S("initWithFrame:"), (CGRect){ 0, 20, b.w, BAR_H });
     MSG(void, int)(label, S("setTextAlignment:"), 1);
     MSG(void, int)(label, S("setNumberOfLines:"), 2);
-    set_label("Tap here for the speed test\n(about 20 seconds)");
+    set_label(tiled ? "Tap here for the speed test\n(B: tiled textures, 20 seconds)"
+                    : "Tap here for the speed test\n(A: plain textures, 20 seconds)");
     MSG(void, id)(win, S("addSubview:"), label);
 }
 
@@ -209,9 +211,10 @@ static void run_bench(void)
 {
     float fps[BN_SCENES] = { 0 };
     char s[100];
+    say("bench: textures %s", tiled ? "TILED (B)" : "plain (A)");
     int bad = bench_run(fps);
-    snprintf(s, sizeof s, "Speed test %s\nblends %.0f, picture %.0f, layers %.0f, draws %.0f fps", bad ? "FAILED" : "done",
-             fps[0], fps[1], fps[2], fps[3]);
+    snprintf(s, sizeof s, "Speed test %s %s\npicture %.0f, layers %.0f, draws %.0f, sprites %.0f fps", tiled ? "B" : "A",
+             bad ? "FAILED" : "done", fps[1], fps[2], fps[3], fps[4]);
     set_label(s);
 }
 
@@ -375,8 +378,30 @@ static BOOL did_finish(id self, SEL _cmd, id app, id opts)
     return 1;
 }
 
+/* Textures in the GPU's own 4x4 tiles (Mesa's a3xx has it, off by default):
+ * every other start, so two starts compare. The count is in a file. */
+static void tiling_trial(void)
+{
+    static const char path[] = "/private/var/tmp/surnia-gldemo-starts";
+    unsigned n = 0;
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (fscanf(f, "%u", &n) != 1)
+            n = 0;
+        fclose(f);
+    }
+    if ((f = fopen(path, "w"))) {
+        fprintf(f, "%u\n", n + 1);
+        fclose(f);
+    }
+    tiled = n & 1;
+    if (tiled)
+        setenv("FD_MESA_DEBUG", "ttile", 1);
+}
+
 int main(int argc, char *argv[])
 {
+    tiling_trial();
     Class view = objc_allocateClassPair(objc_getClass("UIView"), "GLDemoView", 0);
     class_addMethod(object_getClass((id)view), S("layerClass"), (IMP)layer_class, "#@:");
     class_addMethod(view, S("touchesBegan:withEvent:"), (IMP)tapped, "v@:@@");

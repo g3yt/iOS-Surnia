@@ -128,6 +128,14 @@ struct gli_view {
         size_t bpr;
     } refused[4];
     unsigned refused_next;
+    int retained;           /* the app wants its picture kept after a present: never direct */
+    int direct;             /* rb's storage is surf itself, framebuffers flipped (direct.c) */
+    unsigned directs;       /* frames shown that way since the last timing line */
+    unsigned z_clean;       /* frames in a row that cleared depth before using it */
+    int z_drop;             /* 1: depth not written out; -1: tried, was needed */
+    struct surnia_fd_stats fd0;
+    uint64_t busy0;
+    double t_line;
     double copy_ms;
     double t_begin, t_read, t_swap;     /* ms since the last timing line */
     unsigned timed;
@@ -765,6 +773,9 @@ static double ms_now(void)
 /* The view's context is current (gli_enter). */
 static void view_detach(struct gli_view *v)
 {
+    if (v->direct)
+        gli_direct_flip(v->rb, 0);
+    v->direct = 0;
     targets_drop(v);
     if (v->win)
         v->win->detach(v->win);
@@ -776,12 +787,13 @@ static void view_detach(struct gli_view *v)
  * the layer's IOSurfaces. Nonzero is success (OpenGLES's test). */
 EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GLenum format)
 {
-    (void)retained;
     if (!c)
         return 0;
     gli_enter(c);
     struct gli_view *v = &c->view;
-    if (v->win && v->win != win)
+    /* Bound again after a frame (a new size, a turn): the surface already begun
+     * for the next frame has the old size, and only a detach gives it back. */
+    if (v->win && (v->win != win || (v->surf && v->frames)))
         view_detach(v);
     if (!win)
         return 1;
@@ -808,11 +820,18 @@ EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GL
     v->h = (int)IOSurfaceGetHeight(s);
     GLint rb = 0;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_RENDERBUFFER_BINDING_, &rb);
+    if (v->rb && v->rb != (GLuint)rb)
+        gli_direct_flip(v->rb, 0);
     v->rb = (GLuint)rb;
+    v->retained = retained;
+    v->direct = 0;
+    v->z_clean = 0;
+    v->z_drop = 0;
+    gli_direct_flip(v->rb, 0);
     ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(
         GL_RENDERBUFFER, GL_RGBA8_OES_, v->w, v->h);
-    gli_log("view: renderbuffer %u bound to a %dx%d layer (format %#x, properties %#x, %zu bytes a row)", v->rb,
-            v->w, v->h, format, props, IOSurfaceGetBytesPerRow(s));
+    gli_log("view: renderbuffer %u bound to a %dx%d layer (format %#x, properties %#x, retained %d, %zu bytes a row)",
+            v->rb, v->w, v->h, format, props, retained, IOSurfaceGetBytesPerRow(s));
     return 1;
 }
 
@@ -830,6 +849,15 @@ static void targets_drop(struct gli_view *v)
             pipe_resource_reference(&t->res, NULL);
         memset(t, 0, sizeof *t);
     }
+}
+
+static struct pipe_resource *res_of(struct gli_view *v, IOSurfaceRef s)
+{
+    uint32_t sid = (uint32_t)IOSurfaceGetID(s);
+    for (unsigned i = 0; i < 4; i++)
+        if (v->to[i].fbo && v->to[i].sid == sid)
+            return v->to[i].res;
+    return NULL;
 }
 
 /* The framebuffer over surface s's own memory; 0: none (read back instead). */
@@ -920,6 +948,70 @@ static void turn_over(uint8_t *p, size_t bpr, size_t row, int h)
     free(t);
 }
 
+/* After a present: the next surface becomes the renderbuffer's storage, or, if
+ * it cannot, the renderbuffer gets storage of its own again. */
+static void next_target(GLIContext c)
+{
+    static int off = -1;
+    struct gli_view *v = &c->view;
+    if (off < 0 && (off = access("/private/var/surnia-gl-nodirect", F_OK) == 0))
+        gli_log("present: direct drawing off (/private/var/surnia-gl-nodirect)");
+    if (off || v->retained || c->api != GLI_API_ES2)
+        return;
+    IOSurfaceRef s = v->win->begin_iosurface(v->win);
+    v->surf = s;
+    struct pipe_resource *res = NULL;
+    if (s && (int)IOSurfaceGetWidth(s) == v->w && (int)IOSurfaceGetHeight(s) == v->h && target_of(c, s))
+        res = res_of(v, s);
+    GLint prev = 0;
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_RENDERBUFFER_BINDING_, &prev);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindRenderbuffer"))(GL_RENDERBUFFER, v->rb);
+    int was = v->direct;
+    v->direct = 0;
+    if (res) {
+        gli_iosurface_rb(res);
+        v->direct = gli_direct_is(v->rb, res);
+        if (v->direct)
+            gli_direct_forget(res);
+        else
+            gli_log("present: the renderbuffer would not take surface %u", (unsigned)IOSurfaceGetID(s));
+    }
+    if (was && !v->direct)
+        ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(
+            GL_RENDERBUFFER, GL_RGBA8_OES_, v->w, v->h);
+    gli_direct_flip(v->rb, v->direct);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindRenderbuffer"))(GL_RENDERBUFFER, (GLuint)prev);
+    static unsigned said;
+    if (was != v->direct && said++ < 20)
+        gli_log("present: frame %u on: %s", v->frames + 1,
+                v->direct ? "drawn straight into the layer's surface" : "drawn apart and copied");
+}
+
+/* Depth that every frame clears before using it need not go to memory. */
+static void depth_seen(struct gli_view *v, const struct surnia_fd_stats *a)
+{
+    const struct surnia_fd_stats *b = &surnia_fd;
+    if (v->z_drop < 0 || b->z_passes == a->z_passes)
+        return;
+    if (b->z_loads != a->z_loads || b->z_garbage != a->z_garbage) {
+        if (v->z_drop > 0)
+            gli_log("present: frame %u used depth from before: written out again", v->frames + 1);
+        v->z_drop = v->z_drop > 0 ? -1 : 0;
+        v->z_clean = 0;
+    } else if (++v->z_clean == 30) {
+        v->z_drop = 1;
+        gli_log("present: depth is always cleared first (%s): no longer written out",
+                b->z_tested ? "and tested" : "and never tested");
+    }
+}
+
+/* The GPU's busy cycles so far, over all programs; 0: a kernel without it. */
+static uint64_t gpu_busy(void)
+{
+    struct { uint32_t pipe, param; uint64_t value; uint32_t len, pad; } p = { .pipe = 0x10, .param = 0x53550001 };
+    return drmCommandWriteRead(gli_drm_fd(), 0 /* DRM_MSM_GET_PARAM */, &p, sizeof p) ? 0 : p.value;
+}
+
 EXPORT int gliPresentViewES(GLIContext c)
 {
     static unsigned no_view, no_surface;
@@ -939,9 +1031,16 @@ EXPORT int gliPresentViewES(GLIContext c)
         return 0;
     }
     v->surf = s;
-    double t1 = ms_now();
+    double t1 = ms_now(), t1r = t1;
     if (!v->read_fb)
         ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenFramebuffers"))(1, &v->read_fb);
+    struct surnia_fd_stats z0 = surnia_fd;
+    if (v->z_drop > 0)
+        gli_direct_drop_depth(v->rb);
+    if (v->direct) {
+        ((void (GLAPIENTRYP)(void))P("glFlush"))();
+        v->directs++;
+    } else {
     GLint prev = 0, prev_row = 0, prev_align = 4;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_READ_FRAMEBUFFER_BINDING_, &prev);
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_PACK_ROW_LENGTH_, &prev_row);
@@ -965,6 +1064,8 @@ EXPORT int gliPresentViewES(GLIContext c)
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ROW_LENGTH_, prev_row);
     ((void (GLAPIENTRYP)(GLenum, GLint))P("glPixelStorei"))(GL_PACK_ALIGNMENT, prev_align);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_READ_FRAMEBUFFER_, (GLuint)prev);
+    }
+    depth_seen(v, &z0);
     double t2 = ms_now();
     const volatile uint32_t *w = (const volatile uint32_t *)v->win;
     uint32_t before34 = w[0x34 / 4], before4c = w[0x4c / 4];
@@ -972,14 +1073,31 @@ EXPORT int gliPresentViewES(GLIContext c)
     if (ok == 1)
         v->surf = NULL;     /* queued: the next present begins another */
     double t3 = ms_now();
+    if (ok == 1) {
+        next_target(c);
+        t1 += ms_now() - t3;    /* waiting for a buffer, too */
+    }
     v->t_begin += t1 - t0;
-    v->t_read += t2 - t1;
+    v->t_read += t2 - t1r;
     v->t_swap += t3 - t2;
     if (++v->timed == (v->frames < 120 ? 30u : 300u)) {
         gli_log("frames %u-%u, ms a frame: %.1f waiting for a buffer, %.1f drawing or reading back into it, %.1f queueing; "
                 "surface id %u at %p",
                 v->frames + 2 - v->timed, v->frames + 1, v->t_begin / v->timed, v->t_read / v->timed,
                 v->t_swap / v->timed, (unsigned)IOSurfaceGetID(s), IOSurfaceGetBaseAddress(s));
+        uint64_t busy = gpu_busy();
+        const struct surnia_fd_stats *a = &v->fd0, *b = &surnia_fd;
+        double n = v->timed, now = ms_now();
+        gli_log("  a frame: %.1f ms, GPU %.1f ms at 400 MHz (all programs); %.1f passes (%.1f untiled), %.0f tiles, "
+                "%.0f draws, %.1f colour loads; depth: %.1f passes, %.1f loads, %.1f stores; %u drawn direct",
+                (now - v->t_line) / n, v->busy0 && busy ? (double)(busy - v->busy0) / 400e3 / n : 0.0,
+                (b->passes - a->passes) / n, (b->bypass - a->bypass) / n, (b->tiles - a->tiles) / n,
+                (b->draws - a->draws) / n, (b->colour_loads - a->colour_loads) / n, (b->z_passes - a->z_passes) / n,
+                (b->z_loads - a->z_loads) / n, (b->z_stores - a->z_stores) / n, v->directs);
+        v->fd0 = *b;
+        v->busy0 = busy;
+        v->t_line = now;
+        v->directs = 0;
         v->t_begin = v->t_read = v->t_swap = 0;
         v->timed = 0;
     }

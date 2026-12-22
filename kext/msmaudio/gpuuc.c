@@ -159,6 +159,9 @@ static IOReturn get_param(struct drm_msm_param *p)
     case MSM_PARAM_PRIORITIES:
         p->value = 1;
         return kIOReturnSuccess;
+    case 0x53550001u:                      /* ours: busy cycles so far, all programs (surniagl.c) */
+        p->value = gpu_hw_busy_cycles();
+        return kIOReturnSuccess;
     case MSM_PARAM_PP_PGTABLE:
     case MSM_PARAM_FAULTS:
     case MSM_PARAM_SUSPENDS:

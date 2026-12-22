@@ -16,7 +16,7 @@
 #define BENCH_SECS 1.5
 
 static GLuint bn_fb[2], bn_tex[2], bn_pic, bn_small, bn_vbo;
-static GLuint bn_flat, bn_texp, bn_alu;
+static GLuint bn_flat, bn_texp, bn_alu, bn_spr;
 static GLint bn_flat_xf, bn_flat_col, bn_tex_xf, bn_tex_a, bn_alu_xf, bn_alu_t;
 static uint32_t bn_px[256 * 256];
 static int bn_bad;
@@ -37,15 +37,14 @@ static GLuint bn_shader(GLenum type, const char *src)
     return s;
 }
 
-static GLuint bn_program(const char *fs)
+static GLuint bn_program2(const char *vs, const char *fs)
 {
     GLuint p = glCreateProgram();
     GLint ok = 0;
-    glAttachShader(p, bn_shader(GL_VERTEX_SHADER,
-                                "attribute vec2 pos;\nuniform vec4 xf;\nvarying vec2 uv;\n"
-                                "void main() { uv = pos; gl_Position = vec4(pos * xf.zw + xf.xy, 0.0, 1.0); }\n"));
+    glAttachShader(p, bn_shader(GL_VERTEX_SHADER, vs));
     glAttachShader(p, bn_shader(GL_FRAGMENT_SHADER, fs));
     glBindAttribLocation(p, 0, "pos");
+    glBindAttribLocation(p, 1, "tc");
     glLinkProgram(p);
     glGetProgramiv(p, GL_LINK_STATUS, &ok);
     if (!ok) {
@@ -53,6 +52,12 @@ static GLuint bn_program(const char *fs)
         bn_bad = 1;
     }
     return p;
+}
+
+static GLuint bn_program(const char *fs)
+{
+    return bn_program2("attribute vec2 pos;\nuniform vec4 xf;\nvarying vec2 uv;\n"
+                       "void main() { uv = pos; gl_Position = vec4(pos * xf.zw + xf.xy, 0.0, 1.0); }\n", fs);
 }
 
 static GLuint bn_texture(int w, int h, const void *px, GLint filter)
@@ -81,6 +86,10 @@ static void bn_setup(void)
                         "  for (int i = 0; i < 12; i++)\n"
                         "    c = fract(c.yzx * 1.7 + c * c * 0.5 + 0.13);\n"
                         "  gl_FragColor = vec4(c, 1.0);\n}\n");
+    bn_spr = bn_program2("attribute vec2 pos, tc;\nvarying vec2 uv;\n"
+                         "void main() { uv = tc; gl_Position = vec4(pos, 0.0, 1.0); }\n",
+                         "precision mediump float;\nvarying vec2 uv;\nuniform sampler2D s;\n"
+                         "void main() { gl_FragColor = texture2D(s, uv) * 0.5; }\n");
     bn_flat_xf = glGetUniformLocation(bn_flat, "xf");
     bn_flat_col = glGetUniformLocation(bn_flat, "col");
     bn_tex_xf = glGetUniformLocation(bn_texp, "xf");
@@ -169,6 +178,37 @@ static void bn_layers(int f)
     }
 }
 
+/* A game's sprites: 60 of the picture's 640x1136, small and turned, so rows of
+ * the screen cross rows of the texture (what a tiled layout is for). */
+static void bn_sprites(int f)
+{
+    static GLfloat q[60 * 6 * 2], uv[60 * 6 * 2];
+    static const GLfloat k[12] = { 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1 };
+    float c = 0.955336f, s = 0.295520f;
+    for (int i = 0; i < 60; i++) {
+        float n = c * 0.995004f - s * 0.0998334f;       /* 0.1 rad further (no libm on Android's build) */
+        s = s * 0.995004f + c * 0.0998334f;
+        c = n;
+        float x = -0.8f + 0.32f * (float)(i % 6) + 0.002f * (float)(f & 7), y = -0.9f + 0.2f * (float)(i / 6);
+        for (int j = 0; j < 6; j++) {
+            float u = (k[2 * j] - 0.5f) * 0.5f, v = (k[2 * j + 1] - 0.5f) * 0.5f;
+            q[12 * i + 2 * j] = x + c * u - s * v;
+            q[12 * i + 2 * j + 1] = y + (s * u + c * v) * 0.5625f;
+            uv[12 * i + 2 * j] = k[2 * j] * 0.25f + 0.125f * (float)(i % 6);
+            uv[12 * i + 2 * j + 1] = k[2 * j + 1] * 0.14f + 0.08f * (float)(i / 6);
+        }
+    }
+    glEnable(GL_BLEND);
+    glUseProgram(bn_spr);
+    glBindTexture(GL_TEXTURE_2D, bn_pic);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, q);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uv);
+    glEnableVertexAttribArray(1);
+    glDrawArrays(GL_TRIANGLES, 0, 60 * 6);
+    glDisableVertexAttribArray(1);
+}
+
 static void bn_draws(int f)
 {
     bn_quad();
@@ -219,6 +259,7 @@ static const struct { const char *name; void (*draw)(int); int exact; } bn_scene
     { "1 full-screen picture", bn_picture, 1 },
     { "6 blended pictures", bn_layers, 1 },
     { "400 small draws", bn_draws, 1 },
+    { "60 turned sprites", bn_sprites, 0 },
     { "20000 triangles", bn_tris, 1 },
     { "heavy shader maths", bn_math, 0 },       /* chaotic: rounding differs */
     { "256x256 upload a frame", bn_upload, 1 },
@@ -291,6 +332,7 @@ static int bench_run(float fps[])
     glDeleteProgram(bn_flat);
     glDeleteProgram(bn_texp);
     glDeleteProgram(bn_alu);
+    glDeleteProgram(bn_spr);
     BENCH_SAY("bench: %s", bn_bad || e ? "FAILED" : "done");
     return bn_bad || e;
 }

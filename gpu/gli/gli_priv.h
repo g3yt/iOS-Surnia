@@ -11,6 +11,8 @@
 #include "util/glheader.h"
 #include "glapi/glapi.h"
 
+struct pipe_resource;
+
 typedef struct gli_context *GLIContext;
 
 struct gli_slot {
@@ -43,6 +45,21 @@ int *gli_row_bytes_of(GLIContext c);
 /* rowbytes.c */
 void gli_rowbytes_fill(void **dispatch);
 
+/* direct.c: drawing straight into the layer's surface. */
+void gli_direct_flip(unsigned rb, int flip);
+int gli_direct_is(unsigned rb, struct pipe_resource *res);
+void gli_direct_forget(struct pipe_resource *res);
+void gli_direct_drop_depth(unsigned rb);
+/* iosurface.c: the bound GL_RENDERBUFFER's storage becomes res. */
+void gli_iosurface_rb(struct pipe_resource *res);
+
+/* Mesa patch 0008: totals over the frames drawn (freedreno_gmem.c). */
+struct surnia_fd_stats {
+    unsigned passes, bypass, tiles, draws, colour_loads;
+    unsigned z_passes, z_loads, z_stores, z_tested, z_garbage;
+};
+extern struct surnia_fd_stats surnia_fd;
+
 /* iosurface.c: IOSurface-backed textures (gliSetInteger 0x38e, 0x399) */
 int gli_iosurface_attach(GLIContext c, const GLint *v);
 int gli_iosurface_invert(GLIContext c, const GLint *v);
@@ -54,7 +71,6 @@ bool gli_iosurface_validate_image(struct pipe_frontend_screen *fs, void *image);
 
 /* A GL texture over an IOSurface's own memory, bound to GL_TEXTURE_2D, for
  * the GPU to draw into; 0 if it cannot be. *res is the caller's to drop. */
-struct pipe_resource;
 int gli_iosurface_target(uint32_t sid, int w, int h, struct pipe_resource **res);
 
 /* surniagl.c: the GPU connection and screen (after the first context) */

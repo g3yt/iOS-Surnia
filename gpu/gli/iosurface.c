@@ -533,6 +533,15 @@ static int bind_import(struct pipe_resource *res)
     return e ? -1 : 0;
 }
 
+void gli_iosurface_rb(struct pipe_resource *res)
+{
+    pthread_mutex_lock(&lock);
+    imported.res = res;
+    ((void (GLAPIENTRYP)(GLenum, void *))P("glEGLImageTargetRenderbufferStorageOES"))(GL_RENDERBUFFER_, &imported);
+    imported.res = NULL;
+    pthread_mutex_unlock(&lock);
+}
+
 int gli_iosurface_target(uint32_t sid, int w, int h, struct pipe_resource **res)
 {
     pthread_mutex_lock(&lock);
