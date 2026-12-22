@@ -299,6 +299,9 @@ static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp
         host_reset(h, RESET_CMD | RESET_DATA);
         return E_INHIBIT;
     }
+    int slow = h->clock < 1000000u;     /* 400 kHz: let the last command's 8 clocks, and each */
+    if (slow)                           /* write's crossing into that clock, pass */
+        IODelay(50);
     hw32(h, SDHCI_INT_STATUS, 0xFFFFFFFFu);
     if (dir) {
         hw16(h, SDHCI_BLOCK_SIZE, BLOCK);
@@ -308,6 +311,8 @@ static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp
         hw16(h, SDHCI_TRANSFER_MODE, 0);
     }
     hw32(h, SDHCI_ARGUMENT, arg);
+    if (slow)
+        IODelay(20);
     hw16(h, SDHCI_COMMAND, sd_cmd_reg(idx, rsp, dir != DIR_NONE));
 
     uint32_t st = wait_int(h, INT_CMD_COMPLETE, 1000000);

@@ -857,6 +857,7 @@ void gpu_ramlog(const char *s)
  * heartbeat every 2 s, so a freeze shows its last moments and whether the
  * kernel was still running.
  */
+int spmi_read(uint8_t sid, uint16_t addr, uint8_t *val);        /* kext/msmfb */
 #define KMSGBUF ((volatile uint32_t *)0x802e8ef8u)   /* magic, size, write index, read index, buffer */
 static void recorder(void *arg, int wr)
 {
@@ -889,9 +890,28 @@ static void recorder(void *arg, int wr)
         if (t % 20u == 0) {
             uint64_t ns = 0;
             absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-            snprintf(out, sizeof out, "[hb %u ms gpu %u/%u st %08x port %x]\n", (uint32_t)(ns / 1000000u),
-                     h.seqno, gpu_hw_retired(), h.up ? h.gpu[RBBM_STATUS] : 0, R(BIMC_GPU_RCGR + 4));
+            /* PM8916 S1 (CX) and L3 (MX) set points: stock Android has S1 at
+             * 37 for 310 MHz, 3f for 400 MHz, L3 at 49; S2 (CPUs) at 38 for
+             * 800 MHz, 40 for 998, 43 for 1094, 47 for 1210 (CPR on). */
+            uint8_t cx = 0, mx = 0, apc = 0;
+            spmi_read(1, 0x1441, &cx);
+            spmi_read(1, 0x4241, &mx);
+            spmi_read(1, 0x1741, &apc);
+            snprintf(out, sizeof out, "[hb %u ms gpu %u/%u st %08x port %x cx %02x mx %02x cpu %02x]\n",
+                     (uint32_t)(ns / 1000000u), h.seqno, gpu_hw_retired(), h.up ? h.gpu[RBBM_STATUS] : 0,
+                     R(BIMC_GPU_RCGR + 4), cx, mx, apc);
             gpu_ramlog(out);
+#ifdef REC_REBOOT               /* seconds: a test build that comes back to fastboot by itself */
+            if (ns / 1000000000u >= REC_REBOOT) {
+                volatile uint32_t *imem = (volatile uint32_t *)ml_io_map(0x08600000u, 0x1000);
+                volatile uint32_t *ps = (volatile uint32_t *)ml_io_map(0x004ab000u, 0x1000);
+                gpu_ramlog("[recorder: to fastboot]\n");
+                imem[0x65c / 4] = 0x77665500u;
+                __asm__ volatile("dsb sy" ::: "memory");
+                ps[0] = 0;
+                __asm__ volatile("dsb sy" ::: "memory");
+            }
+#endif
         }
         IOSleep(100);
     }

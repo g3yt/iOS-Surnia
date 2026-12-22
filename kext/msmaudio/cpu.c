@@ -37,6 +37,38 @@ static volatile uint32_t *apcs, *pll;
 #define MUX_SRC_A53PLL 5u
 #define A53PLL_L_998   52u               /* 19.2 MHz * 52 = 998.4 MHz */
 
+/*
+ * The CPUs' supply, PM8916 S2 (12.5 mV a step). Stock Android on this phone,
+ * CPR on: 38 at 800 MHz, 3f-40 at 998.4, 42-43 at 1094.4, 47 at 1209.6. The
+ * boot loader leaves 3e. The PMIC arbiter refuses our SPMI writes to S2
+ * (rc -7); the cluster's SPM (SAW2 v3.0, 0x0b012000) sets it: VCTL +0x1c
+ * asks, PMIC_STS +0x14 is what was reached. A step at a time, only from a
+ * value in that range, never past 40.
+ */
+int spmi_read(uint8_t sid, uint16_t addr, uint8_t *val);        /* kext/msmfb */
+#define SAW_PHYS    0x0b012000u
+#define S2_VSET     0x1741u
+#define S2_VSET_998 0x40u
+static void cpu_volts(void)
+{
+    volatile uint32_t *saw = (volatile uint32_t *)ml_io_map(SAW_PHYS, 0x1000);
+    uint8_t v = 0, now = 0;
+    if (!saw || spmi_read(1, S2_VSET, &v))
+        return;
+    uint32_t ver = saw[0xfd0 / 4], vctl = saw[0x1c / 4], sts = saw[0x14 / 4], cfg = saw[0x08 / 4], ctl = saw[0x30 / 4];
+    now = v;
+    while (ver == 0x30000000u && now >= 0x38u && now < S2_VSET_998) {
+        uint8_t next = (uint8_t)(now + 1u);
+        saw[0x1c / 4] = (saw[0x1c / 4] & ~0x700ffu) | next;
+        __asm__ volatile("dsb sy" ::: "memory");
+        IODelay(200);
+        if (spmi_read(1, S2_VSET, &now) || now != next)
+            break;
+    }
+    IOLog("msmcpu: supply S2 %02x -> %02x (998 MHz wants %02x); SAW ver %08x cfg %08x ctl %08x vctl %08x -> %08x sts %08x -> %08x\n",
+          v, now, S2_VSET_998, ver, cfg, ctl, vctl, saw[0x1c / 4], sts, saw[0x14 / 4]);
+}
+
 /* Returns 0 with the CPU on the A53 PLL, or a step number that failed. */
 static int cpu_boost(void)
 {
@@ -46,6 +78,7 @@ static int cpu_boost(void)
         return 0;                                     /* already */
     if (pll[0x00 / 4] & (PLL_OUTCTRL | PLL_RESET_N | PLL_BYPASSNL))
         return 2;                                     /* in use by someone else: leave it */
+    cpu_volts();
     pll[0x04 / 4] = (pll[0x04 / 4] & ~0x3ffu) | A53PLL_L_998;
     pll[0x08 / 4] = pll[0x08 / 4] & ~0x7ffffu;        /* M 0 */
     pll[0x0c / 4] = (pll[0x0c / 4] & ~0x7ffffu) | 1u; /* N 1 */
