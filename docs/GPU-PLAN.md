@@ -499,3 +499,11 @@ limit on memory; and a refused buffer was not looked for again among its own,
 by then idle, cached ones. Mesa patch 0006: merge up to 16 commands; when the
 kernel refuses, use the cache or empty it and ask again. MAX_AHEAD is 8 now.
 Not yet run on the phone.
+
+Third try: all eight scenes ran, no crash. But only the first scene (8 blends:
+55.6 fps, Android 118) is comparable for sure. During the next ones our port
+watchdog saw waits averaging 121 ms, which was only a long queue, and put
+bimc_gpu back to 19.2 MHz until the restart; two slow but moving queues were
+then taken for hangs and the GPU was reset. The watchdog is gone (200 MHz is
+proven), and a hang is now "no fence retired for 2 s" (reset after 6 s), not
+"this wait is long". Not yet run on the phone.

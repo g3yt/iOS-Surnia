@@ -291,8 +291,7 @@ uint32_t gpu_submit_locked(struct gbo *const *ib, const uint32_t *off, const uin
 static uint32_t mb_us[5];               /* MB/s: read, write, copy (cached); WC write, WC read (mem_bench) */
 
 static void port_log(void);
-static int port_kept = -1;
-static uint32_t port_boot_cfg, port_reverted;
+static uint32_t port_boot_cfg;
 
 static void wait_stat(uint64_t d, int slow)
 {
@@ -317,13 +316,10 @@ static void wait_stat(uint64_t d, int slow)
         "GPU busy %u k cycles",
         waits, (uint32_t)((now - t_last) / 1000000u), sub - sub_last, (uint32_t)(wait_ns / 1000u / waits),
         (uint32_t)(max_ns / 1000u), slept, (uint32_t)(wait_ns / 1000000u), (uint32_t)((busy - busy_last) / 1000u));
-    if (port_kept > 0 && waits && wait_ns / waits > 80000000ull) {
-        gpu_port_cfg(port_boot_cfg);
-        port_kept = 0;
-        port_reverted = (uint32_t)(now / 1000000000ull);
-        LOG("port watchdog: waits averaged %u ms: bimc_gpu back to the boot setting (cfg %03x)",
-            (uint32_t)(wait_ns / waits / 1000000u), port_boot_cfg);
-    }
+    /* No clock change here. A watchdog put bimc_gpu back to 19.2 MHz when waits
+     * averaged over 80 ms; the speed test (2026-12-22) only had a long queue,
+     * and everything after it ran at a tenth of the memory speed. 200 MHz is
+     * proven (lab run L3, and what Android uses). */
     static int mb_said;
     if (mb_said < 3)
         port_log();
@@ -341,7 +337,8 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
 {
     if (gpu_retired(seq))
         return kIOReturnSuccess;
-    uint64_t start = gpu_now_ns();
+    uint64_t start = gpu_now_ns(), moved = start;   /* moved: when a fence last retired */
+    uint32_t seen = gpu_hw_retired();
     /* Spin 1 ms, then sleep in 1 ms steps. Run C16 spun up to 20 ms: waits
      * took as long as with sleeps (~27 ms: the GPU's own time), and the spin
      * only took a CPU from CoreAnimation and the apps. */
@@ -362,13 +359,19 @@ IOReturn gpu_wait(uint32_t seq, uint64_t deadline_ns)
         }
         if (now >= deadline_ns)
             return kIOReturnTimeout;
-        if (now - start > 2000000000ull && g.dumped_seq != seq) {
+        /* A hang is no fence retiring at all: a long queue that moves is not one. */
+        uint32_t done = gpu_hw_retired();
+        if (done != seen) {
+            seen = done;
+            moved = now;
+        }
+        if (now - moved > 2000000000ull && g.dumped_seq != seq) {
             g.dumped_seq = seq;
-            gpu_hw_dump("fence not retired after 2 s");
+            gpu_hw_dump("no fence retired for 2 s");
         }
         /* A hang: reset the GPU (gpu_hw_recover retires every fence), 4 s
          * after the report, so surniamon (every 3 s) has saved it first. */
-        if (now - start > 6000000000ull && g.reset_seq != seq) {
+        if (now - moved > 6000000000ull && g.reset_seq != seq) {
             g.reset_seq = seq;
             gpu_lock();
             if (!gpu_retired(seq))
@@ -572,7 +575,6 @@ static uint32_t port_khz[4];     /* bimc, bimc_gpu, bimc_gfx, gfx_tbu, after por
 static void port_up(void)
 {
     port_boot_cfg = gpu_port_cfg(PORT_CFG_200);
-    port_kept = 1;
     IODelay(100);
     gpu_bus_clocks(port_khz);
     LOG("GPU memory port: cfg %03x -> %03x, measured %u kHz", port_boot_cfg, PORT_CFG_200, port_khz[1]);
@@ -581,8 +583,6 @@ static void port_up(void)
 static void port_log(void)
 {
     LOG("clocks: bimc %u bimc_gpu %u bimc_gfx %u gfx_tbu %u kHz", port_khz[0], port_khz[1], port_khz[2], port_khz[3]);
-    if (port_reverted)
-        LOG("port watchdog: went back to the boot setting %u s after start", port_reverted);
 }
 
 void gpu_report(void)
