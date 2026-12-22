@@ -123,7 +123,11 @@ struct gli_view {
         struct pipe_resource *res;
     } to[4];
     unsigned to_next;
-    int no_target;          /* it did not work: readbacks */
+    struct {                /* surfaces it did not work for: readbacks for those only */
+        uint32_t sid;
+        size_t bpr;
+    } refused[4];
+    unsigned refused_next;
     double copy_ms;
     double t_begin, t_read, t_swap;     /* ms since the last timing line */
     unsigned timed;
@@ -131,6 +135,7 @@ struct gli_view {
 
 struct gli_context {
     struct st_context *st;
+    GLint row_bytes;        /* GL_UNPACK_ROW_BYTES_APPLE (rowbytes.c) */
     struct gli_share *share;
     int api;
     struct gli_view view;
@@ -603,10 +608,12 @@ EXPORT int gliCreateContextWithShared(GLIContext *out, struct gli_pixel_format *
     ((void (GLAPIENTRYP)(GLenum))gli_proc(_mesa_glapi_get_proc_offset("glEnable")))(0x92E0);  /* GL_DEBUG_OUTPUT */
     gli_fill_dispatch(dispatch);
     gli_iosurface_fill(dispatch);
+    gli_rowbytes_fill(dispatch);
     gli_timing_fill(dispatch);
     if (dispatch2) {
         gli_fill_dispatch(dispatch2);
         gli_iosurface_fill(dispatch2);
+        gli_rowbytes_fill(dispatch2);
         gli_timing_fill(dispatch2);
     }
     gli_log("context %p: GL ES %s", (void *)c, api == GLI_API_ES2 ? "2.0" : "1.1");
@@ -681,6 +688,8 @@ EXPORT int gliSetInteger(GLIContext c, GLint pname, const GLint *value)
     }
 }
 
+int *gli_row_bytes_of(GLIContext c) { return &c->row_bytes; }
+
 void *gli_share_of(GLIContext c)
 {
     return c ? (c->share ? (void *)c->share : (void *)c) : NULL;
@@ -741,8 +750,9 @@ static void cb_destroy(void *data, IOSurfaceRef s)
 
 static int cb_preflight(void *data, int a, int b, int c)
 {
-    (void)data; (void)b; (void)c;
-    return a;
+    /* 1: we would draw rotated, 2: into tiled surfaces. Neither. */
+    (void)data; (void)a; (void)b; (void)c;
+    return 0;
 }
 
 static double ms_now(void)
@@ -830,8 +840,16 @@ static GLuint target_of(GLIContext c, IOSurfaceRef s)
     for (unsigned i = 0; i < 4; i++)
         if (v->to[i].fbo && v->to[i].sid == sid)
             return v->to[i].fbo;
-    if (v->no_target || c->api != GLI_API_ES2)
+    if (c->api != GLI_API_ES2)
         return 0;
+    /* A layer's first surface can have rows the GPU cannot take (1136 wide:
+     * 4544 bytes, not a multiple of 128) while the ones after it can (4608).
+     * Giving up for good at the first one cost Geometry Dash 60 ms a frame
+     * (2026-12-22). An id comes back with other rows: both must match. */
+    size_t bpr = IOSurfaceGetBytesPerRow(s);
+    for (unsigned i = 0; i < 4; i++)
+        if (v->refused[i].sid == sid && v->refused[i].bpr == bpr)
+            return 0;
     struct view_target *t = &v->to[v->to_next++ % 4], n = { .sid = sid };
     GLint tex = 0, fb = 0;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_TEXTURE_BINDING_2D, &tex);
@@ -854,8 +872,11 @@ static GLuint target_of(GLIContext c, IOSurfaceRef s)
     struct view_target old = ok ? *t : n;
     if (ok)
         *t = n;
-    else
-        v->no_target = 1;
+    else {
+        unsigned k = v->refused_next++ % 4;
+        v->refused[k].sid = sid;
+        v->refused[k].bpr = bpr;
+    }
     if (old.fbo)
         ((void (GLAPIENTRYP)(GLsizei, const GLuint *))P("glDeleteFramebuffers"))(1, &old.fbo);
     if (old.tex)

@@ -38,6 +38,10 @@ void gli_apple_fill(void **dispatch);
 
 /* surniagl.c: the context's share group (textures are per group) */
 void *gli_share_of(GLIContext c);
+int *gli_row_bytes_of(GLIContext c);
+
+/* rowbytes.c */
+void gli_rowbytes_fill(void **dispatch);
 
 /* iosurface.c: IOSurface-backed textures (gliSetInteger 0x38e, 0x399) */
 int gli_iosurface_attach(GLIContext c, const GLint *v);

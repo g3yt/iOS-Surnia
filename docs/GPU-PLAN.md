@@ -596,3 +596,22 @@ alone can want that much (Geometry Dash: about 60 MB of main sheets). It now sit
   far it got. The four runs after it, same image, passed.
 - The stress test's times count from the driver's start; before, the time spent in
   fastboot counted too and could end the test at once.
+
+## Geometry Dash, first run (2026-12-22): about 10 fps, picture the wrong way round
+
+It opens and plays on the 256 MB pool, with a peak of 32806 pages (128 MB): it
+would not have fitted in the old 64 MB. Draw calls took 2% of the time.
+
+- **Speed:** every frame was copied twice: 60 ms in the game (glReadPixels) and
+  about 40 ms in backboardd (upload). The layer's first surface has 4544 bytes a
+  row, which the GPU cannot take (not a multiple of 128), and the engine then gave
+  up on drawing into any surface, though the later ones have 4608. Now only
+  the surface that was refused is copied. Not yet run.
+- **GL_APPLE_row_bytes** (glPixelStorei 0x8A16) was refused with
+  GL_INVALID_ENUM at the game's launch; now supported (gpu/gli/rowbytes.c). It
+  may be the black lines seen only while the game loads. Not yet run.
+- **Open: the picture is backwards and upside down** against the side Notification
+  Center comes from. Ruled out: gliSetInteger 0x399 (never asked for on an imported
+  surface), window properties 0x10 (pixel format only, no rotation). The game
+  allows both landscape directions. Next: a photo, to tell a half turn from a mirror
+  image.
