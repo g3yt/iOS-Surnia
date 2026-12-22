@@ -237,6 +237,13 @@
  * Power-key (KPDPWR) stage-2 reset, done by the PMIC itself: works even when
  * the CPU or the bus is hung (qpnp-power-on.c register map).
  */
+/* The PMIC's own watchdog (qpnp-power-on.c), used by unattended stress tests:
+ * it resets the phone even when both cores are dead. Seconds; then PET. */
+#define PON_WD_S1_TIMER         (PON_BASE + 0x54u)
+#define PON_WD_S2_TIMER         (PON_BASE + 0x55u)
+#define PON_WD_S2_CNTL          (PON_BASE + 0x56u)  /* [3:0] reset type */
+#define PON_WD_S2_CNTL2         (PON_BASE + 0x57u)  /* bit 7: enable */
+#define PON_WD_PET              (PON_BASE + 0x58u)
 #define PON_KPDPWR_S1_TIMER     (PON_BASE + 0x40u)  /* [3:0] index into s1 delays */
 #define PON_KPDPWR_S2_TIMER     (PON_BASE + 0x41u)  /* [2:0] index into s2 delays */
 #define PON_KPDPWR_S2_CNTL      (PON_BASE + 0x42u)  /* [3:0] reset type */

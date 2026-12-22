@@ -756,7 +756,10 @@
 # (0x80083900), which cleans every data cache level by set/way before the wfi,
 # so DRAM holds the kernel's state whenever a CPU is idle. Source:
 # patches/hooks/idleclean.s.
-0x8007cb30 eb00297b eb001b72  bl wfi_helper -> bl idleclean
+# 2026-12-22: no longer called. The runs above showed no use for it, /pram and
+# ramoops are written uncached, and set/way cleans on two live Cortex-A53 r0p0
+# cores are what errata 826319/827319 warn about (tools/a53clean.py).
+# 0x8007cb30 eb00297b eb001b72  bl wfi_helper -> bl idleclean
 0x80083900 00000000 e92d4fff
 0x80083904 00000000 f57ff05f
 0x80083908 00000000 ee300f30

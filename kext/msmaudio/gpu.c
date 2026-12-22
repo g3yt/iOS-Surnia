@@ -924,12 +924,19 @@ static void recorder(void *arg, int wr)
 #include "stress.c"
 #endif
 
+#ifdef GSTRESS
+#include "gpustress.c"
+#endif
+
 void gpu_recorder_start(void)
 {
     void *th = 0;
     kernel_thread_start(recorder, 0, &th);
 #ifdef STRESS
     st_start();
+#endif
+#ifdef GSTRESS
+    gs_start();
 #endif
 }
 

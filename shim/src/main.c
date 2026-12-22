@@ -1067,6 +1067,7 @@ void shim_main(const struct boot_entry *be)
     /* From here on, any reset that keeps IMEM lands in fastboot, not Android. */
     soc_arm_restart_reason(RESTART_REASON_BOOTLOADER);
     uint32_t wdt_en = wdt_disable();
+    pmic_update(PM8916_SID_0, PON_WD_S2_CNTL2, PON_S2_ENABLE, 0);    /* a stress test's (gpustress.c) */
 
     plog_init(&plog, (void *)(uintptr_t)PLOG_BASE, PLOG_LOG_SIZE);
     log_init(&plog);

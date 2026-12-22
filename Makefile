@@ -214,9 +214,10 @@ $(OUT)/msmfb.kext: $(OUT)/msmfb.elf tools/mkkext.py
 	$(PYTHON) -I tools/mkkext.py $< $@ $(OUT)/msmfb.json
 $(OUT)/kernelcache.msmfb: $(N94)/kernelcache.patched $(OUT)/msmfb.kext tools/kextinject.py
 	$(PYTHON) -I tools/kextinject.py $(N94)/kernelcache.patched $(OUT)/msmfb.kext $(OUT)/msmfb.json -o $@
-$(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/kextinject.py
+$(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/kextinject.py tools/a53clean.py
 	$(PYTHON) -I tools/kextinject.py --kext audio $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext \
 	    $(OUT)/msmaudio.json -o $@
+	$(if $(PLAIN_CLEANS),,$(PYTHON) -I tools/a53clean.py $@)
 
 # ---- the audio kext (kext/msmaudio): a second kext, in AppleD1881PMU's slot ----
 # (0x18000 bytes; the first slot is full). Built like the one above, with
@@ -234,7 +235,7 @@ AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x8073
 $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
-	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) $(if $(GSTRESS),-DGSTRESS=$(GSTRESS)u) $(if $(DEAD),-DGSTRESS_DEAD=$(DEAD)u) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
 # GPU stage G0b: the Adreno 306 CP microcode (linux-firmware qcom/a300_*.fw),
 # embedded as a generated header. fw/ is never committed: `make gpufw` fetches it.
 GPU_FW := fw/gpu/a300_pm4.fw fw/gpu/a300_pfp.fw
