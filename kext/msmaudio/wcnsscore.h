@@ -28,7 +28,13 @@
 /* The calibration file, from the shim: behind the firmware's 0x5e0000 bytes, in
  * the same reserved 6 MB. Word 0: its length; then the bytes. */
 #define WCN_NV            0x8c2e0000u
-#define WCN_NV_MAX        0x10000u
+#define WCN_NV_MAX        0x8000u
+/* A network to join, in a test image only (payload file wcnss.net): 72 bytes,
+ * WCN_NET_MAGIC, the name's length (a word), the name (32), its PMK (32).
+ * Wiped by the kext once read; never logged. */
+#define WCN_NET           (WCN_NV + WCN_NV_MAX)
+#define WCN_NET_LEN       72u
+#define WCN_NET_MAGIC     0x54454e57u   /* "WNET" */
 
 #define WCN_EFORMAT  (-1)   /* not a split 32-bit ELF image */
 #define WCN_EHASH    (-2)   /* no hash segment, or not in the .mdt */

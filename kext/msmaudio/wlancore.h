@@ -55,9 +55,68 @@ struct wlan_frame { uint32_t off, len; int rssi; uint8_t channel; };    /* chann
 int wlan_rx(const uint32_t bd[WLAN_BD_WORDS], struct wlan_frame *f);
 
 enum { WLAN_OPEN, WLAN_WEP, WLAN_WPA, WLAN_WPA2, WLAN_WPA3, WLAN_ENTERPRISE };
-struct wlan_bss { uint8_t bssid[6], channel, security, ssid_len; char ssid[33]; int rssi; };
+struct wlan_bss {
+    uint8_t bssid[6], channel, security, ssid_len;
+    char ssid[33];
+    int rssi;
+    uint16_t interval, caps;
+    uint8_t dtim, group_cipher;         /* 4: CCMP, 2: TKIP, 0: not told */
+};
 /* A beacon or probe response to its network; -1 for anything else. ssid gets
  * '?' for unprintable bytes (for the log). */
 int wlan_beacon(const uint8_t *fr, uint32_t len, struct wlan_bss *b);
+
+/*
+ * Joining. No 802.11n yet: b/g rates, so 54 Mbit/s at most, and no QoS.
+ */
+#define WLAN_CONFIG_STA   12u
+#define WLAN_CONFIG_BSS   16u
+#define WLAN_JOIN         20u
+#define WLAN_SET_BSSKEY   24u
+#define WLAN_SET_STAKEY   26u
+#define WLAN_CH_SWITCH    42u
+#define WLAN_SET_LINK     44u
+#define WLAN_LINK_IDLE      0u
+#define WLAN_LINK_PREASSOC  1u
+#define WLAN_LINK_POSTASSOC 2u
+
+struct wlan_link {
+    struct wlan_bss ap;
+    uint8_t self[6];
+    uint8_t self_sta, self_dpu;                 /* from ADD_STA_SELF's answer */
+    uint8_t bss, bss_sta, bss_dpu, sign;        /* from CONFIG_BSS's and CONFIG_STA's */
+    uint8_t joined, encrypted;                  /* association done; pairwise key in place */
+    uint16_t aid;
+};
+uint32_t wlan_switch_req(uint8_t *out, const struct wlan_link *l);
+uint32_t wlan_link_req(uint8_t *out, const struct wlan_link *l, uint32_t state);
+uint32_t wlan_join_req(uint8_t *out, const struct wlan_link *l);
+uint32_t wlan_config_bss_req(uint8_t *out, const struct wlan_link *l);
+uint32_t wlan_config_sta_req(uint8_t *out, const struct wlan_link *l);
+uint32_t wlan_sta_key_req(uint8_t *out, const struct wlan_link *l, const uint8_t key[16]);
+uint32_t wlan_bss_key_req(uint8_t *out, const struct wlan_link *l, uint8_t id, const uint8_t key[16]);
+
+/* Frames to send, each returning its length. */
+uint32_t wlan_auth(uint8_t *f, const struct wlan_link *l);
+uint32_t wlan_assoc(uint8_t *f, const struct wlan_link *l, const uint8_t *rsn, uint32_t rsn_len);
+uint32_t wlan_deauth(uint8_t *f, const struct wlan_link *l);
+uint32_t wlan_data(uint8_t *f, const struct wlan_link *l, const uint8_t to[6], uint16_t ethertype, const uint8_t *d,
+                   uint32_t n);
+/* A received data frame's payload behind its SNAP header; -1: none. */
+int wlan_payload(const uint8_t *f, uint32_t len, uint16_t *ethertype, uint32_t *at);
+
+/* The transmit rings: each frame is two descriptors, one for a 40-byte header
+ * (here already in the engine's byte order), one for the frame. */
+#define WLAN_TXBD_WORDS 10u
+struct dxe_tx { uint32_t reg, idle, ctrl_bd, ctrl_frame, ch_ctl; };
+extern const struct dxe_tx dxe_tx_data, dxe_tx_mgmt;
+#define DXE_TX_QUEUE 0x17u
+void wlan_txbd(uint32_t bd[WLAN_TXBD_WORDS], const struct wlan_link *l, const uint8_t *f, uint32_t len);
+
+#define WLAN_DHCP_LEN 328u
+/* A whole IP packet asking for an address; bcast: the answer to everyone. */
+uint32_t wlan_dhcp_discover(uint8_t *p, const uint8_t self[6], uint32_t xid, int bcast);
+/* An offer to us: 0 and the address, the server and the router (0: not told). */
+int wlan_dhcp_offer(const uint8_t *p, uint32_t len, const uint8_t self[6], uint32_t xid, uint8_t ip[4], uint8_t router[4]);
 
 #endif

@@ -96,6 +96,9 @@ int wcnss_stage(uint32_t payload_base, uint32_t payload_size)
         k_memcpy((void *)(uintptr_t)(WCN_NV + 4u), e.data, e.size);
         writel(e.size, WCN_NV);
     }
+    writel(0, WCN_NET);
+    if (!payload_find(&pl, "wcnss.net", &e) && e.crc_ok && e.size == WCN_NET_LEN)
+        k_memcpy((void *)(uintptr_t)WCN_NET, e.data, e.size);
     writel(WCN_STAGED_MAGIC, WCN_STAGED);
     klog(CON_GOOD, "wcnss: %u segments staged, entry %08x\n", p.n, p.entry);
     return 0;

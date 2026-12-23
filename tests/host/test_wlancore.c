@@ -65,6 +65,25 @@ int main(void)
     v[8] = 0xff; v[9] = 0xff; n = beacon(f, "a", 1, v, 22); CHECK(!wlan_beacon(f, n, &b) && b.security == WLAN_WPA2);
     n = beacon(f, "a", 1, wpa, sizeof wpa); CHECK(!wlan_beacon(f, n, &b) && b.security == WLAN_WPA);
     f[0] = 0x40; CHECK(wlan_beacon(f, n, &b));
+    /* a DHCP request out, and an offer made from it back in */
+    struct wlan_link k;
+    uint8_t p[600], q[700], ip[4], gw[4];
+    uint32_t at, sum = 0;
+    uint16_t et;
+    memset(&k, 0, sizeof k);
+    memcpy(k.self, "\x02SURN\x01", 6);
+    CHECK(wlan_dhcp_discover(p, k.self, 0x12345678, 1) == 328 && p[2] * 256 + p[3] == 328 && p[24] * 256 + p[25] == 308);
+    for (int i = 0; i < 20; i += 2) sum += p[i] * 256u + p[i + 1];
+    CHECK((sum & 0xffff) + (sum >> 16) == 0xffff);
+    CHECK(wlan_dhcp_offer(p, 328, k.self, 0x12345678, ip, gw));
+    p[21] = 67; p[23] = 68; p[28] = 2; memcpy(p + 44, "\xc0\xa8\1\x32", 4);
+    memcpy(p + 28 + 240, "\x35\1\2\3\4\xc0\xa8\1\1\xff", 10);
+    CHECK(!wlan_dhcp_offer(p, 328, k.self, 0x12345678, ip, gw) && ip[3] == 50 && gw[3] == 1);
+    CHECK(wlan_dhcp_offer(p, 328, k.self, 0x12345679, ip, gw));
+    for (uint32_t l = 0; l < 328; l++) { memcpy(q + sizeof q - l, p, l); wlan_dhcp_offer(q + sizeof q - l, l, k.self, 0x12345678, ip, gw); }
+    n = wlan_data(q, &k, k.self, 0x0800, p, 328);
+    CHECK(n == 360 && q[0] == 8 && q[1] == 1 && wlan_payload(q, n, &et, &at));      /* ours: not from the network */
+    q[1] = 2; CHECK(!wlan_payload(q, n, &et, &at) && et == 0x0800 && at == 32);
     /* junk of every length: no reading past the end (address sanitizer) */
     uint32_t x = 1;
     for (int k = 0; k < 200000; k++) {

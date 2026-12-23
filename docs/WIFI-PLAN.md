@@ -1,7 +1,7 @@
 # Wi-Fi and Bluetooth: plan (started 2026-12-22)
 
-**State: a Wi-Fi scan works (2026-12-22, run wscan1: 34 beacons, 14 networks on
-channels 1-13); nothing of iOS uses it yet.** Facts are from the stock device tree
+**State: the phone joins a WPA2 network and is offered an address by DHCP, encrypted
+both ways (2026-12-22, run wjoin1, a test image); nothing of iOS uses it yet.** Facts are from the stock device tree
 (board 0x46/0x8300), the stock firmware package and mainline Linux v6.6.
 
 ## The hardware
@@ -47,13 +47,20 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
    INIT_SCAN, 120 ms of listening a channel, FINISH_SCAN. All status 0, no frame
    dropped. Beacons arrive on the high ring (channel 3, queue 4). DXE is at
    0x0a202000, CCU at 0x0a204000.
+8. Join (`wlan.c`; messages compared byte for byte with Linux's structures; `wpa.c`
+   tested against RFC vectors and an access-point side in Python): CH_SWITCH, SET_LINK
+   preassoc, JOIN, CONFIG_BSS; open authentication; association; SET_LINK postassoc,
+   CONFIG_BSS + CONFIG_STA; the 4-way handshake; both again with CCMP, SET_STAKEY,
+   SET_BSSKEY; DHCP discover, offer. Transmit: two descriptors a frame, header and
+   frame, queue 0x17, control register written each time. The network comes from the
+   payload file wcnss.net (WCNNET=, never in the repository): name and PMK, worked
+   out on the Mac from fw/wifi.conf and wiped after reading.
+   Limits: 2.4 GHz scan, b/g rates (54 Mbit/s at most), WPA2 with AES only, a made-up
+   address, polled rings, no reconnecting, no power saving.
 
 ## Next
 
-- **Joining a WPA2 network** (test image first): the transmit rings, open
-  authentication and association, CONFIG_BSS/CONFIG_STA, the 4-way handshake,
-  SET_STAKEY/SET_BSSKEY. The PMK can be worked out on the Mac.
-- **Then an ordinary network interface**: the kernelcache has ifnet_allocate,
+- **An ordinary network interface**: the kernelcache has ifnet_allocate,
   ifnet_attach, ifnet_input and ether_ioctl, so an Ethernet-like en0 with DHCP may do
   before (or instead of) IO80211Family. Not tried. Settings' Wi-Fi page needs the latter.
 

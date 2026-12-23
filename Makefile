@@ -230,7 +230,7 @@ $(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/
 # kext/msmfb's kern.h and link script; it imports from the kernel only.
 AUDIO_BASE := 0x80ae9000
 AUDIO_DIR  := kext/msmaudio
-AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c import.c $(if $(WCN),wcnsscore.c wlancore.c)
+AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c import.c $(if $(WCN),wcnsscore.c wlancore.c wpa.c)
 AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
 # IOAudio2Family 1.0 (no symbol table): IOAudio2Device's gMetaClass, vtable
 # symbol and constructor, and the family's format/stream dictionary builders
@@ -320,6 +320,11 @@ $(OUT)/host/test_wlancore: tests/host/test_wlancore.c kext/msmaudio/wlancore.c k
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -fsanitize=address,undefined \
 	    -fno-sanitize-recover=all -Ikext/msmaudio tests/host/test_wlancore.c kext/msmaudio/wlancore.c -o $@
 
+$(OUT)/host/test_wpa: tests/host/test_wpa.c tests/host/wpa_vectors.h kext/msmaudio/wpa.c kext/msmaudio/wpa.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ikext/msmaudio -Itests/host tests/host/test_wpa.c kext/msmaudio/wpa.c -o $@
+
 $(OUT)/host/test_pixconv: tests/host/test_pixconv.c gpu/gli/pixconv.h
 	mkdir -p $(OUT)/host
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Igpu/gli $< -o $@
@@ -336,7 +341,7 @@ $(OUT)/host/test_aes: tests/host/test_aes.c $(KEXT_DIR)/aes.c $(KEXT_DIR)/aes.h
 
 test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/host/test_fbcore $(OUT)/host/test_sdcore \
       $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore \
-      $(OUT)/host/test_wcnsscore $(OUT)/host/test_wlancore $(OUT)/host/test_pixconv
+      $(OUT)/host/test_wcnsscore $(OUT)/host/test_wlancore $(OUT)/host/test_wpa $(OUT)/host/test_pixconv
 	$(PYTHON) -I tests/make_fixtures.py $(OUT)/host
 	$(OUT)/host/test_host $(OUT)/host
 	$(OUT)/host/test_mon
@@ -350,6 +355,7 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
 	$(OUT)/host/test_pixconv
 	$(OUT)/host/test_wcnsscore $(wildcard fw/wcnss/wcnss.mdt)
 	$(OUT)/host/test_wlancore
+	$(OUT)/host/test_wpa
 	$(PYTHON) -I tests/test_tools.py
 
 # GCC's arm-none-eabi uint32_t is `unsigned long`, which trips -Wformat on
@@ -399,7 +405,8 @@ $(OUT)/payload.bin: $(CONFIG) tools/mkpayload.py $(if $(KERNEL),$(OUT)/kernel.lz
 	printf 'surnia shim %s\n' '$(VERSION)' > $(OUT)/build-info
 	$(PYTHON) -I tools/mkpayload.py -o $@ config=$(CONFIG) build-info=$(OUT)/build-info $(PAYLOAD_XNU) \
 	    $(foreach f,$(if $(WCNSS),$(wildcard $(WCNSS)/wcnss.mdt $(WCNSS)/wcnss.b[0-9][0-9])),$(notdir $(f))=$(f)) \
-	    $(if $(WCNSS),$(addprefix wcnss.nv=,$(wildcard $(WCNSS)/WCNSS_qcom_wlan_nv.bin)))
+	    $(if $(WCNSS),$(addprefix wcnss.nv=,$(wildcard $(WCNSS)/WCNSS_qcom_wlan_nv.bin))) \
+	    $(if $(WCNNET),wcnss.net=$(WCNNET))
 
 # Decrypt + patch the iOS 6.1.3 iPhone4,1 kernel and device tree into fw/n94
 # (gitignored). IPSW = the restore .ipsw, KEYS = ipsw.me v4 keys JSON.
