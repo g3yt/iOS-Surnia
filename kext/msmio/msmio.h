@@ -1,0 +1,34 @@
+/* The third kext (org.surnia.driver.MSMIO): sensors and vibrator. */
+#ifndef MSMIO_H
+#define MSMIO_H
+
+#include <stdint.h>
+
+#define MSMIO_BUNDLE_ID "org.surnia.driver.MSMIO"
+
+/* linked by address from the display kext (kext/msmfb) */
+int spmi_read(uint8_t sid, uint16_t addr, uint8_t *val);
+int spmi_write(uint8_t sid, uint16_t addr, uint8_t val);
+uint32_t msm_readl(uint32_t phys);
+void msm_writel(uint32_t v, uint32_t phys);
+
+/* ---- hub.c: the sensor hub's thread ---- */
+enum { SENS_ACCEL = 1, SENS_ALS = 2, SENS_PROX = 3 };
+/* A sensor's report interval in microseconds, 0 = off. From any thread. */
+void hub_set_interval(int kind, uint32_t us);
+void hub_start(void);
+
+/* ---- sens.c: the IOHIDEventService devices (MSMSensor) ---- */
+void sens_meta_init(void);
+void sens_meta_fini(void);
+void sens_accel(const int32_t xyz[3]);      /* g, 16.16 */
+void sens_lux(uint32_t lux);
+void sens_prox(int near);
+/* A number in the sensor's registry entry, for looking at from outside. */
+void sens_note(int kind, const char *key, uint32_t v);
+
+/* ---- vib.c: the vibrator (MSMVibrator) ---- */
+void vib_meta_init(void);
+void vib_meta_fini(void);
+
+#endif

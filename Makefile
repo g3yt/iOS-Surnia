@@ -229,9 +229,11 @@ $(OUT)/msmfb.kext: $(OUT)/msmfb.elf tools/mkkext.py
 	$(PYTHON) -I tools/mkkext.py $< $@ $(OUT)/msmfb.json
 $(OUT)/kernelcache.msmfb: $(N94)/kernelcache.patched $(OUT)/msmfb.kext tools/kextinject.py
 	$(PYTHON) -I tools/kextinject.py $(N94)/kernelcache.patched $(OUT)/msmfb.kext $(OUT)/msmfb.json -o $@
-$(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/kextinject.py tools/a53clean.py
+$(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext $(OUT)/msmio.kext tools/kextinject.py tools/a53clean.py
 	$(PYTHON) -I tools/kextinject.py --kext audio $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext \
-	    $(OUT)/msmaudio.json -o $@
+	    $(OUT)/msmaudio.json -o $(OUT)/kernelcache.audio
+	$(PYTHON) -I tools/kextinject.py --kext io $(OUT)/kernelcache.audio $(OUT)/msmio.kext \
+	    $(OUT)/msmio.json -o $@
 	$(if $(PLAIN_CLEANS),,$(PYTHON) -I tools/a53clean.py $@)
 
 # ---- the audio kext (kext/msmaudio): a second kext, in AppleD1881PMU's slot ----
@@ -280,6 +282,34 @@ $(OUT)/msmaudio.elf: $(AUDIO_OBJS) $(OUT)/audio/imports.ld $(KEXT_DIR)/kext.ld
 	    $(KEXT_LIBGCC) $(OUT)/audio/imports.ld -o $@
 $(OUT)/msmaudio.kext: $(OUT)/msmaudio.elf tools/mkkext.py
 	$(PYTHON) -I tools/mkkext.py $< $@ $(OUT)/msmaudio.json
+
+# ---- the third kext (kext/msmio): sensors, vibrator; in AppleVXE380's slot ----
+# (0x6f000 bytes). Built like the audio kext. The extra addresses are
+# IOHIDFamily's, which has no symbol table (kext/msmio/sens.c says from where).
+IO_BASE := 0x80c42000
+IO_DIR  := kext/msmio
+IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c
+IO_OBJS := $(addprefix $(OUT)/io/,$(IO_C:.c=.o))
+IO_EXTRA := AppleEmbeddedHIDEventService_gMetaClass=0x8050ab90 AppleEmbeddedHIDEventService_vtable=0x80508660 \
+            AppleEmbeddedHIDEventService_ctor=0x80501fa5 IOHIDEvent_light=0x805003f5 IOHIDEvent_prox=0x8050047d
+IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel
+$(OUT)/io:
+	mkdir -p $@
+$(OUT)/io/%.o: $(IO_DIR)/%.c $(wildcard $(IO_DIR)/*.h) $(KEXT_DIR)/kern.h $(INC)/soc.h Makefile | $(OUT)/io
+	$(CC) $(KEXT_CFLAGS) -Os -I$(IO_DIR) -c $< -o $@
+$(OUT)/io/imports.ld: $(IO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf tools/fbsyms.py
+	$(NM) -u $(IO_OBJS) > $(OUT)/io/undefined.txt
+	$(NM) --defined-only $(IO_OBJS) > $(OUT)/io/defined.txt
+	$(NM) $(OUT)/msmfb.elf > $(OUT)/io/fbsyms.txt
+	$(PYTHON) -I tools/fbsyms.py $(OUT)/io/fbsyms.txt $(IO_FB_SYMS) > $(OUT)/io/fbsyms.args
+	$(PYTHON) -I tools/kimports.py $(N94)/kernelcache.patched $(OUT)/io/undefined.txt \
+	    $(OUT)/io/defined.txt $@ $(IO_EXTRA) `cat $(OUT)/io/fbsyms.args`
+$(OUT)/msmio.elf: $(IO_OBJS) $(OUT)/io/imports.ld $(KEXT_DIR)/kext.ld
+	$(CC) $(KEXT_CFLAGS) -static -Wl,--defsym=KEXT_BASE=$(IO_BASE) -T $(KEXT_DIR)/kext.ld \
+	    -Wl,--no-warn-rwx-segments -Wl,--no-enum-size-warning -Wl,-Map=$(OUT)/msmio.map $(IO_OBJS) \
+	    $(KEXT_LIBGCC) $(OUT)/io/imports.ld -o $@
+$(OUT)/msmio.kext: $(OUT)/msmio.elf tools/mkkext.py
+	$(PYTHON) -I tools/mkkext.py $< $@ $(OUT)/msmio.json
 
 # ---- host tests ----
 HOST_SRC := $(addprefix $(SRC)/,lib.c fdt.c memmap.c fb.c font8x8.c console.c plog.c payload.c mdp_pick.c \
@@ -335,6 +365,16 @@ $(OUT)/host/test_btcore: tests/host/test_btcore.c kext/msmaudio/btcore.c kext/ms
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -Ikext/msmaudio tests/host/test_btcore.c kext/msmaudio/btcore.c -o $@
 
+$(OUT)/host/test_hubcore: tests/host/test_hubcore.c kext/msmio/hubcore.c kext/msmio/hubcore.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ikext/msmio tests/host/test_hubcore.c kext/msmio/hubcore.c -o $@
+
+$(OUT)/host/test_vibcore: tests/host/test_vibcore.c kext/msmio/vibcore.c kext/msmio/vibcore.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ikext/msmio tests/host/test_vibcore.c kext/msmio/vibcore.c -o $@
+
 $(OUT)/host/test_wlancore: tests/host/test_wlancore.c kext/msmaudio/wlancore.c kext/msmaudio/wlancore.h
 	mkdir -p $(OUT)/host
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -fsanitize=address,undefined \
@@ -362,7 +402,7 @@ $(OUT)/host/test_aes: tests/host/test_aes.c $(KEXT_DIR)/aes.c $(KEXT_DIR)/aes.h
 test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/host/test_fbcore $(OUT)/host/test_sdcore \
       $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore \
       $(OUT)/host/test_wcnsscore $(OUT)/host/test_wlancore $(OUT)/host/test_a80211 $(OUT)/host/test_wpa $(OUT)/host/test_pixconv \
-      $(OUT)/host/test_btcore
+      $(OUT)/host/test_btcore $(OUT)/host/test_hubcore $(OUT)/host/test_vibcore
 	$(PYTHON) -I tests/make_fixtures.py $(OUT)/host
 	$(OUT)/host/test_host $(OUT)/host
 	$(OUT)/host/test_mon
@@ -378,6 +418,8 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
 	$(OUT)/host/test_wlancore
 	$(OUT)/host/test_a80211
 	$(OUT)/host/test_btcore
+	$(OUT)/host/test_hubcore
+	$(OUT)/host/test_vibcore
 	$(OUT)/host/test_wpa
 	$(PYTHON) -I tests/test_tools.py
 

@@ -427,6 +427,8 @@ OTHER_KEXT = ('<dict><key>CFBundleIdentifier</key><string>com.apple.iokit.IOSurf
 
 
 class KextToolTests(unittest.TestCase):
+    FB = kextinject.KEXTS["msmfb"]
+
     def xml(self, *kexts):
         return "<dict><key>_PrelinkInfoDictionary</key><array>" + "".join(kexts) + "</array></dict>"
 
@@ -436,7 +438,7 @@ class KextToolTests(unittest.TestCase):
     def test_inject_replaces_executable_and_entry(self):
         k = fake_kernel(self.xml(OTHER_KEXT, OLD_KEXT))
         img = b"\xFE\xED\xFA\xCE" + bytes(0x2000 - 4)
-        out, load, room = kextinject.inject(k, img, self.info(), "com.apple.driver.AppleH4PCLCD")
+        out, load, room = kextinject.inject(k, img, self.info(), self.FB, "com.apple.driver.AppleH4PCLCD")
         self.assertEqual((load, room), (0x80010000, 0x3000))
         self.assertEqual(out[0x1000:0x3000], img)
         self.assertEqual(out[0x3000:0x4000], bytes(0x1000))        # rest of the old range zeroed
@@ -445,7 +447,7 @@ class KextToolTests(unittest.TestCase):
         _, size, off = struct.unpack_from("<III", out, so + 32)
         xml = out[off:off + size].rstrip(b"\0").decode()
         self.assertNotIn("AppleH4PCLCD", xml)
-        self.assertIn(kextinject.BUNDLE_ID, xml)
+        self.assertIn(self.FB["bundle"], xml)
         self.assertIn('<key>_PrelinkKmodInfo</key><integer size="64">0x80011000</integer>', xml)
         self.assertEqual(xml.count("<key>IOClass</key><string>AppleCLCD</string>"), 1)
         self.assertEqual(xml.count("<key>IOClass</key><string>MSMSDHC</string>"), 2)
@@ -463,21 +465,34 @@ class KextToolTests(unittest.TestCase):
         self.assertEqual(m.segs["__PRELINK_INFO"]["filesize"], size)
         self.assertTrue(xml.startswith("<dict>") and xml.endswith("</dict>"))
 
+    def test_inject_entry_named_in_its_personality(self):
+        # AppleVXE380's personality repeats the bundle's name inside the entry
+        name = "<key>CFBundleIdentifier</key><string>com.apple.driver.AppleH4PCLCD</string>"
+        inner = "<key>IOKitPersonalities</key><dict><key>x</key><dict>%s</dict></dict>" % name
+        kext = OLD_KEXT.replace(name, name + inner, 1)
+        self.assertEqual(kext.count(name), 2)
+        k = fake_kernel(self.xml(OTHER_KEXT, kext))
+        out, _, _ = kextinject.inject(k, bytes(0x2000), self.info(), self.FB, "com.apple.driver.AppleH4PCLCD")
+        self.assertNotIn(b"AppleH4PCLCD", bytes(out))
+        with self.assertRaises(SystemExit):        # two entries of that name
+            kextinject.inject(fake_kernel(self.xml(OLD_KEXT, OLD_KEXT)), bytes(0x2000), self.info(), self.FB,
+                              "com.apple.driver.AppleH4PCLCD")
+
     def test_inject_refusals(self):
         k = fake_kernel(self.xml(OTHER_KEXT, OLD_KEXT))
         rep = "com.apple.driver.AppleH4PCLCD"
         with self.assertRaises(SystemExit):        # too big
-            kextinject.inject(k, bytes(0x4000), self.info(0x4000), rep)
+            kextinject.inject(k, bytes(0x4000), self.info(0x4000), self.FB, rep)
         with self.assertRaises(SystemExit):        # linked elsewhere
-            kextinject.inject(k, bytes(0x2000), dict(self.info(), load_addr=0x80020000), rep)
+            kextinject.inject(k, bytes(0x2000), dict(self.info(), load_addr=0x80020000), self.FB, rep)
         with self.assertRaises(SystemExit):        # another kernel build
             kextinject.inject(fake_kernel(self.xml(OTHER_KEXT, OLD_KEXT), uuid="00" * 16),
-                              bytes(0x2000), self.info(), rep)
+                              bytes(0x2000), self.info(), self.FB, rep)
         with self.assertRaises(SystemExit):        # an ID the rest of the XML refers to
             shared = OLD_KEXT + '<dict><key>a</key><integer IDREF="7"/></dict>'
-            kextinject.inject(fake_kernel(self.xml(OTHER_KEXT, shared)), bytes(0x2000), self.info(), rep)
+            kextinject.inject(fake_kernel(self.xml(OTHER_KEXT, shared)), bytes(0x2000), self.info(), self.FB, rep)
         with self.assertRaises(SystemExit):        # not there
-            kextinject.inject(k, bytes(0x2000), self.info(), "com.example.none")
+            kextinject.inject(k, bytes(0x2000), self.info(), self.FB, "com.example.none")
 
     def test_kimports_reads_symtab_with_thumb_bit(self):
         k = fake_kernel(self.xml(OTHER_KEXT), syms=[("_IOLog", 0x8023eac8, True), ("_bzero", 0x80087fc0, False)])
@@ -498,7 +513,7 @@ class KextToolTests(unittest.TestCase):
         self.assertLessEqual(info["size"], 0xe000)
         self.assertEqual(struct.unpack_from("<7I", image, 0)[:4], (0xFEEDFACE, 12, 9, 11))
         k = info["kmod_info"] - info["load_addr"]
-        self.assertEqual(image[k + 12:k + 12 + 64].split(b"\0")[0], kextinject.BUNDLE_ID.encode())
+        self.assertEqual(image[k + 12:k + 12 + 64].split(b"\0")[0], self.FB["bundle"].encode())
         # address/size/hdr_size as kextcache sets them; the kernel reads the
         # kext's Mach-O header through address (run 53 faulted on 0)
         self.assertEqual(struct.unpack_from("<III", image, k + 0x94), (info["load_addr"], info["size"], 0))

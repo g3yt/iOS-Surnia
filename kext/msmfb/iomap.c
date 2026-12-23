@@ -57,7 +57,7 @@ static struct window windows[] = {
 
 /* SPMI channel pages, mapped on demand. */
 #define SPMI_REGION_SIZE 0x01000000u
-#define NPAGES 16
+#define NPAGES 24     /* msmio (kext/msmio) adds the vibrator's */
 static struct { uint32_t phys, va; } pages[NPAGES];
 static void *page_lock;
 static void *spmi_mtx; /* shim/src/spmi.c, built with -DSPMI_LOCKED */

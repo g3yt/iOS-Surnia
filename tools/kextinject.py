@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Put the MSM8916 kext (display, SD/eMMC, software AES) into the iOS 6.1.3 N94 kernelcache.
 
-    kextinject.py KERNELCACHE KEXT.macho KEXT.json -o OUT [--kext msmfb|audio] [--replace BUNDLE_ID]
+    kextinject.py KERNELCACHE KEXT.macho KEXT.json -o OUT [--kext msmfb|audio|io] [--replace BUNDLE_ID]
 
 The kernelcache's __PRELINK_TEXT is full (its last kext ends at the
 segment's end), so the kext takes the place of a prelinked kext that cannot
@@ -23,6 +23,10 @@ hold up the IOResources matching thread), and MSMTouch, the touchscreen.
 the MSMAudio IOAudio2Device), in place of com.apple.driver.AppleD1881PMU (the
 N94 PMU driver: its device tree node is disabled by the shim, and no kext
 lists it as a library), with two personalities on IOResources: MSMAudio ("Codec") and MSMAudio-Voice.
+
+--kext io puts the third, org.surnia.driver.MSMIO (kext/msmio: the sensors
+and the vibrator), in place of com.apple.driver.AppleVXE380, the A5's video
+encoder.
 
 The kext's classes descend from IOMobileFramebuffer, IOBlockStorageDevice
 and IOAESAccelerator, whose addresses inside kexts without symbol tables
@@ -73,6 +77,16 @@ KEXTS = {
                        # The Adreno 306 (kext/msmaudio/gpusvc.c), sharing this kext's slot.
                        ("MSMGPU", "MSMGPU", "", "IOKit")],
     ),
+    "io": dict(
+        bundle="org.surnia.driver.MSMIO",  # = MSMIO_BUNDLE_ID, kext/msmio/msmio.h
+        executable="MSMIO",
+        replace="com.apple.driver.AppleVXE380",
+        libraries=KPI + [("com.apple.iokit.IOHIDFamily", "1.4")],
+        personalities=[("MSMSensor", "MSMSensor-" + name,
+                        '<key>msm-sensor</key><integer size="32">0x%x</integer>' % kind, "IOKit")
+                       for kind, name in ((1, "Accelerometer"), (2, "Light"), (3, "Proximity"))] +
+        [("MSMVibrator", "MSMVibrator", "", "IOKit")],
+    ),
 }
 
 
@@ -107,11 +121,19 @@ class MachO:
 
 
 def dict_span(xml, bundle_id):
-    """Start and end of the <dict> whose CFBundleIdentifier is bundle_id."""
+    """Start and end of the kext's entry: the one <dict> that has bundle_id as
+    its CFBundleIdentifier and says where the executable is. (A personality
+    inside the entry can name the bundle too.)"""
     key = "<key>CFBundleIdentifier</key><string>%s</string>" % bundle_id
-    i = xml.find(key)
-    if i < 0 or xml.find(key, i + 1) >= 0:
+    spans = [enclosing_dict(xml, m.start()) for m in re.finditer(re.escape(key), xml)]
+    spans = [s for s in spans if "<key>_PrelinkExecutableLoadAddr</key>" in xml[s[0]:s[1]]]
+    if len(spans) != 1:
         raise SystemExit("bundle %s not found exactly once in __PRELINK_INFO" % bundle_id)
+    return spans[0]
+
+
+def enclosing_dict(xml, i):
+    """Start and end of the innermost <dict> around position i."""
     depth = 0
     start = None
     for m in reversed(list(re.finditer(r"<dict[^>]*?/>|<dict[^>]*>|</dict>", xml[:i]))):
