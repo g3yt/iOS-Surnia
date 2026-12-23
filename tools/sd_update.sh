@@ -74,6 +74,14 @@ if [ "$(id -u)" != 0 ]; then
     echo "root-owned files needed on the card: asking for sudo"
     exec sudo VIRTUALAUDIO="${VIRTUALAUDIO:-keep}" "$0" "$VOL"   # (the env var survives this way)
 fi
+# Any stop before the end says so, and leaves its place in out/card-update.txt.
+stopped() {
+    rc=$?
+    [ "${DONE:-no}" = yes ] && return
+    echo "stopped with code $rc after: ${STEP:-start}" > "$HERE/out/card-update.txt"
+    printf '\n*** THE CARD WAS NOT UPDATED (stopped after: %s, code %s). Run this again. ***\n' "${STEP:-start}" "$rc" >&2
+}
+trap stopped EXIT
 # The card's file system has no journal, and runs end in a hard reset: check
 # and repair it first. launchctl asks for a restart when its own check of the
 # root fails, which the port cannot do: "panic" 30 s later (2026-12-22).
@@ -89,13 +97,23 @@ case "$DEV" in
         done
         mv -f "$HERE/out/card-fsck.new" "$HERE/out/card-fsck.txt"
         tail -4 "$HERE/out/card-fsck.txt"
-        diskutil mount "$DEV" >/dev/null
+        STEP="file system check"
+        # macOS may still hold the card, or mount it by itself, perhaps under
+        # another name (2026-12-22: the update ended here, unnoticed).
+        for try in 1 2 3 4 5 6 7 8 9 10; do
+            diskutil mount "$DEV" >/dev/null 2>&1 || true
+            NOW=$(mount | sed -n "s|^$DEV on \(.*\) (.*|\1|p")
+            [ -n "$NOW" ] && break
+            sleep 1
+        done
+        [ -n "$NOW" ] && VOL=$NOW
         [ $ok = 1 ] || { echo "the card's file system could not be repaired: nothing was installed" >&2; exit 1; }
         [ -f "$VOL/usr/libexec/surniamon" ] || { echo "the card did not come back at $VOL" >&2; exit 1; }
         ;;
     *) echo "$VOL is on $DEV, not a disk: file system not checked" ;;
 esac
-diskutil enableOwnership "$VOL" >/dev/null
+STEP="mounting the card at $VOL"
+diskutil enableOwnership "$VOL" >/dev/null || true
 mdutil -i off "$VOL" >/dev/null 2>&1 || true
 install -o 0 -g 0 -m 755 "$MON" "$VOL/usr/libexec/surniamon"
 install -o 0 -g 0 -m 755 "$KB" "$VOL/usr/libexec/surnia_keybag"
@@ -345,6 +363,7 @@ fi
     /usr/bin/plutil -extract ProgramArguments json -o - "$VOL/System/Library/LaunchDaemons/com.apple.syslogd.plist" 2>&1
     echo; echo "/private/var/log:"; ls -la "$VOL/private/var/log" 2>&1
 } > "$LOGS/card-state.txt"
+STEP="programs and logs"
 # The Wi-Fi interface's service in iOS's network settings; SURNIA_WIFI=off takes it out.
 if [ "${SURNIA_WIFI:-on}" = off ]; then
     /usr/bin/python3 -I "$HERE/tools/netprefs.py" "$VOL" remove
@@ -435,8 +454,11 @@ BBLOG="$VOL/private/var/surnia-backboardd.txt"
 [ -n "${SUDO_UID:-}" ] && chown -R "$SUDO_UID:${SUDO_GID:-20}" "$LOGS" "$HERE/out/crash-archive"
 chmod -R u+rw "$LOGS" "$HERE/out/crash-archive"
 rm -rf "$VOL/.fseventsd" "$VOL/.Spotlight-V100" "$VOL/.Trashes" 2>/dev/null || true
+STEP="network settings and clean-up"
 sync
-diskutil eject "$VOL" >/dev/null
+diskutil eject "$VOL" >/dev/null || diskutil eject "$VOL" >/dev/null || { echo "eject the card in Finder before taking it out" >&2; }
+DONE=yes
+date "+updated %Y-%m-%d %H:%M:%S" > "$HERE/out/card-update.txt"
 echo "$SL; VirtualAudio was $WAS during the run (out/card-logs/card-state.txt)"
 echo "$FREE (old reports in out/crash-archive)"
 echo "card updated (surniamon, surnia_keybag, surnia_hidd and their launchd plists, all root:wheel; $VA; syslog to /private/var/log/syslog) and ejected; crash reports, syslog and surnia logs copied to out/card-logs"
