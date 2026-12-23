@@ -22,6 +22,13 @@ int t_scan(uint8_t *o, const uint8_t **ie, uint32_t *n, uint32_t ms)
     if (!rc) *ie = x->ie, *n = x->ie_len;
     return rc;
 }
+int t_current(uint8_t *o, const uint8_t **ie, uint32_t *n)
+{
+    const struct a8_net *x;
+    int rc = a8_current(&s, o, &x);
+    if (!rc) *ie = x->ie, *n = x->ie_len;
+    return rc;
+}
 int t_wants(void) { return s.want_scan | s.want_join << 1 | s.want_leave << 2; }
 void t_scanned(void) { s.want_scan = 0; }
 int t_joined(int result)
@@ -29,7 +36,7 @@ int t_joined(int result)
     int k = a8_find(&s, &s.join);
     s.want_join = 0;
     s.result = k < 0 ? A8_FAILED : result;
-    if (k >= 0 && result == A8_OK) { s.ap = nets[k].b; s.up = 1; }
+    if (k >= 0 && result == A8_OK) { a8_online(&s, &nets[k].b); }
     return k;
 }
 void t_left(void) { s.up = 0; s.want_leave = 0; }

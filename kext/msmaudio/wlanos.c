@@ -84,13 +84,13 @@ static int wl_request(uint32_t cmd, struct a8_req *r)
         rc = a8_set(&wl_ui, r->type, r->val, buf, r->data ? n : 0);
         lck_mtx_unlock(wl_tx_lock);
         bzero(buf, sizeof buf);                 /* a key may have been in it */
-    } else if (r->type == A8_SCAN_RESULT) {
+    } else if (r->type == A8_SCAN_RESULT || r->type == A8_CURRENT) {
         if (r->len < A8_SCAN_LEN || copyin(r->data, buf, A8_SCAN_LEN))
             return 14;
         uint32_t room = buf[134] | (uint32_t)buf[135] << 8;
         to = *(const uint32_t *)(const void *)(buf + 136);
         lck_mtx_lock(wl_tx_lock);
-        rc = a8_scan_next(&wl_ui, buf, &net, wd_ms());
+        rc = r->type == A8_CURRENT ? a8_current(&wl_ui, buf, &net) : a8_scan_next(&wl_ui, buf, &net, wd_ms());
         if (!rc) {
             n = net->ie_len < room ? net->ie_len : room;
             for (uint32_t i = 0; i < n; i++)
@@ -98,6 +98,8 @@ static int wl_request(uint32_t cmd, struct a8_req *r)
         }
         lck_mtx_unlock(wl_tx_lock);
         static uint32_t given, lists;
+        if (rc && r->type == A8_CURRENT)
+            return rc;
         if (rc) {
             if (lists++ < 40u) {
                 char l[80];
@@ -107,7 +109,7 @@ static int wl_request(uint32_t cmd, struct a8_req *r)
             given = 0;
             return rc;
         }
-        given++;
+        given += r->type == A8_SCAN_RESULT;
         buf[134] = (uint8_t)n;
         buf[135] = (uint8_t)(n >> 8);
         if (copyout(ie, to, n) || copyout(buf, r->data, 136))

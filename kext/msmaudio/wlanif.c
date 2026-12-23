@@ -248,7 +248,7 @@ static void wl_link_event(int up)
     lck_mtx_lock(wl_tx_lock);
     wl_up = wl_ui.up = up;
     if (up)
-        wl_ui.ap = wl_link.ap;
+        a8_online(&wl_ui, &wl_link.ap);
     a8_link_data(&wl_ui, d);
     lck_mtx_unlock(wl_tx_lock);
     ifnet_event(wl_if, &e);

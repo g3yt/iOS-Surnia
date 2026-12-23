@@ -20,6 +20,7 @@ enum {                                          /* requests */
     A8_SSID = 1, A8_AUTH_TYPE = 2, A8_CHANNEL = 4, A8_RATE = 8, A8_BSSID = 9, A8_SCAN_REQ = 10, A8_SCAN_RESULT = 11,
     A8_CAPS = 12, A8_STATE = 13, A8_RSSI = 16, A8_NOISE = 17, A8_POWER = 19, A8_ASSOCIATE = 20, A8_ASSOC_RESULT = 21,
     A8_DISASSOCIATE = 22, A8_CHANNELS = 27, A8_DEAUTH = 29,
+    A8_CURRENT = 103,                           /* the network we are on, as a scan result */
     A8_RSSI_BOUNDS = 106,
 };
 enum { A8_EV_POWER = 1, A8_EV_SSID = 2, A8_EV_BSSID = 3, A8_EV_LINK = 4, A8_EV_ASSOC = 9, A8_EV_SCAN = 10 };    /* events */
@@ -54,6 +55,7 @@ struct a8 {
     struct a8_net *net;                         /* A8_NETS of them */
     unsigned nets, next;                        /* next: the one the next SCAN_RESULT gets */
     struct wlan_bss ap;                         /* the network we are on, while up */
+    struct a8_net on;                           /* the same with its elements, kept from later scans */
     int up, noise;
     int result;                                 /* the last join's */
     uint16_t reason;                            /* why the network ended it */
@@ -69,6 +71,11 @@ int a8_get(struct a8 *s, uint32_t type, int32_t *val, uint8_t *out, uint32_t *le
 int a8_set(struct a8 *s, uint32_t type, int32_t val, const uint8_t *in, uint32_t len);
 /* The next result into out; *n: whose elements go with it. */
 int a8_scan_next(struct a8 *s, uint8_t out[A8_SCAN_LEN], const struct a8_net **n, uint32_t now_ms);
+/* The network we are on, in the same form: Settings and wifid take a join for
+ * failed while this has no answer. */
+int a8_current(const struct a8 *s, uint8_t out[A8_SCAN_LEN], const struct a8_net **n);
+/* The join with s->join worked, and this is the network. */
+void a8_online(struct a8 *s, const struct wlan_bss *ap);
 void a8_link_data(const struct a8 *s, uint8_t out[A8_LINK_LEN]);
 
 /* A beacon heard: into the list, or its entry renewed. */

@@ -115,7 +115,13 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
   request 106 (16 bytes: version, weakest, strongest, threshold; "Device RSSI
   bounds"). We answered EOPNOTSUPP, the page then uses +10, and no signal in dBm is
   above that. Now answered with -95, -40, -95; `make wifidtest` uses the driver's own
-  threshold (with +10 it hands on 0 networks). Not yet run under iOS.
+  threshold (with +10 it hands on 0 networks). Run 4: the networks show.
+  Run 4 also joined, three times of three, and got an address by DHCP, but the page
+  said it failed. Cause: after a join wifid and Settings ask request 103 for the
+  network they are on (a record like a scan result's, 140 bytes); we answered
+  EOPNOTSUPP, so they saw "Joined (null)", and the next try dropped the good link.
+  Now answered from a copy kept at the join (a8_current); `make wifidtest` runs
+  wifid's own routine for it. Not yet run under iOS.
   Also put right on the way: our object lacked IOInterfaceType and others, and the
   card's network service said Ethernet, not AirPort. tools/netprefs.py turns on
   Apple's own logging in wifid and Settings; keep it while the page is being tested.

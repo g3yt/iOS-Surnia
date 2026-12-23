@@ -45,7 +45,11 @@ int main(void)
     len = 15; CHECK(a8_get(&s, A8_RSSI_BOUNDS, &v, out, &len) == 22);
     len = 16; CHECK(!a8_get(&s, A8_RSSI_BOUNDS, &v, out, &len) && len == 16 && out[0] == 1);
     CHECK((int8_t)out[4] == A8_WEAKEST && (int8_t)out[8] == A8_STRONGEST && (int8_t)out[12] == A8_THRESHOLD && out[15] == 0xff);
-    s.up = 1; s.ap = b;
+    const struct a8_net *cur;
+    CHECK(a8_current(&s, out, &cur) == 6);
+    a8_online(&s, &b); CHECK(s.up && !a8_current(&s, out, &cur) && cur == &s.on);
+    s.nets = 0; s.join.ssid_len = 4; s.join.ssid[0] = 'h';                  /* gone from the list */
+    a8_online(&s, &b); CHECK(!a8_current(&s, out, &cur) && cur->ie_len == 6 && out[92] == 4 && out[93] == 'h');
     len = 32; CHECK(!a8_get(&s, A8_SSID, &v, out, &len) && len == 4);
     len = 3; CHECK(a8_get(&s, A8_SSID, &v, out, &len) == 22);
     s.reason = 15; s.up = 0; a8_link_data(&s, out); CHECK(out[0] == 1 && out[8] == 1 && out[12] == 15);

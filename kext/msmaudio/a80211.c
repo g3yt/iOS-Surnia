@@ -72,15 +72,8 @@ int a8_find(const struct a8 *s, const struct a8_join *j)
     return best;
 }
 
-int a8_scan_next(struct a8 *s, uint8_t out[A8_SCAN_LEN], const struct a8_net **np, uint32_t now_ms)
+static void record(const struct a8 *s, const struct a8_net *n, uint8_t out[A8_SCAN_LEN], int rssi, uint32_t age_ms)
 {
-    if (s->want_scan)
-        return 16;                              /* EBUSY: still listening */
-    if (s->next >= s->nets) {
-        s->next = 0;
-        return 5;                               /* EIO: that was all */
-    }
-    const struct a8_net *n = &s->net[s->next++];
     uint8_t len, rates = 0;
     const uint8_t *e;
     for (uint32_t i = 0; i < 134u; i++)
@@ -89,8 +82,8 @@ int a8_scan_next(struct a8 *s, uint8_t out[A8_SCAN_LEN], const struct a8_net **n
     channel(out + 4, n->b.channel);
     out[16] = (uint8_t)s->noise;
     out[17] = (uint8_t)(s->noise >> 8);
-    out[18] = (uint8_t)n->b.rssi;
-    out[19] = (uint8_t)(n->b.rssi >> 8);
+    out[18] = (uint8_t)rssi;
+    out[19] = (uint8_t)(rssi >> 8);
     out[20] = (uint8_t)n->b.interval;
     out[21] = (uint8_t)(n->b.interval >> 8);
     out[22] = (uint8_t)n->b.caps;
@@ -107,9 +100,44 @@ int a8_scan_next(struct a8 *s, uint8_t out[A8_SCAN_LEN], const struct a8_net **n
         out[92] = len;
         copy(out + 93, e, len);
     }
-    put(out + 128, now_ms - n->ms);
+    put(out + 128, age_ms);
+}
+
+int a8_scan_next(struct a8 *s, uint8_t out[A8_SCAN_LEN], const struct a8_net **np, uint32_t now_ms)
+{
+    if (s->want_scan)
+        return 16;                              /* EBUSY: still listening */
+    if (s->next >= s->nets) {
+        s->next = 0;
+        return 5;                               /* EIO: that was all */
+    }
+    const struct a8_net *n = &s->net[s->next++];
+    record(s, n, out, n->b.rssi, now_ms - n->ms);
     *np = n;
     return 0;
+}
+
+int a8_current(const struct a8 *s, uint8_t out[A8_SCAN_LEN], const struct a8_net **np)
+{
+    if (!s->up)
+        return 6;                               /* ENXIO: on no network */
+    record(s, &s->on, out, s->ap.rssi, 0);
+    *np = &s->on;
+    return 0;
+}
+
+void a8_online(struct a8 *s, const struct wlan_bss *ap)
+{
+    s->ap = *ap;
+    s->on.b = *ap;
+    s->on.ie[0] = 0;                            /* not in the list any more: its name at least */
+    s->on.ie[1] = s->join.ssid_len;
+    copy(s->on.ie + 2, s->join.ssid, s->join.ssid_len);
+    s->on.ie_len = 2u + s->join.ssid_len;
+    for (unsigned i = 0; i < s->nets; i++)
+        if (same(s->net[i].b.bssid, ap->bssid, 6))
+            s->on = s->net[i];
+    s->up = 1;
 }
 
 static int answer(uint8_t *out, uint32_t *len, uint32_t n)

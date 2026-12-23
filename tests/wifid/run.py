@@ -26,9 +26,9 @@ def ioctl(e, cmd, p):
         if t == 20 and not rc: L.t_joined(e.outcome)
         if t == 22 and not rc: L.t_left()
         return rc
-    if t == 11:
+    if t in (11, 103):
         out = ctypes.create_string_buffer(140); ie = ctypes.POINTER(ctypes.c_uint8)(); m = ctypes.c_uint32()
-        rc = L.t_scan(out, ctypes.byref(ie), ctypes.byref(m), 5000)
+        rc = L.t_scan(out, ctypes.byref(ie), ctypes.byref(m), 5000) if t == 11 else L.t_current(out, ctypes.byref(ie), ctypes.byref(m))
         if rc: return rc
         room, to = struct.unpack("<H", e.rd(data + 134, 2))[0], e.r32(data + 136)
         k = min(room, m.value)
@@ -115,6 +115,10 @@ check("  and hands on every network", names == ["Home net", "Caf\u00e9"] and giv
 
 # Joining: the key wifid makes from the password, and what it then sees.
 def join(mac, password, flag=0): return e.call(0x4e7d8, h, net(mac), e.cf(password) if password else 0, flag, 0)
+def current():                                          # what Settings shows as the network it is on
+    out = e.alloc(4); rc = e.call(0x4fac8, h, out)
+    return hex(rc) if rc or not e.r32(out) else e.py(e.r32(out))
+check("on no network, for the page", isinstance(current(), str), current())
 check("on no network yet", getter(9, 0)[:2] == "0x", getter(9, 0))
 rc = join("2:11:22:33:44:55", "password123")
 check("joins with a password", rc == 0, hex(rc))
@@ -122,7 +126,10 @@ check("  its key is the network's", bytes(L.t_pmk()[:32]) == hashlib.pbkdf2_hmac
 check("  network, address, channel, signal", (getter(1, 0), getter(9, 0), getter(4, 0)["CHANNEL"]) ==
       (b"Home net", "~2:11:22:33:44:55", 6), (getter(1, 0), getter(9, 0), getter(4, 0)))
 r = getter(16, 0); print(r); check("  signal -48 dBm", r["RSSI_CTL_AGR"] == -48 and r.get("RSSI_CTL_LIST", [-48])[0] == -48, r)
+c = current()
+check("the page is told the network it is on", isinstance(c, dict) and (c["SSID_STR"], c["CHANNEL"], c["RSSI"]) == ("Home net", 6, -48) and "RSN_IE" in c, c)
 e.call(0x4fb7c, h, 0, 0, 0)
+check("  and that it is gone after leaving", isinstance(current(), str), current())
 check("leaves", getter(9, 0)[:2] == "0x")
 e.outcome = 21
 rc = join("2:11:22:33:44:55", "password124")
