@@ -109,7 +109,17 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
 
 ## Next
 
-- **The first run of the Wi-Fi page under iOS** (out/surnia-wifi.img).
+- **The Wi-Fi page under iOS.** Its first run: wifid found en0, scanned every few
+  seconds and read 14 to 16 networks each time, but the page stayed empty. Shown
+  since by `make wifidtest`: wifid hands every network on (background scan, the
+  page's options, the 1969 date), so they are lost after that, on the way to or in
+  Settings (AirPortSettings.bundle). Found wrong on that way: SystemConfiguration
+  could not tell what en0 is ("processNetworkInterface() failed, no interface
+  type"; it reads IOInterfaceType and others from our object, now there), and the
+  card's network service still said Ethernet ("Couldn't locate AirPort service";
+  AirPort after the next tools/sd_update.sh). Whether that is all is not known:
+  tools/netprefs.py now also turns on Apple's own logging in wifid and Settings,
+  and the driver logs each list iOS reads.
 - **Bluetooth into iOS.** BTServer opens /dev/uart.bluetooth (or
   cu.bluetooth) and speaks HCI over a serial line (H4: a type byte, then the
   packet). A character device of that name in our kext can translate: type 1 to

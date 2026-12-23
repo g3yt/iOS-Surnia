@@ -10,6 +10,8 @@ static struct a8 wl_ui;
 struct kev_msg { uint32_t vendor, class, subclass, code; struct { uint32_t len; const void *p; } dv[5]; };
 int kev_post_msg(struct kev_msg *);
 int IORegistryEntry_init(void *self, void *properties) KSYM("_ZN15IORegistryEntry4initEP12OSDictionary");
+int IORegistryEntry_setPropertyData(void *self, const char *key, const void *bytes, uint32_t len)
+    KSYM("_ZN15IORegistryEntry11setPropertyEPKcPvj");
 void *IOService_getResourceService(void) KSYM("_ZN9IOService18getResourceServiceEv");
 
 static void wl_event(uint32_t code, const void *data, uint32_t len)
@@ -45,8 +47,15 @@ static void *wl_object(int which, void *provider)
     OSMetaClass_instanceConstructed(&wl_meta[which]);
     if (!IORegistryEntry_init(o, 0))
         return 0;
-    if (which)
+    if (which) {                                /* what SystemConfiguration takes an interface's kind from */
         IORegistryEntry_setPropertyStr(o, "BSD Name", "en0");
+        IORegistryEntry_setPropertyStr(o, "IOInterfaceNamePrefix", "en");
+        IORegistryEntry_setPropertyNum(o, "IOInterfaceUnit", 0, 32);
+        IORegistryEntry_setPropertyNum(o, "IOInterfaceType", 6, 32);    /* IFT_ETHER */
+        IORegistryEntry_setPropertyBool(o, "IOBuiltin", 1);
+        IORegistryEntry_setPropertyBool(o, "IOPrimaryInterface", 1);
+        IORegistryEntry_setPropertyData(o, "IOMACAddress", wl_link.self, 6);
+    }
     if (!IOService_attach(o, provider))
         return 0;
     IOService_registerService(o, 0);
@@ -88,8 +97,17 @@ static int wl_request(uint32_t cmd, struct a8_req *r)
                 ie[i] = net->ie[i];
         }
         lck_mtx_unlock(wl_tx_lock);
-        if (rc)
+        static uint32_t given, lists;
+        if (rc) {
+            if (lists++ < 40u) {
+                char l[80];
+                snprintf(l, sizeof l, "WCNSS: iOS read a list: %u networks, then %d\n", given, rc);
+                gpu_ramlog(l);
+            }
+            given = 0;
             return rc;
+        }
+        given++;
         buf[134] = (uint8_t)n;
         buf[135] = (uint8_t)(n >> 8);
         if (copyout(ie, to, n) || copyout(buf, r->data, 136))

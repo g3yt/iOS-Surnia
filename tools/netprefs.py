@@ -3,7 +3,8 @@
 interface, kext/msmaudio/wlanif.c) in iOS's network settings on the card:
 address, router and name servers by DHCP. Everything else in the file is kept;
 a second run changes nothing. iOS makes no such service itself, since en0 is not
-an IOKit interface."""
+an IOKit interface. Also has Apple's Wi-Fi service and the Settings page say in
+the system log what they do (their own switches); "remove" turns that off."""
 import os, plistlib, sys
 
 SERVICE = "5355524E-4941-4E45-5430-000000000001"
@@ -47,7 +48,41 @@ def remove(d):
             del d[k]
 
 
+# Apple's own switches: file under private/var, key, value, owner.
+LOGGING = (
+    ("Managed Preferences/mobile/com.apple.MobileWiFi.debug.plist", "WiFiManagerLoggingEnabled", "true"),
+    ("mobile/Library/Preferences/com.apple.preferences.plist", "WiFiLogging", True),
+)
+
+
+def logging(volume, on):
+    for name, key, value in LOGGING:
+        path = os.path.join(volume, "private/var", name)
+        d, fmt = {}, plistlib.FMT_BINARY
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                raw = f.read()
+            d = plistlib.loads(raw)
+            fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
+        if d.get(key) == (value if on else None):
+            continue
+        d.pop(key, None)
+        if on:
+            d[key] = value
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "wb") as f:
+            plistlib.dump(d, f, fmt=fmt)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(path + ".new", 0o644)
+        if os.geteuid() == 0:
+            os.chown(path + ".new", 501, 501)       # mobile
+        os.replace(path + ".new", path)
+        print("Wi-Fi log switch %s: %s" % (key, "on" if on else "off"))
+
+
 def main():
+    logging(sys.argv[1], sys.argv[2:] != ["remove"])
     path = os.path.join(sys.argv[1], "private/var/preferences/SystemConfiguration/preferences.plist")
     d, fmt = {}, plistlib.FMT_XML
     if os.path.exists(path):

@@ -87,6 +87,29 @@ check("  rates", one["RATES"] == [1, 2, 5, 11, 6, 9, 12, 18, 24, 36, 48, 54], on
 check("  protected with WPA2, by password", one.get("RSN_IE", {}).get("IE_KEY_RSN_AUTHSELS") == [2] and one["AP_MODE"] == 2, one)
 check("  the open one is open", "RSN_IE" not in two and "WPA_IE" not in two, two)
 
+# The same the way Settings really asks: in the background, with its own options,
+# at the phone's date (1969), up to the list wifid hands to its clients.
+Emu.i_CFAbsoluteTimeGetCurrent = lambda s, *_: struct.unpack("<II", struct.pack("<d", -978307160.25))
+Emu.i__CFRuntimeCreateInstance = lambda s, a, t, n, c: s.alloc(8 + n)
+Emu.i_pthread_once = Emu.i_CFSetContainsValue = lambda s, *_: 0
+def fn(name, h):                                        # one of ours, for Apple's code to call
+    setattr(Emu, "i_" + name, h); e.imp.append("_" + name); return TRAP + 4 * (len(e.imp) - 1)
+done, given = [], []
+opts = e.cf({"SCAN_MERGE": 1, "SCAN_PHY_MODE": 14, "SCAN_NUM_SCANS": 1, "SCAN_TYPE": 1, "SCAN_MAXAGE": 2, "SCAN_RSSI_THRESHOLD": 0,
+             "SCAN_CHANNELS": [{"CHANNEL": c, "CHANNEL_FLAGS": 10} for c in range(1, 14)]})
+e.w32(h + 32, fn("scanned", lambda s, *a: done.append(a) or 0))
+rc = e.call(0x4e2b0, h, opts); L.t_scanned()
+if not rc: e.call(0x53788, h)
+check("a scan in the background ends without an error", len(done) == 1 and done[0][0] == 0, (hex(rc), done))
+def finished(s, *a):                                    # (device, client, list, error)
+    given.append((s.o(a[2]), a[3])); s.u.emu_stop()     # what follows needs the whole service
+    return 0
+dev = e.alloc(2048)
+e.w32(dev + 8, h); e.w32(dev + 868, fn("finished", finished)); e.w32(dev + 972, e.cf([])); e.w32(dev + 964, opts)
+if done: e.call(0x14474, dev, 0, done[0][3], 0)
+names = [e.py(e.r32(n + 8))["SSID_STR"] for n in given[0][0]] if given else None
+check("  and hands on every network", names == ["Home net", "Caf\u00e9"] and given[0][1] == 0, names)
+
 # Joining: the key wifid makes from the password, and what it then sees.
 def join(mac, password, flag=0): return e.call(0x4e7d8, h, net(mac), e.cf(password) if password else 0, flag, 0)
 check("on no network yet", getter(9, 0)[:2] == "0x", getter(9, 0))
