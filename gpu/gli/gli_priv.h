@@ -106,5 +106,9 @@ struct gli_nodepth {
 struct gli_nodepth *gli_nodepth_of(GLIContext c);
 void gli_nodepth_frame(GLIContext c, uint64_t (*busy)(void));
 void gli_nodepth_fill(void **dispatch);
+int gli_nodepth_settled(GLIContext c);          /* nothing (more) to measure */
+
+/* bins.c: the shape of the GPU's tiles. */
+void gli_bins_frame(uint64_t (*busy)(void));
 
 #endif

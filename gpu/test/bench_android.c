@@ -26,10 +26,20 @@ static double bench_now(void)
 }
 #define BENCH_SAY(fmt, ...) (printf(fmt "\n", ##__VA_ARGS__), fflush(NULL))
 #include "bench.h"
+#ifdef CAPTURE
+#include "../../tools/android/gpucap.h"
+#endif
 
 static int run(int argc, char **argv, char **env)
 {
     (void)argc; (void)argv; (void)env;
+#ifdef CAPTURE
+    for (int i = 1; i < argc && cap_npoke < 8; i++) {
+        const char *a = argv[i];
+        cap_poke[cap_npoke].reg = cap_hex(&a);
+        cap_poke[cap_npoke++].val = cap_hex(&a);
+    }
+#endif
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     static const EGLint want[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
                                    EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE };
@@ -47,6 +57,54 @@ static int run(int argc, char **argv, char **env)
         printf("no context (%x)\n", eglGetError());
         return 1;
     }
+#if defined CAPTURE && CAPTURE == -2    /* A/B: each scene with and without the change in turn, in one
+                                           process: single runs differ by up to 20% on their own */
+    enum { ROUNDS = 10 };
+    static uint32_t px;
+    static double ms[2][ROUNDS];
+    bn_setup();
+    for (int s = 0; s < BN_SCENES; s++) {
+        for (int r = 0; r < 2 * ROUNDS; r++) {
+            cap_poke_on = (r ^ r >> 1) & 1;             /* A B B A */
+            for (int f = 0; f < 3; f++)
+                bn_frame(s, f);
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &px);
+            double t0 = bench_now();
+            int n = 0;
+            for (; bench_now() - t0 < 0.2; n++) {
+                bn_frame(s, n);
+                glFlush();
+            }
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &px);
+            double v = (bench_now() - t0) * 1e3 / n;
+            int k = r / 2;                              /* sorted in */
+            for (; k > 0 && ms[cap_poke_on][k - 1] > v; k--)
+                ms[cap_poke_on][k] = ms[cap_poke_on][k - 1];
+            ms[cap_poke_on][k] = v;
+        }
+        printf("%-24s vendor %6.2f ms (%.2f-%.2f)  changed %6.2f ms (%.2f-%.2f)  %+.1f%%\n", bn_scene[s].name,
+               ms[0][ROUNDS / 2], ms[0][0], ms[0][ROUNDS - 1], ms[1][ROUNDS / 2], ms[1][0], ms[1][ROUNDS - 1],
+               (ms[1][ROUNDS / 2] / ms[0][ROUNDS / 2] - 1) * 100);
+    }
+    return 0;
+#elif defined CAPTURE && CAPTURE < 0       /* the whole test, with registers changed */
+    float fps_[BN_SCENES];
+    int rc = bench_run(fps_);
+    for (int i = 0; i < cap_npoke; i++)
+        printf("poke %04x = %x: %d times\n", cap_poke[i].reg, cap_poke[i].val, cap_poke[i].hits);
+    return rc;
+#elif defined CAPTURE          /* one frame of scene CAPTURE, its commands written out */
+    static uint32_t px;
+    bn_setup();
+    for (int i = 0; i < 6; i++)
+        bn_frame(CAPTURE, i);
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &px);
+    bn_frame(CAPTURE, 6);
+    cap_now = CAPTURE_SUBMIT;       /* 1: the binning pass, 2: the tiles */
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &px);
+    printf("cap: %d submits, %d buffers, error %x\n", cap_submits, cap_n, glGetError());
+    return 0;
+#endif
     float fps[BN_SCENES];
     return bench_run(fps);
 }

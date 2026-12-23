@@ -1,0 +1,26 @@
+surnia: tiled uploads four pixels at a time in the A306's order
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-23 14:25:26
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-23 14:25:26
+@@ -745,6 +745,9 @@
+    if (!mem)
+       return;
+    const int x1 = box->x + box->width, y1 = box->y + box->height;
++   bool rows = n == 4;          /* the A306's order: plain rows of 4 pixels */
++   for (unsigned i = 0; rows && i < 16; i++)
++      rows = surnia_tile_order[i] == i;
+    for (int by = box->y / n * n; by < y1; by += n) {
+       for (int bx = box->x / n * n; bx < x1; bx += n) {
+          uint32_t *m = mem + (size_t)by * pitch + (size_t)bx * n;
+@@ -753,6 +756,12 @@
+          if (put && whole) {
+             uint32_t t[32 * 32];
+             const uint32_t *s = p + (size_t)(by - box->y) * box->width + (bx - box->x);
++            if (rows) {
++               for (unsigned y = 0; y < 4; y++, s += box->width)
++                  memcpy(t + 4 * y, s, 16);
++               memcpy(m, t, 64);
++               continue;
++            }
+             for (unsigned y = 0; y < n; y++, s += box->width)
+                for (unsigned x = 0; x < n; x++)
+                   t[*order++] = s[x];

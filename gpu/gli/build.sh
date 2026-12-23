@@ -36,7 +36,7 @@ PY
 )
 # The build's stamp, in the engine's first log line: which engine a log is from.
 STAMP="$(date +%Y%m%d-%H%M%S) $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)$(git -C "$ROOT" diff --quiet 2>/dev/null || echo +)"
-for f in "$ROOT/gpu/gli/surniagl.c" "$ROOT/gpu/gli/apple_ext.c" "$ROOT/gpu/gli/iosurface.c" "$ROOT/gpu/gli/timing.c" "$ROOT/gpu/gli/rowbytes.c" "$ROOT/gpu/gli/direct.c" "$ROOT/gpu/gli/tiles.c" "$ROOT/gpu/gli/nodepth.c" "$O/gli_dispatch.c"; do
+for f in "$ROOT/gpu/gli/surniagl.c" "$ROOT/gpu/gli/apple_ext.c" "$ROOT/gpu/gli/iosurface.c" "$ROOT/gpu/gli/timing.c" "$ROOT/gpu/gli/rowbytes.c" "$ROOT/gpu/gli/direct.c" "$ROOT/gpu/gli/tiles.c" "$ROOT/gpu/gli/nodepth.c" "$ROOT/gpu/gli/bins.c" "$O/gli_dispatch.c"; do
     eval "\"$TC/ios6-cc\" $FLAGS -DSURNIAGL_BUILD='\"$STAMP\"' -I\"$ROOT/gpu/gli\" -I\"$TC/drm/include\" \
         -I\"$SRC/src/gallium/winsys/freedreno/drm\" -I\"$SRC/src/mesa\" -Wno-unused-parameter -Wno-missing-prototypes -c \"$f\" -o \"$O/$(basename "${f%.c}").o\""
 done
@@ -51,7 +51,7 @@ L="src/mesa/libmesa.a src/mapi/shared-glapi/libglapi.a src/compiler/glsl/libglsl
 LIBS=""
 for l in $L; do LIBS="$LIBS $B/$l"; done
 "$TC/ios6-c++" -dynamiclib -install_name /System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle/SurniaGL \
-    "$O/surniagl.o" "$O/apple_ext.o" "$O/iosurface.o" "$O/timing.o" "$O/rowbytes.o" "$O/direct.o" "$O/tiles.o" "$O/nodepth.o" "$O/gli_dispatch.o" $LIBS "$ROOT/out/gpu-lib/libdrm_surnia.a" \
+    "$O/surniagl.o" "$O/apple_ext.o" "$O/iosurface.o" "$O/timing.o" "$O/rowbytes.o" "$O/direct.o" "$O/tiles.o" "$O/nodepth.o" "$O/bins.o" "$O/gli_dispatch.o" $LIBS "$ROOT/out/gpu-lib/libdrm_surnia.a" \
     "$ROOT/out/gpu-lib/libatomic.a" "$TC/stubs/IOKit.tbd" "$TC/stubs/IOSurface.tbd" "$TC/stubs/CoreFoundation.tbd" "$TC/stubs/libz.tbd" \
     -Wl,-dead_strip -o "$O/SurniaGL" 2>&1 | grep -v "built for newer iOS version\|two min versions" || true
 test -f "$O/SurniaGL"

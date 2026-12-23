@@ -35,6 +35,7 @@ static struct slot {
 static void *import_lock;       /* one import at a time; taken before gpu_lock */
 static void *root;
 static uint32_t pa[MAXPAGES];   /* under import_lock */
+static uint32_t joined;         /* pages that follow the one before in RAM too */
 
 void gpu_import_init(void) { import_lock = IOLockAlloc(); }
 
@@ -64,6 +65,7 @@ static IOReturn fill(uint32_t k, void *surf, void *md, uint32_t bytes)
     if (rc)
         return rc;
     uint32_t n = 0, end = off + bytes, first = off & ~4095u;
+    joined = 0;
     rc = kIOReturnBadArgument;
     for (uint32_t at = first; at < end; at += 4096u, n++) {
         uint32_t seg = 0;
@@ -72,6 +74,7 @@ static IOReturn fill(uint32_t k, void *surf, void *md, uint32_t bytes)
         pa[n] = VCALL(md, VT_MD_GETPHYSSEG, uint32_t (*)(void *, uint32_t, uint32_t *))(md, at, &seg);
         if (pa[n] < RAM_FROM || (pa[n] & 4095u) || (seg < 4096u && seg < end - at))
             goto fail;
+        joined += n && pa[n] == pa[n - 1] + 4096u;
     }
     void *map = IOMemoryDescriptor_map(md, 0);
     if (!map) {
@@ -136,8 +139,8 @@ IOReturn gpu_import(struct msmgpu_import *r, struct gbo **out)
         else
             rc = fill(free, surf, md, bpr * h);
         if (r->write && said++ < 24)
-            LOG("surface %u, %ux%u, %u a row, cache mode %x: %s (%x), slot %u, first page %08x", r->surface_id, w, h,
-                bpr, fld(surf, IOSURF_CACHEMODE), rc ? "refused" : "the GPU draws into it", rc, free, pa[0]);
+            LOG("surface %u, %ux%u, %u a row, cache mode %x: %s (%x), slot %u, first page %08x, %u joined", r->surface_id, w, h,
+                bpr, fld(surf, IOSURF_CACHEMODE), rc ? "refused" : "the GPU draws into it", rc, free, pa[0], joined);
         if (rc) {
             os_release(surf);
             goto out;

@@ -720,3 +720,33 @@ by address, which reaches L2. tests/kcache/run.py runs the kernel's own code for
 it is, from 512 KB. On the phone (`make LAT=2`, 2026-12-23: 2.9 MB write-combined buffers on
 both cores) 11 million stale lines without the patch, none in 5277 buffers with it, at the
 same speed. Safari "seems to work well" (user, 2026-12-23).
+
+## Where the game's frames still go (2026-12-23, not yet run on the phone)
+
+Newest Geometry Dash run: 17.3 ms a frame (the display's rate) with the GPU at 10-13 ms in
+most places, but **18.0-18.6 ms with ~100 draws**: there the GPU is the limit, by about 2 ms.
+
+**Compared with the vendor's driver, command by command.** tools/android/gpucap.h, built
+into the speed test (`CAPTURE=<scene> tools/android/build-bench.sh`), writes out the
+commands libgsl submits; tools/android/pm4.py lists them with Mesa's register names. Same tiles
+(24 of 160x192), same shader for the sprites. Registers with other values than Mesa's:
+0E43 0/1, 0F03 0/1, 0EE0 2/3, 0EA6 (UCHE_CACHE_WAYS_VFD) 7/not set.
+
+**The first three do nothing.** `CAPTURE=-2` switches between the vendor's stream and one with
+registers changed (REG=VALUE arguments) twenty times a scene in one process, with Android's
+screen stopped (`stop`): within 0.3% in all scenes, noise 0.1%. Single runs of the whole test had
+"shown" 11-19%: they differ that much by themselves. Do not compare single runs.
+0EA6 = 0 breaks drawing; other values not measured properly yet.
+Do not change 20EF (RB_COPY_DEST_INFO, 4x4 tiles to rows): the GPU got stuck and Android restarted.
+
+**Lead: the way to the screen.** A frame of two draws costs 3.7 ms of GPU time on the screen,
+at most 2.1 ms into the pool. The pool has 1 MB pages, a surface 4 KB pages, with a row
+of 4608 bytes: every row of a tile is another page, six tile columns visit all of them six
+times. Not proven. gpu/gli/bins.c measures 6, 4, 3 and 2 columns in GL Demo and Geometry Dash,
+20 frames in turn, 160 frames each, and keeps the best ("bins:" lines; Mesa patch 0011).
+import.c now also logs how many of a surface's pages follow each other in RAM: larger
+pages would be the next step.
+
+**Textures:** 2048x2048 took ~110 ms. The measured tile order is rows of four pixels, so the CPU
+now moves four at a time (patch 0012; equal to the old code in 3000 random boxes, 1.8 times as
+fast on the Mac).

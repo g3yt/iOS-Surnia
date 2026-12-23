@@ -119,6 +119,8 @@ void gli_nodepth_frame(GLIContext c, uint64_t (*busy)(void))
     set(c, (n->blocks + 1) / 2 % 2);
 }
 
+int gli_nodepth_settled(GLIContext c) { return !allowed() || gli_nodepth_of(c)->done; }
+
 void gli_nodepth_fill(void **d)
 {
     if (!allowed())

@@ -1,0 +1,42 @@
+surnia: the number of tiles across the screen, settable while running
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c	2026-12-23 14:24:38
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c	2026-12-23 14:24:38
+@@ -80,8 +80,14 @@
+    uint8_t nr_cbufs;
+    uint8_t cbuf_cpp[MAX_RENDER_TARGETS];
+    uint8_t zsbuf_cpp[2];
++   uint8_t surnia_cols;     /* surnia_bins when this was made */
+ };
+ 
++/* surnia: tiles across the screen, 0 = Mesa's own choice. A picture in plain rows
++ * has each row in another 4 KB page, so narrow tiles visit every page of the
++ * picture once a column (gpu/gli/bins.c measures what is best). */
++unsigned surnia_bins;
++
+ static uint32_t
+ gmem_key_hash(const void *_key)
+ {
+@@ -207,6 +213,15 @@
+    uint32_t nbins_x = 1, nbins_y = 1;
+    uint32_t max_width = screen->info->tile_max_w;
+    uint32_t max_height = screen->info->tile_max_h;
++
++   if (key->surnia_cols) {
++      nbins_x = key->surnia_cols;
++      while (nbins_y < 32 && !layout_gmem(key, nbins_x, nbins_y, gmem))
++         nbins_y++;
++      if (nbins_y < 32)
++         return;
++      nbins_x = nbins_y = 1;
++   }
+ 
+    if (FD_DBG(MSGS)) {
+       debug_printf("binning input: cbuf cpp:");
+@@ -490,6 +505,7 @@
+       batch->resolve &= ~(FD_BUFFER_DEPTH | FD_BUFFER_STENCIL);
+    }
+ 
++   key->surnia_cols = pfb->width >= 512 ? surnia_bins : 0;
+    key->nr_cbufs = pfb->nr_cbufs;
+    for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
+       if (pfb->cbufs[i])

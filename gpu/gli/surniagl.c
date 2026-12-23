@@ -1124,8 +1124,11 @@ EXPORT int gliPresentViewES(GLIContext c)
                 q ? ((const volatile uint32_t *)q)[0x30 / 4] : 0,
                 (unsigned)IOSurfaceGetWidth(s), (unsigned)IOSurfaceGetHeight(s), IOSurfaceGetBaseAddress(s));
     }
-    if (ok == 1)
+    if (ok == 1) {
         gli_nodepth_frame(c, gpu_busy);
+        if (gli_nodepth_settled(c))       /* one measurement at a time */
+            gli_bins_frame(gpu_busy);
+    }
     v->copy_ms += ms_now() - t0;
     if (++v->frames % 300 == 1)
         gli_log("present: frame %u, %.1f ms a frame on average to read back and queue", v->frames,
