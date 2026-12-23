@@ -136,6 +136,34 @@ for t in gputest gputri glestest iosurftest; do
         cmp -s "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t" || { echo "$t copy did not verify" >&2; exit 1; }
     fi
 done
+# Bluetooth: BlueTool's start script for the 4S loads Broadcom's firmware; ours only
+# resets the radio, which the kernel has started (kext/msmaudio/bt.c).
+mkdir -p "$VOL/private/etc/bluetool"
+for t in boot init deepsleep; do
+    [ $t = deepsleep ] && DO='msleep 1' || DO='hci reset'
+    printf '%s\n' "$DO" > "$VOL/private/etc/bluetool/iPhone4,1.$t.script"
+done
+chown -R 0:0 "$VOL/private/etc/bluetool"
+chmod 755 "$VOL/private/etc/bluetool"
+chmod 644 "$VOL/private/etc/bluetool"/*.script
+# BTServer's own log (/private/var/mobile/Library/Logs/BTServer_stdout.log);
+# `SURNIA_BT_LOG=off` turns it off.
+/usr/bin/python3 -I - "$VOL/private/var/mobile/Library/Preferences/com.apple.MobileBluetooth.debug.plist" "${SURNIA_BT_LOG:-on}" <<'PY'
+import os, plistlib, sys
+path, on = sys.argv[1], sys.argv[2] != "off"
+try:
+    with open(path, "rb") as f:
+        d = plistlib.load(f)
+except (OSError, plistlib.InvalidFileException):
+    d = {}
+d["DiagnosticMode"] = on
+with open(path, "wb") as f:
+    plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+os.chown(path, 501, 501)
+os.chmod(path, 0o600)
+PY
+mkdir -p "$VOL/private/var/mobile/Library/Logs"
+chown 501:501 "$VOL/private/var/mobile/Library/Logs"
 # Weather's folder put back after Cydia rebuilds the list of apps, and a check of
 # whether tweaks can change loaded code (jb/; `make jb`).
 for t in apps codeprobe; do

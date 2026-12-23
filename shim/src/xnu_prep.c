@@ -479,6 +479,18 @@ int xnu_fix_dt(struct adt *a, const struct xnu_plan *p, const struct macho_image
     int clcd = adt_find(a, "/arm-io/clcd");
     bad += fix(clcd < 0 ? clcd : adt_set_u32(a, clcd, "dot-pitch", 326), "clcd dot-pitch", note);
 
+    /* Bluetooth: plain H4 framing (the 4S's 3 is Broadcom's, with a wake line) and
+     * the address BTServer asks for, the one kext/msmaudio/wcnss.c gives the radio. */
+    int bt = adt_find(a, "/arm-io/uart3/bluetooth");
+    if (bt >= 0) {
+        static const uint8_t addr[6] = { 0x02, 0x53, 0x55, 0x52, 0x4e, 0x02 };
+        bad += fix(adt_set_u32(a, bt, "transport-encoding", 1), "bluetooth transport", note);
+        int mac = adt_prop(a, bt, "local-mac-address");
+        if (mac >= 0 && adt_prop_len(a, mac) == 6u)
+            for (int i = 0; i < 6; i++)
+                adt_prop_value(a, mac)[i] = addr[i];
+    }
+
     int chosen = adt_find(a, "/chosen");
     bad += fix(chosen < 0 ? chosen : 0, "/chosen", note);
     if (chosen >= 0) {

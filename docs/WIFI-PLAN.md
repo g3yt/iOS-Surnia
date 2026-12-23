@@ -125,10 +125,17 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
   Also put right on the way: our object lacked IOInterfaceType and others, and the
   card's network service said Ethernet, not AirPort. tools/netprefs.py turns on
   Apple's own logging in wifid and Settings; keep it while the page is being tested.
-- **Bluetooth into iOS.** Read from BTServer and BlueTool (2026-12-22): /dev/uart.bluetooth
-  (or cu.bluetooth) only has to exist. The data goes through a kernel control socket,
-  "com.apple.uart.bluetooth" (PF_SYSTEM, SOCK_STREAM or DGRAM as socket(32, 1, 2)), with
-  the serial settings as socket options (level 2, TIOCGETA and TIOCSETA, 44 bytes). The
-  framing is the device tree's transport-encoding: 0 USB, 1 H4, 2 H4DS, 3 H4BC (the
-  4S), 4 H5, 5 BCSP; we want 1. BTServer has BlueTool run a start script (Broadcom's
-  firmware); a file /etc/bluetool/NAME.boot.script replaces the built-in one.
+- **Bluetooth into iOS** (kext/msmaudio/bt.c, btcore.c; 2026-12-22). BTServer and BlueTool
+  only check that /dev/uart.bluetooth exists. The data goes through a kernel control
+  socket, "com.apple.uart.bluetooth" (socket(32, 1, 2), a stream), with the serial
+  settings as socket options (TIOCGETA, TIOCSETA, 44 bytes). Ours:
+  - framing: the device tree's transport-encoding is 0 USB, 1 H4, 2 H4DS, 3 H4BC (the
+    4S), 4 H5, 5 BCSP; the shim sets 1 and a made-up address, which the radio gets too
+    (vendor command 0xfc0b, as Linux's btqcomsmd);
+  - Broadcom's commands (group 0x3f) are answered "done" in the kext;
+  - BlueTool's start scripts are replaced by files in /etc/bluetool ("hci reset"), so it
+    loads no Broadcom firmware (tools/sd_update.sh, which also turns on BTServer's log).
+  `make WCN=2` plays BTServer's part through the same socket from the kernel: reset,
+  version, address, a faked command and a search all answered, packets cut in two.
+  A 6 s low-energy scan heard 9 reports.
+  Not yet run under iOS.

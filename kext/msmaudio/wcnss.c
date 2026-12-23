@@ -7,6 +7,13 @@
  * firmware's SMD channels and its version. Everything goes to ramoops as
  * "WCNSS:" lines. #included at the end of gpu.c.
  */
+#ifndef WIFI                /* WCN=1 tests Wi-Fi, WCN=2 Bluetooth; both at once do not fit the slot */
+#if WCN == 2
+#define BT_TEST
+#else
+#define WLAN_TEST
+#endif
+#endif
 #include "rpmcore.h"
 #include "wcnsscore.h"
 uint32_t msm_readl(uint32_t phys);
@@ -109,10 +116,17 @@ static int wc_expect(const struct rpm_bus *b, const struct smd_chan *c, uint8_t 
     return WCN_ETIMEOUT;
 }
 
-/* Bluetooth: HCI commands on their own channel, events back on the same. */
+#include "wlan.c"
+#ifndef WLAN_TEST
+#include "bt.c"
+#endif
+
+/* Bluetooth: HCI commands on their own channel, events back on the same. The
+ * address is made up like the Wi-Fi one, and set as Linux does (btqcomsmd). */
 static int wc_bluetooth(const struct rpm_bus *b, uint8_t *m)
 {
-    static const uint8_t cmds[2][3] = { { 0x03, 0x0c, 0 }, { 0x01, 0x10, 0 } };   /* Reset, Read Local Version */
+    static const uint8_t cmds[3][12] = { { 0x0b, 0xfc, 9, 1, 2, 6, 0x02, 0x4e, 0x52, 0x55, 0x53, 0x02 },
+                                         { 0x03, 0x0c, 0 }, { 0x01, 0x10, 0 } };    /* Reset, Read Local Version */
     struct smd_chan c;
     char l[128];
     int rc;
@@ -122,8 +136,8 @@ static int wc_bluetooth(const struct rpm_bus *b, uint8_t *m)
         wc_log("the Bluetooth channel did not open", rc);
         return rc;
     }
-    for (int k = 0; k < 2; k++) {
-        if ((rc = wcn_send(b, &c, cmds[k], 3, 100)) || (rc = wcn_recv(b, &c, m, 260, 3000)) < 0) {
+    for (int k = 0; k < 3; k++) {
+        if ((rc = wcn_send(b, &c, cmds[k], 3u + cmds[k][2], 100)) || (rc = wcn_recv(b, &c, m, 260, 3000)) < 0) {
             wc_log("no Bluetooth answer", rc);
             return rc;
         }
@@ -133,10 +147,16 @@ static int wc_bluetooth(const struct rpm_bus *b, uint8_t *m)
         snprintf(l + at, sizeof l - (uint32_t)at, "\n");
         gpu_ramlog(l);
     }
-    return 0;
+#ifndef WLAN_TEST
+    if ((rc = bt_start(b, &c)))
+        wc_log("Bluetooth did not start", rc);
+#ifdef BT_TEST
+    else
+        bt_test();
+#endif
+#endif
+    return rc;
 }
-
-#include "wlan.c"
 
 /* Wi-Fi: the calibration file again on this channel, as Linux does, and the
  * firmware's MAC layer started (it answers with its versions); then a scan. */
@@ -278,6 +298,10 @@ static int wc_go(void)
     wc_channels(&b);
     rc = wc_bluetooth(&b, m);
     wc_channels(&b);
+#ifdef BT_TEST
+    if (!rc)
+        return 0;
+#endif
     int rw = wc_wlan(&b, m, copy + 4, len - 4u);
     return rc ? rc : rw;
 }

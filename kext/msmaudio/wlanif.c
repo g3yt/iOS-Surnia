@@ -92,7 +92,7 @@ static int wl_output(ifnet_t ifp, mbuf_t m)
     return rc ? 55 : 0;                         /* ENOBUFS */
 }
 
-#ifndef WIFI
+#ifdef WLAN_TEST
 #include "wlantest.c"
 #endif
 
@@ -118,7 +118,7 @@ static int wl_deliver(const uint8_t *f, uint32_t len)
     }
     if (type == 0x888e)                         /* key messages carry their own proof */
         return 0;
-#ifndef WIFI
+#ifdef WLAN_TEST
     wl_test_seen(f + at, len - at, type);
 #endif
     if (wl_link.encrypted && !(f[1] & 0x40u)) {                      /* the engine leaves the mark on what it decrypted (run wif1) */
@@ -320,7 +320,7 @@ static int wl_stay(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
         rc = wl_publish();
     if (rc)
         return rc;
-#ifndef WIFI
+#ifdef WLAN_TEST
     wl_test_start();
 #endif
     for (;;) {
@@ -368,7 +368,7 @@ static int wl_stay(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
         }
         if (!wl_up && !join && !scan)
             IOSleep(20);
-#ifndef WIFI
+#ifdef WLAN_TEST
         if (wl_test_done)
             return wl_test_result;
 #endif

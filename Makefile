@@ -239,7 +239,7 @@ $(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/
 # kext/msmfb's kern.h and link script; it imports from the kernel only.
 AUDIO_BASE := 0x80ae9000
 AUDIO_DIR  := kext/msmaudio
-AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c import.c $(if $(WCN)$(WIFI),wcnsscore.c wlancore.c a80211.c wpa.c)
+AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c import.c $(if $(WCN)$(WIFI),wcnsscore.c wlancore.c a80211.c wpa.c btcore.c)
 AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
 # IOAudio2Family 1.0 (no symbol table): IOAudio2Device's gMetaClass, vtable
 # symbol and constructor, and the family's format/stream dictionary builders
@@ -251,7 +251,7 @@ AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x8073
 $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
-	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) $(if $(GSTRESS),-DGSTRESS=$(GSTRESS)u) $(if $(DEAD),-DGSTRESS_DEAD=$(DEAD)u) $(if $(WCN)$(WIFI),-DWCN) $(if $(WIFI),-DWIFI) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) $(if $(GSTRESS),-DGSTRESS=$(GSTRESS)u) $(if $(DEAD),-DGSTRESS_DEAD=$(DEAD)u) $(if $(WCN)$(WIFI),-DWCN=$(or $(WCN),1)) $(if $(WIFI),-DWIFI) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
 # GPU stage G0b: the Adreno 306 CP microcode (linux-firmware qcom/a300_*.fw),
 # embedded as a generated header. fw/ is never committed: `make gpufw` fetches it.
 GPU_FW := fw/gpu/a300_pm4.fw fw/gpu/a300_pfp.fw
@@ -330,6 +330,11 @@ $(OUT)/host/test_a80211: tests/host/test_a80211.c kext/msmaudio/a80211.c $(wildc
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -Ikext/msmaudio tests/host/test_a80211.c kext/msmaudio/a80211.c -o $@
 
+$(OUT)/host/test_btcore: tests/host/test_btcore.c kext/msmaudio/btcore.c kext/msmaudio/btcore.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ikext/msmaudio tests/host/test_btcore.c kext/msmaudio/btcore.c -o $@
+
 $(OUT)/host/test_wlancore: tests/host/test_wlancore.c kext/msmaudio/wlancore.c kext/msmaudio/wlancore.h
 	mkdir -p $(OUT)/host
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -fsanitize=address,undefined \
@@ -356,7 +361,8 @@ $(OUT)/host/test_aes: tests/host/test_aes.c $(KEXT_DIR)/aes.c $(KEXT_DIR)/aes.h
 
 test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/host/test_fbcore $(OUT)/host/test_sdcore \
       $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore \
-      $(OUT)/host/test_wcnsscore $(OUT)/host/test_wlancore $(OUT)/host/test_a80211 $(OUT)/host/test_wpa $(OUT)/host/test_pixconv
+      $(OUT)/host/test_wcnsscore $(OUT)/host/test_wlancore $(OUT)/host/test_a80211 $(OUT)/host/test_wpa $(OUT)/host/test_pixconv \
+      $(OUT)/host/test_btcore
 	$(PYTHON) -I tests/make_fixtures.py $(OUT)/host
 	$(OUT)/host/test_host $(OUT)/host
 	$(OUT)/host/test_mon
@@ -371,6 +377,7 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
 	$(OUT)/host/test_wcnsscore $(wildcard fw/wcnss/wcnss.mdt)
 	$(OUT)/host/test_wlancore
 	$(OUT)/host/test_a80211
+	$(OUT)/host/test_btcore
 	$(OUT)/host/test_wpa
 	$(PYTHON) -I tests/test_tools.py
 
