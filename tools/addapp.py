@@ -54,11 +54,11 @@ def main(argv):
     register(cache, root, app)
     bid = read_info(root, app)['CFBundleIdentifier']
     for ls in glob.glob(os.path.join(os.path.dirname(cache), 'com.apple.LaunchServices-*.csstore')):
-        with open(store, 'rb') as f:
+        with open(ls, 'rb') as f:
             if bid.encode() in f.read():
                 continue
         os.replace(ls, ls + '.surnia-old')
-        print('%s: does not list %s; moved aside, the next boot seeds a new one' % (store, bid))
+        print('%s: does not list %s; moved aside, the next boot seeds a new one' % (ls, bid))
 
 
 def read_info(root, app):
