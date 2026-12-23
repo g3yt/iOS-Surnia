@@ -42,7 +42,7 @@ SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c 
           macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c wcnss.c wcnsscore.c modem.c
 SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
 
-.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri gli glestest gldemo iosurftest FORCE gpufw
+.PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri gli glestest gldemo sensortest iosurftest FORCE gpufw
 
 # Host LZSS compressor for payload entries (shim/include/lzss.h).
 $(OUT)/lzss: tools/host/lzss.c $(SRC)/lzss.c $(SRC)/lib.c $(wildcard $(INC)/*.h)
@@ -167,6 +167,13 @@ $(OUT)/GLDemo: gpu/test/gldemo.c gpu/test/bench.h
 	gpu/toolchain/ios6-cc -O2 -Wall -Werror -std=c11 -I out/mesa/mesa-25.0.7/include $< \
 	    $(addprefix gpu/toolchain/stubs/,OpenGLES.tbd libobjc.tbd UIKit.tbd Foundation.tbd CoreFoundation.tbd \
 	    QuartzCore.tbd) -o $@
+# Sensor Test, a Home Screen app: tools/sd_update.sh installs whatever is in out/apps.
+sensortest: $(OUT)/apps/SensorTest.app/SensorTest
+$(OUT)/apps/SensorTest.app/SensorTest: gpu/test/sensortest.c gpu/test/SensorTest-Info.plist
+	mkdir -p $(@D)
+	cp gpu/test/SensorTest-Info.plist $(@D)/Info.plist
+	gpu/toolchain/ios6-cc -O2 -Wall -Werror -std=c11 $< \
+	    $(addprefix gpu/toolchain/stubs/,libobjc.tbd UIKit.tbd Foundation.tbd CoreFoundation.tbd) -o $@
 iosurftest: $(OUT)/surnia_iosurftest
 $(OUT)/surnia_iosurftest: gpu/test/iosurftest.c gpu/toolchain/stubs/OpenGLES.tbd
 	gpu/toolchain/ios6-cc -O2 -Wall -Werror -std=c11 -I out/mesa/mesa-25.0.7/include $< \
@@ -297,7 +304,7 @@ IO_EXTRA := AppleEmbeddedHIDEventService_gMetaClass=0x8050ab90 AppleEmbeddedHIDE
             AppleEmbeddedHIDEventService_ctor=0x80501fa5 IOHIDEvent_light=0x805003f5 IOHIDEvent_prox=0x8050047d
 IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel rpm_ldo smd_get smd_set smd_open
 # and from the audio kext
-IO_AUDIO_SYMS := mic_hook hw_ready
+IO_AUDIO_SYMS := mic_hook hw_ready mic_volume audio_jack
 $(OUT)/io:
 	mkdir -p $@
 $(OUT)/io/%.o: $(IO_DIR)/%.c $(wildcard $(IO_DIR)/*.h) $(AUDIO_DIR)/msmaudio.h $(KEXT_DIR)/kern.h $(INC)/soc.h Makefile | $(OUT)/io

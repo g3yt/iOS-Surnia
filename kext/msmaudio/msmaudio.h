@@ -43,6 +43,10 @@ void gpu_ramlog(const char *s);
 #define MIC_RING_PHYS   0x9ffe0000u     /* and the 64 KB before it: the microphone's */
 /* kext/msmio (mic.c) sets it: told when the playback DMA has started (1) or stops (0). */
 extern void (*volatile mic_hook)(int on);
+#define MIC_HOOK_VOLUME 2               /* and when iOS has set mic_volume */
+#define MIC_VOLUME_0DB  60u             /* mic_volume counts dB from -60 */
+extern volatile uint32_t mic_volume;
+void audio_jack(int in);                /* jack.c: headphones in or out */
 #define IOS_HIGH_MAX 0x1fffffffu        /* mem_size below 512 MB: iOS starts above the pool */
 extern uint32_t mem_size;
 void watch_late(const char *who, uint32_t us, uint32_t slept);   /* watch.c */

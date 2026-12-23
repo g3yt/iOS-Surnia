@@ -148,6 +148,7 @@ void sens_lux(uint32_t lux)
 {
     struct sens *s = dev[SENS_ALS];
     last_lux = lux;
+    sens_note(SENS_ALS, "msm-lux", lux);       /* for the Sensor Test app */
     if (s)
         IOWorkLoop_runAction(s->wl, lux_gated, s, (void *)lux, 0, 0, 0);
 }
@@ -155,7 +156,11 @@ void sens_lux(uint32_t lux)
 void sens_prox(int near)
 {
     struct sens *s = dev[SENS_PROX];
+    static uint32_t times;
+    if (near && !last_near)
+        sens_note(SENS_PROX, "msm-near-count", ++times);
     last_near = near != 0;
+    sens_note(SENS_PROX, "msm-near", last_near);
     if (s)
         IOWorkLoop_runAction(s->wl, prox_gated, s, (void *)(near ? PROX_RECEIVER : 0u), (void *)(uint32_t)(near != 0), 0, 0);
 }

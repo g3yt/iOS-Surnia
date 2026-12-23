@@ -5,8 +5,8 @@
  *
  * While something is plugged in, the PM8916's headphone amplifiers play the
  * same stream (left on RX1, right on RX2) and the speaker's is off. iOS is
- * not told: for it the sound still goes to the speaker, so its volume is the
- * speaker's, copied here with the same ceiling (audio.c, GAIN_CAP_DB).
+ * told (audio_jack), so it keeps a volume of its own for them; audio.c sets
+ * that level on the speaker's path and it is copied here.
  */
 #include "kern.h"
 #include "soc.h"
@@ -107,6 +107,7 @@ static void jack_thread(void *arg, int wait_result)
         if (want != in) {
             in = want;
             headphones(in);
+            audio_jack(in);
             LOG("sound on the %s%s", in ? "headphones" : "speaker", errors ? " (PMIC errors)" : "");
         } else if (in) {
             follow_volume();

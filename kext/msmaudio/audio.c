@@ -64,6 +64,7 @@ enum {
                                        * with no input stream (run A4: "The HAL returned input
                                        * stream size of 0") */
 void (*volatile mic_hook)(int on);
+volatile uint32_t mic_volume = MIC_VOLUME_0DB + 18u;    /* the input volume iOS set */
 #define TERMINAL_SPEAKER 0x0301u      /* USB audio terminal types, as IOAudioFamily uses */
 #define TERMINAL_MIC     0x0201u
 #define TRANSPORT_BUILTIN 0x626c746eu /* 'bltn' */
@@ -92,19 +93,11 @@ struct msmaudio {
     uint32_t gain_sets;         /* volume/mute sets logged */
     uint32_t max_lead;          /* the farthest ahead of the DMA the HAL's data has reached, frames */
     uint32_t min_lead;          /* the least the HAL's data reached ahead of the DMA in a scan with sound */
-    int dumped;
     uint32_t peak;              /* the loudest output sample the HAL has written, all runs */
     uint32_t loud_scans;        /* ring scans that found any sound */
     uint32_t written;           /* the most ring samples the HAL had overwritten (marker gone) in a scan */
     int hw;                     /* this device drives the speaker (the Codec, once hw_init succeeded) */
     uint32_t erased;            /* ring byte offset the eraser has reached */
-    /* What the speaker really played (count_gaps), this run of IO. */
-    uint32_t quiet;             /* frames of exact silence since the last sound */
-    uint32_t heard;             /* 1 once there was sound */
-    uint32_t gaps[3];           /* silences inside sound: under 5, 25 and 100 ms */
-    uint32_t gap_max;           /* the longest of them, frames */
-    uint32_t late;              /* 64-byte pieces that arrived just behind the DMA: written too late */
-    uint32_t tick_max;          /* the longest time between two eraser rounds, us */
 };
 
 /* The status block's first 16 bytes, as AppleARMDMAAudioDevice writes them. */
@@ -180,60 +173,10 @@ static void scan_ring(struct msmaudio *d)
         d->loud_scans++;
     if (peak > d->peak)
         d->peak = peak;
-    /* once: 24 left samples just ahead of the DMA, to see the waveform */
-    if (peak > 2000 && !d->dumped && pos >= 0) {
-        d->dumped = 1;
-        int32_t v[24];
-        uint32_t f0 = (uint32_t)pos / BYTES_PER_FRAME;
-        for (int k = 0; k < 24; k++)
-            v[k] = ring[((f0 + 64 + (uint32_t)k) % RING_FRAMES) * CHANNELS];
-        IOLog("MSMAudio ring: %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
-              v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14],
-              v[15], v[16], v[17], v[18], v[19], v[20], v[21], v[22], v[23]);
-    }
-}
-
-/* Each 64-byte piece (16 frames) the DMA has just played, in order: a silence
- * of under 100 ms with sound on both sides is a gap you can hear. Tells a
- * missed deadline from a sound's end, which "lead" cannot. */
-static void count_gaps(struct msmaudio *d, uint32_t from, uint32_t end)
-{
-    volatile uint32_t *w = (volatile uint32_t *)(void *)d->ring_wc;
-    for (uint32_t i = from & ~63u; i < end; i += 64) {
-        uint32_t any = 0;
-        for (uint32_t k = 0; k < 16; k++)
-            any |= w[i / 4 + k];
-        if (!any) {
-            d->quiet += 16;
-            continue;
-        }
-        if (d->heard && d->quiet && d->quiet < RATE / 10) {
-            d->gaps[d->quiet < RATE / 200 ? 0 : d->quiet < RATE / 40 ? 1 : 2]++;
-            if (d->quiet > d->gap_max)
-                d->gap_max = d->quiet;
-        }
-        d->heard = 1;
-        d->quiet = 0;
-    }
-}
-
-/* Sound in the 512 frames before the point erased last time was written after
- * the DMA had passed: the HAL ran late (rather than skipping its turn). */
-static void count_late(struct msmaudio *d)
-{
-    volatile uint32_t *w = (volatile uint32_t *)(void *)d->ring_wc;
-    for (uint32_t n = 64; n <= 512u * BYTES_PER_FRAME; n += 64) {
-        uint32_t at = (d->erased + RING_BYTES - n) % RING_BYTES / 4, any = 0;
-        for (uint32_t k = 0; k < 16; k++)
-            any |= w[at + k];
-        d->late += any != 0;
-    }
 }
 
 #else
 #define scan_ring(d) ((void)0)
-#define count_gaps(d, from, end) ((void)0)
-#define count_late(d) ((void)0)
 #endif
 
 /* The eraser: overwrite (with the inaudible marker) what the DMA has just
@@ -250,11 +193,8 @@ static void erase_behind(struct msmaudio *d)
         return;
     uint32_t to = (((uint32_t)pos & ~63u) + RING_BYTES - 128u) % RING_BYTES;
     uint32_t from = d->erased;
-    if (from != to)
-        count_late(d);
     while (from != to) {
         uint32_t end = to > from ? to : RING_BYTES;
-        count_gaps(d, from, end);
         for (uint32_t i = from / 2; i < end / 2; i++)
             ring[i] = RING_MARKER;
         from = end % RING_BYTES;
@@ -304,8 +244,6 @@ static void clock_thread(void *arg, int wait_result)
         uint64_t now = mach_absolute_time(), ns_tick;
         absolutetime_to_nanoseconds(now - tick_t, &ns_tick);
         tick_t = now;
-        if (ns_tick / 1000u > d->tick_max)
-            d->tick_max = (uint32_t)(ns_tick / 1000u);
         if (tick > 1 && ns_tick > 30000000u)
             watch_late("sound clock", (uint32_t)(ns_tick / 1000u), slept_us);
         if (dma) {
@@ -350,11 +288,6 @@ static void clock_thread(void *arg, int wait_result)
                   (uint32_t)(ns_all / 1000000u), d->ncalls, dma ? last_pos : -1, hz_line, hz_all, d->min_lead == ~0u ? 0 : d->min_lead,
                   d->max_lead, d->peak, dry);
             gpu_ramlog(b);      /* IOLog draws on the console: 20 ms, which looked like late threads */
-#ifndef SNDREC
-            snprintf(b, sizeof b, "MSMAudio gaps: %u under 5 ms, %u under 25 ms, %u under 100 ms, longest %u frames; late pieces %u; "
-                  "longest round %u us\n", d->gaps[0], d->gaps[1], d->gaps[2], d->gap_max, d->late, d->tick_max);
-            gpu_ramlog(b);
-#endif
             line_bytes = total;
             line_t = now;
         }
@@ -385,9 +318,6 @@ static IOReturn ma_start_io(struct msmaudio *d)
     d->erased = 0;
     d->min_lead = ~0u;
     d->max_lead = 0;
-    d->dumped = 0;
-    d->quiet = d->heard = d->gap_max = d->late = d->tick_max = 0;
-    d->gaps[0] = d->gaps[1] = d->gaps[2] = 0;
     if (d->hw && d->ring_wc)    /* never without the eraser's view */
         hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
     if (d->hw && mic_hook)
@@ -436,10 +366,10 @@ static IOReturn ma_stop_io(struct msmaudio *d)
  * the device, and type 'prop' carries (selector, scope, element) and fires
  * that property's listeners (_HandleDeviceNotification, 10B329). Slot 213
  * puts its r2 in word 0, r1 in word 1, r3 in word 2, the stack in 3-7. */
-static void notify_property(struct msmaudio *d, uint32_t selector, uint32_t scope, uint32_t element)
+static void notify(struct msmaudio *d, uint32_t type, uint32_t object, uint32_t a, uint32_t b)
 {
     ((void (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))
-         VT_SLOTS(IOAudio2Device_vtable)[VT_A2_NOTIFY])(d, FCC('p','r','o','p'), 0, selector, scope, element, 0, 0, 0);
+         VT_SLOTS(IOAudio2Device_vtable)[VT_A2_NOTIFY])(d, type, object, a, b, 0, 0, 0, 0);
 }
 
 /* Only 48 kHz exists (the request is a 32.32 rate: 0, 0xbb80). The HAL
@@ -453,7 +383,7 @@ static IOReturn ma_set_rate(struct msmaudio *d, const uint32_t *in, uint32_t siz
     note(d, "set rate", in[0], in[1]);
     if (in[1] != RATE)
         return kIOReturnUnsupported;
-    notify_property(d, FCC('n','s','r','t'), FCC('g','l','o','b'), 0);
+    notify(d, FCC('p','r','o','p'), 0, FCC('n','s','r','t'), FCC('g','l','o','b'));
     return kIOReturnSuccess;
 }
 
@@ -480,11 +410,17 @@ static IOReturn ma_stream_memory(struct msmaudio *d, uint32_t stream, IOOptionBi
 /* Control IDs (array position + 1) of the Codec's controls that drive the
  * speaker level, as built in publish(). */
 #define ID_MASTER   1u
+#define ID_INPUT    2u
 #define ID_SPEAKER  3u
 #define ID_MUTE0    5u
+#define ID_MUTE1    6u    /* the headphones' */
 #define ID_MUTE4    9u
+#define ID_PHONES   15u
+#define ID_JACK     16u
 #define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
 #define GAIN_CAP_DB (-18) /* the loudest the speaker gets: run H1f's full-scale tone was far too loud, H1i's still unpleasant */
+
+static struct msmaudio *codec;          /* the Codec device once it drives the speaker */
 
 static uint32_t control_value(struct msmaudio *d, uint32_t id, uint32_t dflt)
 {
@@ -514,17 +450,19 @@ static void apply_gain(struct msmaudio *d)
     /* Speaker volume only: the HAL set master to 1 (of 60) in run H1h,
      * which would be inaudible; master is logged until it is known which
      * control follows the volume buttons. */
-    int db = GAIN_CAP_DB + (int)vol_steps(d, ID_SPEAKER) - (int)VOL_STEPS;
+    uint32_t in = control_value(d, ID_JACK, 0);     /* jack.c copies this level to the headphones */
+    int db = GAIN_CAP_DB + (int)vol_steps(d, in ? ID_PHONES : ID_SPEAKER) - (int)VOL_STEPS;
     if (db > GAIN_CAP_DB)
         db = GAIN_CAP_DB;
-    hw_gain(db, control_value(d, ID_MUTE4, 0) != 0);
+    hw_gain(db, control_value(d, in ? ID_MUTE1 : ID_MUTE4, 0) != 0);
 }
 
 static void log_gain(struct msmaudio *d)
 {
-    IOLog("MSMAudio %s: volume master %u speaker %u, mute master %u speaker %u\n", d->uid,
-          control_value(d, ID_MASTER, ~0u), control_value(d, ID_SPEAKER, ~0u), control_value(d, ID_MUTE0, ~0u),
-          control_value(d, ID_MUTE4, ~0u));
+    IOLog("MSMAudio %s: volume master %u speaker %u phones %u mic %u, mute %u %u %u, jack %u\n", d->uid,
+          control_value(d, ID_MASTER, ~0u), control_value(d, ID_SPEAKER, ~0u), control_value(d, ID_PHONES, ~0u), mic_volume,
+          control_value(d, ID_MUTE0, ~0u), control_value(d, ID_MUTE4, ~0u), control_value(d, ID_MUTE1, ~0u),
+          control_value(d, ID_JACK, ~0u));
 }
 
 /* The HAL sets a control: keep the value in its dictionary, and drive the
@@ -540,7 +478,12 @@ static IOReturn ma_set_control(struct msmaudio *d, uint32_t id, uint32_t value)
             void *v = OSDictionary_getObject(c, "value");
             if (v)
                 OSNumber_setValue(v, value);
-            if (d->hw && (id == ID_MASTER || id == ID_SPEAKER || id == ID_MUTE0 || id == ID_MUTE4)) {
+            if (d->hw) {
+                if (id == ID_INPUT) {
+                    mic_volume = value;
+                    if (mic_hook)
+                        mic_hook(MIC_HOOK_VOLUME);
+                }
                 apply_gain(d);
                 if (d->gain_sets++ < 60)
                     log_gain(d);
@@ -549,6 +492,16 @@ static IOReturn ma_set_control(struct msmaudio *d, uint32_t id, uint32_t value)
         }
     }
     return kIOReturnNotFound;
+}
+
+/* Headphones in or out (kext/msmio, jack.c). VirtualAudio makes the headphone port and moves
+ * the sound to it when the 'jack' control's value changes; CoreAudio takes the new value from
+ * the message ('cval', control ID, value). */
+void audio_jack(int in)
+{
+    struct msmaudio *d = codec;
+    if (d && ma_set_control(d, ID_JACK, in != 0) == kIOReturnSuccess)
+        notify(d, FCC('c','v','a','l'), ID_JACK, in != 0, 0);
 }
 
 /* Method 2, as the HAL uses it: set a control, and give back its value. */
@@ -619,8 +572,12 @@ static void *control(uint32_t id, uint32_t base, uint32_t cls, uint32_t scope, u
     return c;
 }
 
+/* The microphone's range goes on to +60 dB. N94's routes ask for up to about +20 dB, and with
+ * less VirtualAudio refuses every route with a microphone ("maximum decibel volume above
+ * ioVolumeControl's maximum hardware range"): recording failed at once until 2026-12-23. */
 static void *volume_control(uint32_t id, uint32_t scope, uint32_t element, const char *name)
 {
+    int mic = scope == FCC('i','n','p','t');
     void *c = control(id, FCC('l','e','v','l'), FCC('v','l','m','e'), scope, element, name);
     void *range = OSDictionary_withCapacity(4);
     void *map = OSArray_withCapacity(1);
@@ -633,14 +590,22 @@ static void *volume_control(uint32_t id, uint32_t scope, uint32_t element, const
     }
     dnum(range, "start int value", 0, 32);
     dnum(range, "start db value", DB(-(int)VOL_STEPS), 64);
-    dnum(range, "integer steps", VOL_STEPS, 32);
+    dnum(range, "integer steps", mic ? 2 * VOL_STEPS : VOL_STEPS, 32);
     dnum(range, "db per step", DB(1), 64);
     OSArray_setObject(map, range);
     os_release(range);
     OSDictionary_setObject(c, "range map", map);
     os_release(map);
-    dnum(c, "value", VOL_STEPS * 3 / 4, 32);
+    dnum(c, "value", mic ? mic_volume : VOL_STEPS * 3 / 4, 32);
     dnum(c, "transfer function", 0, 32);
+    return c;
+}
+
+static void *toggle(uint32_t id, uint32_t cls, uint32_t scope, uint32_t element)
+{
+    void *c = control(id, FCC('t','o','g','l'), cls, scope, element, "Switch");
+    if (c)
+        dnum(c, "value", 0, 32);
     return c;
 }
 
@@ -650,10 +615,7 @@ static void *volume_control(uint32_t id, uint32_t scope, uint32_t element, const
  * where the property exists. */
 static void *mute_control(uint32_t id, uint32_t element)
 {
-    void *c = control(id, FCC('t','o','g','l'), FCC('m','u','t','e'), FCC('o','u','t','p'), element, "Mute");
-    if (c)
-        dnum(c, "value", 0, 32);
-    return c;
+    return toggle(id, FCC('m','u','t','e'), FCC('o','u','t','p'), element);
 }
 
 /* Other toggles VirtualAudio sets on the codec: the pass-through switches
@@ -667,14 +629,6 @@ static const struct { uint32_t cls, scope; } switches[] = {
     { FCC('f','m','2','r'), FCC('p','t','r','u') },
     { FCC('d','m','u','t'), FCC('o','u','t','p') },
 };
-
-static void *switch_control(uint32_t id, uint32_t cls, uint32_t scope)
-{
-    void *c = control(id, FCC('t','o','g','l'), cls, scope, 0, "Switch");
-    if (c)
-        dnum(c, "value", 0, 32);
-    return c;
-}
 
 struct source { uint32_t value; const char *name; };
 
@@ -770,9 +724,13 @@ static int publish(struct msmaudio *d)
             for (uint32_t e = 0; e <= 4; e++)
                 put(ctls, mute_control(NEXT_ID, e));
             for (uint32_t i = 0; i < NSRC(switches); i++)
-                put(ctls, switch_control(NEXT_ID, switches[i].cls, switches[i].scope));
+                put(ctls, toggle(NEXT_ID, switches[i].cls, switches[i].scope, 0));
         }
         put(ctls, source_control(NEXT_ID, inpt, mic_sources, NSRC(mic_sources)));
+        if (!voice) {       /* ID_PHONES, ID_JACK: element 1 is the headphone port */
+            put(ctls, volume_control(NEXT_ID, outp, 1, "Headphones"));
+            put(ctls, toggle(NEXT_ID, FCC('j','a','c','k'), outp, 0));
+        }
 #undef NEXT_ID
         IORegistryEntry_setPropertyObj(d, "controls", ctls);
         os_retain(ctls);
@@ -864,6 +822,8 @@ static void hw_thread(void *arg, int wait_result)
 #endif
     if (hw_init(d->ring_va, d->ring_phys, RING_FRAMES) == 0) {
         d->hw = 1;
+        codec = d;                      /* never freed: iOS keeps it for good */
+        os_retain(d);
 #if LAT == 4
         snd_lab(d);
 #endif

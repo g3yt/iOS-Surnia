@@ -20,7 +20,8 @@
 #define LOG(fmt, ...) IOLog("msmmic: " fmt "\n", ##__VA_ARGS__)
 
 #define RING_BYTES   0x10000u           /* audio.c's RING_BYTES */
-#define ADC_GAIN     6u                 /* 0..8; 6 dB a step in Motorola's table */
+#define ADC_GAIN     6u                 /* 0..8; 6 is 18 dB */
+#define ADC_GAIN_DB  18
 
 static volatile uint32_t *gcc, *lpaif, *cdc;
 static volatile int16_t *ring;
@@ -72,6 +73,16 @@ static int port_clock(void)
     return wait_clear(&R(gcc, 0x80), 1u << 31);
 }
 
+/* The gain iOS asks for, less what the ADC gives, is made up in the digital half. It is kept
+ * within -12..+20 dB: too little to hide a working microphone, whatever iOS sets. */
+static void volume(void)
+{
+    int db = (int)mic_volume - (int)MIC_VOLUME_0DB - ADC_GAIN_DB;
+    db = db < -12 ? -12 : db > 20 ? 20 : db;
+    R(cdc, 0x284) = (uint32_t)db & 0xffu;
+    R(cdc, 0x2a4) = (uint32_t)db & 0xffu;
+}
+
 /* The digital half: both decimators from ADC1, so left = right. */
 static void digital(int on)
 {
@@ -92,8 +103,7 @@ static void digital(int on)
         bits(0x28c + t, 0x39u, 0x20u);          /* analog mic, high-pass on, 150 Hz to settle fast */
     }
     bits(0x018, 3u, 3u);
-    R(cdc, 0x284) = 0;                          /* 0 dB, after the decimators run */
-    R(cdc, 0x2a4) = 0;
+    volume();                                   /* after the decimators run */
 }
 
 static void analog(int on)
@@ -129,6 +139,10 @@ static void hook(int on)
 {
     if (!port_ok)
         return;
+    if (on == MIC_HOOK_VOLUME) {
+        volume();
+        return;
+    }
     if (on) {
         R(lpaif, WRDMA) = 0;
         R(lpaif, WRDMA + 0x4) = MIC_RING_PHYS;
@@ -161,7 +175,7 @@ static void look(void)
         if (v < lo[c]) lo[c] = v;
         if (v > hi[c]) hi[c] = v;
     }
-    LOG("start %u: DMA at +%x, 100 ms later +%x; left %d..%d, right %d..%d; PMIC errors %u", starts, p0 - MIC_RING_PHYS,
+    LOG("start %u: gain %d dB asked; DMA at +%x, 100 ms later +%x; left %d..%d, right %d..%d; PMIC errors %u", starts, (int)mic_volume - (int)MIC_VOLUME_0DB, p0 - MIC_RING_PHYS,
         p1 - MIC_RING_PHYS, lo[0], hi[0], lo[1], hi[1], errors);
 }
 
