@@ -35,6 +35,9 @@ void mic_start(void);
 void jack_start(void);
 extern volatile uint32_t jack_hub;          /* the sensor hub's headset state (hub.c writes it) */
 
+/* ---- cam.c: asks both camera sensors for their IDs, once ---- */
+void cam_start(void);
+
 /* ---- vib.c: the vibrator (MSMVibrator) ---- */
 void vib_meta_init(void);
 void vib_meta_fini(void);

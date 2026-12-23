@@ -132,6 +132,7 @@ static int vib_start(void *self, void *provider)
     started = 1;
     mic_start();
     jack_start();
+    cam_start();
     IORegistryEntry_setName(self, "vibrator", 0);
     IOService_registerService(self, 0);
     IOLog("msmvib: vibrator ready\n");
