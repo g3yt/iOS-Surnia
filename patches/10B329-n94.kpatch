@@ -903,3 +903,17 @@
 0x80083aa8 00000000 0b41f040
 0x80083aac 00000000 0b01f040
 0x80083ab0 00000000 bdfaf7f5
+
+# --- Cache cleaning of big buffers (2026-12-22) --------------------------------
+# do_cacheid (0x8007dc64) takes the second-level cache's size, 512 KB here, as
+# the size from which buffers are not cleaned page by page but with "clean the
+# whole cache" on both cores (c_bulksize_op, 0x80318038). That empties only the
+# first level (0x8007c5a0); on the 4S a PL310 driver then does the second, here
+# nobody does. A big write-combined surface kept its zeroes from allocation as
+# dirty lines, written over the picture later: black dashes of 64 bytes in
+# Safari's page (IMG_8490). Now c_bulksize_op stays 0 (its zero-filled value:
+# off) and the limit for inner-only pages (0x8031803c) is never reached, so
+# every buffer is cleaned by address, all levels, as small ones always were.
+0x8007ddc4 e585e02c e3e00000  str lr, [r5, #44] -> mvn r0, #0
+0x8007ddc8 e5920000 e585002c  ldr r0, [r2] -> str r0, [r5, #44]
+0x8007ddd0 e5850028 e320f000  str r0, [r5, #40] -> nop

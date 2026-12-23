@@ -128,6 +128,15 @@ $(OUT)/hid/%.o: hid/%.c hid/hidcore.h kext/msmfb/tsuser.h Makefile
 $(OUT)/surnia_hidd: $(OUT)/hid/surnia_hidd.o $(OUT)/hid/hidcore.o hid/libSystem.tbd hid/IOKit.tbd hid/CoreFoundation.tbd
 	xcrun ld -arch armv7 -platform_version ios 6.0 6.0 -e _main $^ -o $@
 
+# ---- surnia_apps, surnia_codeprobe: what Cydia and tweaks need (jb/) ----
+# Built like the GPU tests below; CoreFoundation's headers are the Mac's.
+jb: $(OUT)/surnia_apps $(OUT)/surnia_codeprobe
+$(OUT)/surnia_apps $(OUT)/surnia_codeprobe: $(OUT)/surnia_%: jb/surnia_%.c gpu/toolchain/ios6-cc Makefile
+	mkdir -p $(OUT)/jb
+	gpu/toolchain/ios6-cc -O2 -Wall -Wextra -Werror \
+	    -iframework $$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks -c $< -o $(OUT)/jb/$*.o
+	gpu/toolchain/ios6-cc $(OUT)/jb/$*.o gpu/toolchain/stubs/CoreFoundation.tbd -o $@
+
 # ---- surnia_gputest: the GPU user client from user space (gpu/test) ----
 # Built with the GPU toolchain (gpu/toolchain/ios6-cc, its libraries from
 # `bash gpu/mesa/build.sh`), against the iOS 6 stubs.

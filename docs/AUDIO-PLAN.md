@@ -771,3 +771,11 @@ HAL has not written since the last wrap), see what holds the CPU (SMP core
 1, CPU clock, the real-time eraser's 100 ms full-ring scans), and try a
 larger IO buffer / safety offset.
 Paused 2026-12-19 at the user's request.
+
+### Audio resumed (2026-12-22): counting the gaps
+
+"Lead" could not tell a missed deadline from a sound's end. The eraser now reads each 64
+bytes the DMA has just played and logs, every 2 s of IO, "MSMAudio gaps": silences
+under 5, 25 and 100 ms with sound on both sides, the longest, the pieces that arrived
+just behind the DMA (iOS late; none with gaps means it skipped its turn), and the
+eraser's own longest round. Not yet run.

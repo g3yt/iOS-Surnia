@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.surnia.apps</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/surnia_apps</string>
+	</array>
+	<key>WatchPaths</key>
+	<array>
+		<string>/private/var/mobile/Library/Caches/com.apple.mobile.installation.plist</string>
+	</array>
+	<key>StandardOutPath</key>
+	<string>/dev/console</string>
+</dict>
+</plist>

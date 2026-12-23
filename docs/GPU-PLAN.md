@@ -705,3 +705,15 @@ visually looks fine but laggy"). Measured in the game, 480 frames each: **13.30 
 (55-58 fps), 17-19.2 ms in the heavy stretches (42-49 fps). A frame takes 17.6 ms even
 where the GPU needs 13.7 on average, so single frames miss the display's beat: next time
 log the slowest frames, not averages. Paused here; the user moved on to Wi-Fi.
+
+## Black dashes in Safari (2026-12-22)
+
+Dashes one row high and 16 pixels (64 bytes: one cache line) wide, in Safari's page
+tiles. Those are write-combined memory; their pages were zeroed through the cache just
+before. When a buffer of 512 KB or more changes that way, the kernel empties "the whole
+cache" instead of the buffer's lines, and relies on a separate L2 driver (PL310 on the
+4S) for the second level. The Cortex-A53's L2 is behind the same instructions, and
+nobody emptied it: zeros left there were written over the picture later.
+patches/10B329-n94.kpatch now leaves the limit at 0 (off), so every buffer is cleaned
+by address, which reaches L2. Run on the phone in the Wi-Fi test image (no harm);
+Safari itself not yet tried.

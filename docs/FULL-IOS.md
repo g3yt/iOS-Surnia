@@ -41,3 +41,23 @@ The apps are there. Two crashes, both ours, both fixed the same day:
 - The wallpaper itself shows after a restart (seen by the user).
 - `python3 -I tools/addipa.py FILE.ipa` unpacks an app to out/apps;
   tools/sd_update.sh installs everything there.
+
+## Weather (2026-12-22, not yet tried on the phone)
+
+"Sandbox: hook..execve() killing pid N: application requires container but none set":
+Weather and WebViewService may only run with a folder of their own, which Apple's
+restore makes. `tools/addapp.py ROOT --containers` makes it and enters it in the
+installed-apps list (Container, Path, EnvironmentVariables); installd hands it to the
+sandbox. jb/surnia_apps.c puts the entries back when Cydia rebuilds that list.
+
+## Cydia (2026-12-22, not yet tried on the phone)
+
+`python3 tools/cydia.py fetch` gets saurik's own 28 packages (Cydia 1.1.29, apt, dpkg;
+pinned by SHA-256) from https://apt.saurik.com/; tools/sd_update.sh installs them once
+(`SURNIA_CYDIA=off` skips it). See the head of tools/cydia.py for what differs from a
+phone's own install. Taking it off: `sudo python3 -I tools/cydia.py remove ROOT
+out/cydia-added.txt`.
+
+Tweaks need Substrate, which changes code in running programs. Whether this kernel lets
+it is not known: jb/surnia_codeprobe.c tries each way in a process of its own at boot
+and writes private/var/surnia-codeprobe.txt. Substrate comes after that.

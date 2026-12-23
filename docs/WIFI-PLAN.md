@@ -121,17 +121,14 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
   network they are on (a record like a scan result's, 140 bytes); we answered
   EOPNOTSUPP, so they saw "Joined (null)", and the next try dropped the good link.
   Now answered from a copy kept at the join (a8_current); `make wifidtest` runs
-  wifid's own routine for it. Not yet run under iOS.
+  wifid's own routine for it. Run 5: works (user), 231345 packets in, 0 lost.
   Also put right on the way: our object lacked IOInterfaceType and others, and the
   card's network service said Ethernet, not AirPort. tools/netprefs.py turns on
   Apple's own logging in wifid and Settings; keep it while the page is being tested.
-- **Bluetooth into iOS.** BTServer opens /dev/uart.bluetooth (or
-  cu.bluetooth) and speaks HCI over a serial line (H4: a type byte, then the
-  packet). A character device of that name in our kext can translate: type 1 to
-  the CMD channel, 2 to ACL, events back as 4. To find out: what BlueTool wants
-  first (it loads Broadcom firmware and drives /dev/btreset, btwake,
-  btpoweroff), and the address (Android keeps it in /persist/bluetooth).
-- Not done: SMP2P/SMSM signalling (crash notices, sleep), power saving.
-
-The firmware goes in fw/wcnss/ (not in the repository), from NON-HLOS.bin in
-the stock package: Android sparse image, ext4 inside, /image/wcnss.*.
+- **Bluetooth into iOS.** Read from BTServer and BlueTool (2026-12-22): /dev/uart.bluetooth
+  (or cu.bluetooth) only has to exist. The data goes through a kernel control socket,
+  "com.apple.uart.bluetooth" (PF_SYSTEM, SOCK_STREAM or DGRAM as socket(32, 1, 2)), with
+  the serial settings as socket options (level 2, TIOCGETA and TIOCSETA, 44 bytes). The
+  framing is the device tree's transport-encoding: 0 USB, 1 H4, 2 H4DS, 3 H4BC (the
+  4S), 4 H5, 5 BCSP; we want 1. BTServer has BlueTool run a start script (Broadcom's
+  firmware); a file /etc/bluetool/NAME.boot.script replaces the built-in one.

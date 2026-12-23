@@ -136,6 +136,15 @@ for t in gputest gputri glestest iosurftest; do
         cmp -s "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t" || { echo "$t copy did not verify" >&2; exit 1; }
     fi
 done
+# Weather's folder put back after Cydia rebuilds the list of apps, and a check of
+# whether tweaks can change loaded code (jb/; `make jb`).
+for t in apps codeprobe; do
+    if [ -f "$HERE/out/surnia_$t" ]; then
+        install -o 0 -g 0 -m 755 "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t"
+        install -o 0 -g 0 -m 644 "$HERE/jb/org.surnia.$t.plist" "$VOL/System/Library/LaunchDaemons/org.surnia.$t.plist"
+        cmp -s "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t" || { echo "surnia_$t copy did not verify" >&2; exit 1; }
+    fi
+done
 # surnia's GL engine (gpu/gli, GPU plan step 4), when built: installed where
 # OpenGLES looks once tools/cache_patch.py has pointed it there. It serves only
 # processes with SURNIA_GL=1 (glestest); the rest still get no EAGLContext.
@@ -258,6 +267,15 @@ elif [ "${SURNIA_FULL:-on}" = on ] && [ -f "$FULLDMG" ]; then
     [ -n "${SUDO_UID:-}" ] && [ -f "$FULLLOG" ] && chown "$SUDO_UID:${SUDO_GID:-20}" "$FULLLOG"
     [ $rc = 0 ] || { echo "the full iOS files did not all copy; run this again" >&2; exit 1; }
 fi
+# Cydia with apt and dpkg, once; later runs leave it alone (tools/cydia.py).
+# `python3 tools/cydia.py fetch` gets the packages. `SURNIA_CYDIA=off` skips it.
+if [ "${SURNIA_CYDIA:-on}" = on ] && [ -d "$HERE/fw/cydia" ]; then
+    CYLOG=$(mktemp "$HERE/out/cydia-added.XXXXXX")
+    /usr/bin/python3 -I "$HERE/tools/cydia.py" install "$VOL" "$CYLOG"
+    if [ -s "$CYLOG" ]; then mv "$CYLOG" "$HERE/out/cydia-added.txt"; else rm -f "$CYLOG"; fi
+    [ -n "${SUDO_UID:-}" ] && [ -f "$HERE/out/cydia-added.txt" ] && chown "$SUDO_UID:${SUDO_GID:-20}" "$HERE/out/cydia-added.txt"
+    /usr/bin/python3 -I "$HERE/tools/addapp.py" "$VOL" /Applications/Cydia.app
+fi
 for f in usr/libexec/surniamon usr/libexec/surnia_keybag System/Library/LaunchDaemons/org.surnia.keybag.plist \
          usr/libexec/surnia_hidd System/Library/LaunchDaemons/org.surnia.hidd.plist; do
     ls -ln "$VOL/$f" | awk -v f="$f" '{ if ($3 != 0) { print f ": not root-owned" > "/dev/stderr"; exit 1 } }'
@@ -305,6 +323,7 @@ else
 fi
 /usr/bin/python3 -I "$HERE/tools/activate.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/tallapps.py" "$VOL"
+/usr/bin/python3 -I "$HERE/tools/addapp.py" "$VOL" --containers
 # Crash reports the phone's system writes root-only (/private/var/logs/CrashReporter:
 # backboardd's and launchd's reports on SpringBoard and others): a readable
 # copy for the Mac user who ran this, in out/card-logs (replaced each time).

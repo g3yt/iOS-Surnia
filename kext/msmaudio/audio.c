@@ -93,6 +93,13 @@ struct msmaudio {
     uint32_t written;           /* the most ring samples the HAL had overwritten (marker gone) in a scan */
     int hw;                     /* this device drives the speaker (the Codec, once hw_init succeeded) */
     uint32_t erased;            /* ring byte offset the eraser has reached */
+    /* What the speaker really played (count_gaps), this run of IO. */
+    uint32_t quiet;             /* frames of exact silence since the last sound */
+    uint32_t heard;             /* 1 once there was sound */
+    uint32_t gaps[3];           /* silences inside sound: under 5, 25 and 100 ms */
+    uint32_t gap_max;           /* the longest of them, frames */
+    uint32_t late;              /* 64-byte pieces that arrived just behind the DMA: written too late */
+    uint32_t tick_max;          /* the longest time between two eraser rounds, us */
 };
 
 /* The status block's first 16 bytes, as AppleARMDMAAudioDevice writes them. */
@@ -152,7 +159,7 @@ static void scan_ring(struct msmaudio *d)
             /* frames ahead of the DMA's read offset (the scan runs right
              * after the eraser, so what is behind has been cleared) */
             uint32_t ahead = ((i * 2u) + RING_BYTES - (uint32_t)pos) % RING_BYTES / BYTES_PER_FRAME;
-            if (ahead < RING_FRAMES / 2 && ahead > lead)
+            if (ahead < RING_FRAMES - 1024u && ahead > lead)
                 lead = ahead;
         }
     }
@@ -179,6 +186,43 @@ static void scan_ring(struct msmaudio *d)
     }
 }
 
+/* Each 64-byte piece (16 frames) the DMA has just played, in order: a silence
+ * of under 100 ms with sound on both sides is a gap you can hear. Tells a
+ * missed deadline from a sound's end, which "lead" cannot. */
+static void count_gaps(struct msmaudio *d, uint32_t from, uint32_t end)
+{
+    volatile uint32_t *w = (volatile uint32_t *)(void *)d->ring_wc;
+    for (uint32_t i = from & ~63u; i < end; i += 64) {
+        uint32_t any = 0;
+        for (uint32_t k = 0; k < 16; k++)
+            any |= w[i / 4 + k];
+        if (!any) {
+            d->quiet += 16;
+            continue;
+        }
+        if (d->heard && d->quiet && d->quiet < RATE / 10) {
+            d->gaps[d->quiet < RATE / 200 ? 0 : d->quiet < RATE / 40 ? 1 : 2]++;
+            if (d->quiet > d->gap_max)
+                d->gap_max = d->quiet;
+        }
+        d->heard = 1;
+        d->quiet = 0;
+    }
+}
+
+/* Sound in the 512 frames before the point erased last time was written after
+ * the DMA had passed: the HAL ran late (rather than skipping its turn). */
+static void count_late(struct msmaudio *d)
+{
+    volatile uint32_t *w = (volatile uint32_t *)(void *)d->ring_wc;
+    for (uint32_t n = 64; n <= 512u * BYTES_PER_FRAME; n += 64) {
+        uint32_t at = (d->erased + RING_BYTES - n) % RING_BYTES / 4, any = 0;
+        for (uint32_t k = 0; k < 16; k++)
+            any |= w[at + k];
+        d->late += any != 0;
+    }
+}
+
 /* The eraser: overwrite (with the inaudible marker) what the DMA has just
  * played. The ring DMA loops forever on its own, so without this, a HAL
  * that stops writing without stopping IO leaves its last 170 ms playing
@@ -193,8 +237,11 @@ static void erase_behind(struct msmaudio *d)
         return;
     uint32_t to = (((uint32_t)pos & ~63u) + RING_BYTES - 128u) % RING_BYTES;
     uint32_t from = d->erased;
+    if (from != to)
+        count_late(d);
     while (from != to) {
         uint32_t end = to > from ? to : RING_BYTES;
+        count_gaps(d, from, end);
         for (uint32_t i = from / 2; i < end / 2; i++)
             ring[i] = RING_MARKER;
         from = end % RING_BYTES;
@@ -223,14 +270,18 @@ static void clock_thread(void *arg, int wait_result)
     int32_t last_pos = dma ? hw_position() : 0;
     uint64_t last_t = mach_absolute_time(), t_start = last_t;
     uint64_t total = (uint64_t)(last_pos > 0 ? last_pos : 0);   /* bytes the DMA has read this run */
-    uint64_t line_bytes = total, line_t = last_t;
+    uint64_t line_bytes = total, line_t = last_t, tick_t = last_t;
     while (ts && d->gen == gen) {
         ++tick;
         if (d->hw)
             erase_behind(d);
         if (tick % 5 == 0)      /* every 100 ms, after the eraser */
             scan_ring(d);
-        uint64_t now = mach_absolute_time();
+        uint64_t now = mach_absolute_time(), ns_tick;
+        absolutetime_to_nanoseconds(now - tick_t, &ns_tick);
+        tick_t = now;
+        if (ns_tick / 1000u > d->tick_max)
+            d->tick_max = (uint32_t)(ns_tick / 1000u);
         if (dma) {
             int32_t pos = hw_position();
             if (pos >= 0 && (uint32_t)pos < RING_BYTES) {
@@ -271,6 +322,8 @@ static void clock_thread(void *arg, int wait_result)
             IOLog("MSMAudio io %ums: %u calls, DMA at %d, %u Hz (%u overall), lead %u..%u frames, peak %u\n",
                   (uint32_t)(ns_all / 1000000u), d->ncalls, dma ? last_pos : -1, hz_line, hz_all, d->min_lead == ~0u ? 0 : d->min_lead,
                   d->max_lead, d->peak);
+            IOLog("MSMAudio gaps: %u under 5 ms, %u under 25 ms, %u under 100 ms, longest %u frames; late pieces %u; "
+                  "longest round %u us\n", d->gaps[0], d->gaps[1], d->gaps[2], d->gap_max, d->late, d->tick_max);
             line_bytes = total;
             line_t = now;
         }
@@ -299,6 +352,8 @@ static IOReturn ma_start_io(struct msmaudio *d)
     d->min_lead = ~0u;
     d->max_lead = 0;
     d->dumped = 0;
+    d->quiet = d->heard = d->gap_max = d->late = d->tick_max = 0;
+    d->gaps[0] = d->gaps[1] = d->gaps[2] = 0;
     if (d->hw && d->ring_wc)    /* never without the eraser's view */
         hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
     d->t0 = mach_absolute_time();
