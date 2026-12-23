@@ -186,6 +186,13 @@ static void bn(struct put *w, const uint8_t *d, uint32_t n) { while (n--) *w->p+
 
 #define TX_POWER 0xbfu
 
+uint32_t wlan_delete_req(uint8_t *out, uint16_t what, uint8_t index)
+{
+    msg(out, what, 9);
+    out[8] = index;
+    return 9;
+}
+
 uint32_t wlan_switch_req(uint8_t *out, const struct wlan_link *l)
 {
     struct put w = { out + 8 };
@@ -221,6 +228,28 @@ uint32_t wlan_join_req(uint8_t *out, const struct wlan_link *l)
     b4(&w, WLAN_LINK_PREASSOC);
     b1(&w, TX_POWER);
     return 31;
+}
+
+uint32_t wlan_del_self_req(uint8_t *out, const uint8_t self[6])
+{
+    struct put w = { out + 8 };
+    msg(out, WLAN_DEL_SELF, 14);
+    bn(&w, self, 6);
+    return 14;
+}
+
+uint32_t wlan_rmv_key_req(uint8_t *out, const struct wlan_link *l, int group, uint8_t id)
+{
+    struct put w = { out + 8 };
+    uint32_t len = group ? 18 : 16;
+    msg(out, group ? WLAN_RMV_BSSKEY : WLAN_RMV_STAKEY, len);
+    if (group)
+        b1(&w, l->bss);
+    else
+        b2(&w, l->bss_sta);
+    b4(&w, 4);
+    b1(&w, id);
+    return len;
 }
 
 #define STA_LEN 106u            /* config_sta_params_v1 without its 802.11ac end */

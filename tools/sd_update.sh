@@ -345,6 +345,12 @@ fi
     /usr/bin/plutil -extract ProgramArguments json -o - "$VOL/System/Library/LaunchDaemons/com.apple.syslogd.plist" 2>&1
     echo; echo "/private/var/log:"; ls -la "$VOL/private/var/log" 2>&1
 } > "$LOGS/card-state.txt"
+# The Wi-Fi interface's service in iOS's network settings; SURNIA_WIFI=off takes it out.
+if [ "${SURNIA_WIFI:-on}" = off ]; then
+    /usr/bin/python3 -I "$HERE/tools/netprefs.py" "$VOL" remove
+else
+    /usr/bin/python3 -I "$HERE/tools/netprefs.py" "$VOL"
+fi
 printf '*.*\t/dev/console\n*.*\t/private/var/log/syslog\n' > "$VOL/private/etc/syslog.conf"
 /usr/bin/python3 -I - "$VOL/System/Library/LaunchDaemons/com.apple.syslogd.plist" <<'PY'
 import plistlib, sys

@@ -49,7 +49,7 @@ static void wd_report(const char *why, int me, uint32_t now)
         }
 }
 
-#if defined(GSTRESS) || defined(WCN)  /* the stress test's way out when a core is gone: the live one resets the phone */
+#if defined(GSTRESS) || (defined(WCN) && !defined(WIFI))  /* the stress test's way out when a core is gone: the live one resets the phone */
 static volatile uint32_t *gs_hold, gs_deadline;
 static void gs_rescue(uint32_t now, uint32_t other_seen)
 {
@@ -80,7 +80,7 @@ static void watch_tick(const uint32_t *state)
         wd.c[me].act = gic[0x300 / 4];
     }
     wd.c[me].n++;
-#if defined(GSTRESS) || defined(WCN)
+#if defined(GSTRESS) || (defined(WCN) && !defined(WIFI))
     gs_rescue(now, wd.c[o].n ? wd.c[o].ms : now);
 #endif
 

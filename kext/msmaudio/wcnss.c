@@ -1,6 +1,6 @@
 /*
- * Starting the Wi-Fi/Bluetooth processor (docs/WIFI-PLAN.md, step 3), as a
- * test that resets the phone to fastboot when it is done: `make WCN=1`, booted
+ * Starting the Wi-Fi/Bluetooth processor (docs/WIFI-PLAN.md, step 3): for iOS
+ * with `make WIFI=1`, or as a test that resets the phone to fastboot when it is done: `make WCN=1`, booted
  * with msmsd=0 (no storage) and the firmware in the payload (WCNSS=fw/wcnss),
  * which the shim has already handed to TrustZone (shim/src/wcnss.c). Here:
  * pins, supplies, the radio's clock and reset, TZ's auth_and_reset, then the
@@ -176,7 +176,7 @@ static int wc_wlan(const struct rpm_bus *b, uint8_t *m, const uint8_t *nv, uint3
                  (char *)m + 16);
         gpu_ramlog(l);
         rc = m[8] | m[9];
-        return rc ? rc : wl_scan(b, &c, m);
+        return rc ? rc : wl_run(b, &c, m);
     }
     return WCN_ETIMEOUT;
 }
@@ -287,11 +287,18 @@ static void wc_thread(void *arg, int wr)
 {
     (void)arg;
     (void)wr;
+#ifdef WIFI                                     /* for iOS, for good */
+    while (wd_ms() < WC_RESULT_MS)
+        IOSleep(200);
+    wc_log("done", wc_go());
+    for (;;)
+        IOSleep(60000);
+#else
     while (wd_ms() < WC_RESULT_MS - 10000u)
         IOSleep(200);
     volatile uint32_t *imem = (volatile uint32_t *)ml_io_map(0x08600000u, 0x1000);
     imem[0x65c / 4] = 0x77665500u;              /* LK: fastboot */
-    gs_deadline = WC_RESULT_MS + 40000u;        /* watch.c: reset by then, or 20 s after a core dies */
+    gs_deadline = WC_RESULT_MS + 75000u;        /* watch.c: reset by then, or 20 s after a core dies */
     volatile uint32_t *hold = (volatile uint32_t *)ml_io_map(0x004ab000u, 0x1000);
     gs_hold = hold;
     __asm__ volatile("dsb sy" ::: "memory");
@@ -301,6 +308,7 @@ static void wc_thread(void *arg, int wr)
     IOSleep(500);
     hold[0] = 0;
     __asm__ volatile("dsb sy" ::: "memory");
+#endif
 }
 
 static void wcn_start(void)

@@ -1,7 +1,8 @@
 # Wi-Fi and Bluetooth: plan (started 2026-12-22)
 
-**State: the phone joins a WPA2 network and is offered an address by DHCP, encrypted
-both ways (2026-12-22, run wjoin1, a test image); nothing of iOS uses it yet.** Facts are from the stock device tree
+**State: en0 works (2026-12-22, run wif4, a test image): six joins in a row, 120 of
+120 name server questions answered through the kernel's own sockets. The image for
+iOS itself (`make WIFI=1`) is built and has not been run.** Facts are from the stock device tree
 (board 0x46/0x8300), the stock firmware package and mainline Linux v6.6.
 
 ## The hardware
@@ -57,21 +58,35 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
    out on the Mac from fw/wifi.conf and wiped after reading.
    Limits: 2.4 GHz scan, b/g rates (54 Mbit/s at most), WPA2 with AES only, a made-up
    address, polled rings, no reconnecting, no power saving.
+9. en0 (`wlanif.c`): ifnet_allocate/attach with the kernel's Ethernet helpers; this
+   kernel's ether_ioctl answers EOPNOTSUPP to everything, so flags, multicast, MTU and
+   SIOCGIFMEDIA are answered here. The thread polls every ms while there is traffic,
+   every 5 ms otherwise; lost (deauth, or nothing heard for 10 s) means scan and join
+   again. Data that comes unprotected is dropped.
+   - A frame's dpu_sign is the one in CONFIG_BSS's answer, belonging to the same key
+     slot as bss_dpu. CONFIG_STA's belongs to another slot; both are 0 on the first
+     join, so only joining again showed it (message 2 never arrived, reason 2).
+   - DELETE_STA takes CONFIG_STA's index. With the other one DELETE_BSS answers 7
+     and each join leaks two key slots.
+   - Link idle after DELETE_BSS. Run wif2 had it before, and the firmware stopped
+     answering (the wrong station was deleted then too, so the cause is not certain).
+10. For iOS: `tools/wifinet.py` (fw/wcnss.net from fw/wifi.conf), then
+   `make fw/n94/kernelcache.display WIFI=1` and `make bootimg ... WCNSS=fw/wcnss
+   WCNNET=fw/wcnss.net CONFIG=payload/config-sd`. `tools/sd_update.sh` puts a DHCP
+   service for en0 in iOS's settings (`tools/netprefs.py`; SURNIA_WIFI=off removes it).
+   Wi-Fi starts at 97 s, after core 1.
+   Not handled: restarting the processor when it stops answering.
 
 ## Next
 
-- **An ordinary network interface**: the kernelcache has ifnet_allocate,
-  ifnet_attach, ifnet_input and ether_ioctl, so an Ethernet-like en0 with DHCP may do
-  before (or instead of) IO80211Family. Not tried. Settings' Wi-Fi page needs the latter.
-
+- **The first run under iOS** (out/surnia-wifi.img): does configd ask for an address on
+  en0, and do Safari and others take a link that is not IO80211Family's?
 - **Bluetooth into iOS.** BTServer opens /dev/uart.bluetooth (or
   cu.bluetooth) and speaks HCI over a serial line (H4: a type byte, then the
   packet). A character device of that name in our kext can translate: type 1 to
   the CMD channel, 2 to ACL, events back as 4. To find out: what BlueTool wants
   first (it loads Broadcom firmware and drives /dev/btreset, btwake,
   btpoweroff), and the address (Android keeps it in /persist/bluetooth).
-- **Into the normal image:** start it after the root mount, not blocking boot;
-  the firmware adds about 4 MB to the image.
 - **Settings' Wi-Fi page:** a driver for
   Apple's IO80211Family, which is in the kernelcache (IO80211Controller,
   IO80211Interface); its Broadcom driver shows what wifid expects. By far the

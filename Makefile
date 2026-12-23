@@ -230,7 +230,7 @@ $(N94)/kernelcache.display: $(OUT)/kernelcache.msmfb $(OUT)/msmaudio.kext tools/
 # kext/msmfb's kern.h and link script; it imports from the kernel only.
 AUDIO_BASE := 0x80ae9000
 AUDIO_DIR  := kext/msmaudio
-AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c import.c $(if $(WCN),wcnsscore.c wlancore.c wpa.c)
+AUDIO_C    := kmod.c audio.c hw.c cpu.c gpu.c gpusvc.c gpuuc.c smmu.c import.c $(if $(WCN)$(WIFI),wcnsscore.c wlancore.c wpa.c)
 AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
 # IOAudio2Family 1.0 (no symbol table): IOAudio2Device's gMetaClass, vtable
 # symbol and constructor, and the family's format/stream dictionary builders
@@ -241,7 +241,7 @@ AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x8073
 $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio
-	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) $(if $(GSTRESS),-DGSTRESS=$(GSTRESS)u) $(if $(DEAD),-DGSTRESS_DEAD=$(DEAD)u) $(if $(WCN),-DWCN) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) -Os $(if $(NO_SMMU),-DGPU_NO_SMMU) $(if $(LAB),-DGPU_LAB) $(if $(REBOOT),-DREC_REBOOT=$(REBOOT)u) $(if $(STRESS),-DSTRESS=$(STRESS)u) $(if $(WEDGE),-DSTRESS_WEDGE=$(WEDGE)u) $(if $(GSTRESS),-DGSTRESS=$(GSTRESS)u) $(if $(DEAD),-DGSTRESS_DEAD=$(DEAD)u) $(if $(WCN)$(WIFI),-DWCN) $(if $(WIFI),-DWIFI) -I$(AUDIO_DIR) -I$(OUT)/audio -c $< -o $@
 # GPU stage G0b: the Adreno 306 CP microcode (linux-firmware qcom/a300_*.fw),
 # embedded as a generated header. fw/ is never committed: `make gpufw` fetches it.
 GPU_FW := fw/gpu/a300_pm4.fw fw/gpu/a300_pfp.fw

@@ -72,8 +72,13 @@ int wlan_beacon(const uint8_t *fr, uint32_t len, struct wlan_bss *b);
 #define WLAN_CONFIG_STA   12u
 #define WLAN_CONFIG_BSS   16u
 #define WLAN_JOIN         20u
+#define WLAN_DELETE_STA   14u
+#define WLAN_DELETE_BSS   18u
 #define WLAN_SET_BSSKEY   24u
 #define WLAN_SET_STAKEY   26u
+#define WLAN_RMV_BSSKEY   28u
+#define WLAN_RMV_STAKEY   30u
+#define WLAN_DEL_SELF     127u
 #define WLAN_CH_SWITCH    42u
 #define WLAN_SET_LINK     44u
 #define WLAN_LINK_IDLE      0u
@@ -84,10 +89,14 @@ struct wlan_link {
     struct wlan_bss ap;
     uint8_t self[6];
     uint8_t self_sta, self_dpu;                 /* from ADD_STA_SELF's answer */
-    uint8_t bss, bss_sta, bss_dpu, sign;        /* from CONFIG_BSS's and CONFIG_STA's */
+    uint8_t bss, bss_sta, bss_dpu, sign;        /* from CONFIG_BSS's: the sign is that of bss_dpu, not CONFIG_STA's */
+    uint8_t sta;                                /* from CONFIG_STA's: the one to delete */
     uint8_t joined, encrypted;                  /* association done; pairwise key in place */
     uint16_t aid;
 };
+uint32_t wlan_delete_req(uint8_t *out, uint16_t what, uint8_t index);
+uint32_t wlan_del_self_req(uint8_t *out, const uint8_t self[6]);
+uint32_t wlan_rmv_key_req(uint8_t *out, const struct wlan_link *l, int group, uint8_t id);
 uint32_t wlan_switch_req(uint8_t *out, const struct wlan_link *l);
 uint32_t wlan_link_req(uint8_t *out, const struct wlan_link *l, uint32_t state);
 uint32_t wlan_join_req(uint8_t *out, const struct wlan_link *l);
