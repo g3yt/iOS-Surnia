@@ -16,8 +16,13 @@ Board: Styx, stock tree dt13. Nothing here has run on the phone yet.
    `msmcam: front mt9v113: chip ID 2280, as expected`.
 2. Front camera's picture into memory: CSIPHY1, CSID1, ISPIF, and the VFE's raw
    path, with no image processing.
-3. iOS's side. Its camera code is a plug-in, `H4ISP.mediacapture`; Celestial
-   also looks for `H1ISP` and `H2ISP`, which iOS 6 does not ship. The plan is a
-   plug-in of our own in a free place that hands out CMSampleBuffers. Still to
-   be checked: that Celestial goes on to the next name when the first fails.
+3. iOS's side. Its camera code is a plug-in, and Celestial chooses it by kernel
+   service (`figCreateVideoCaptureDevice`, 33dea790): for each of the classes
+   `AppleH4CamIn`, `H3`, `H2`, `H1` that IOKit finds, it loads
+   `/System/Library/MediaCapture/H<n>ISP.mediacapture` and calls
+   `H<n>ISPCaptureDeviceCreate`. iOS 6 ships H4 and H3. So ours is a kernel class
+   named **AppleH2CamIn** and our own `H2ISP.mediacapture` (not H1:
+   `FigVideoCaptureDeviceFirmwareIsLoaded`, 33dea4cc, asks for H6, H4, H3 and H2
+   only, and wants a property of the service to be true). The plug-in hands out
+   CMSampleBuffers; the table of functions it must offer is not worked out yet.
 4. Rear camera: needs the VFE's Bayer processing, exposure, white balance, focus.
