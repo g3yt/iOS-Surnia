@@ -130,6 +130,7 @@ static int vib_start(void *self, void *provider)
         return 0;
     thread_deallocate(th);
     started = 1;
+    rtc_start(provider);                        /* first: the kernel is waiting for it */
     mic_start();
     jack_start();
     cam_start();

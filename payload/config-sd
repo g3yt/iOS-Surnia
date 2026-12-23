@@ -25,7 +25,8 @@ watchdog=0
 # bit 1 = SD), so the eMMC is not touched at all on this path.
 # amfi_get_out_of_my_way=1 cs_enforcement_disable=1: as in config-root
 # (surniamon is unsigned).
-bootargs=-v msmsd=2 amfi_get_out_of_my_way=1 cs_enforcement_disable=1
+# msmrtc=: the date the power chip's clock began to count.
+bootargs=-v msmsd=2 msmrtc=1796740046 amfi_get_out_of_my_way=1 cs_enforcement_disable=1
 # Text-mode console (boot_args Video.v_display = 0): the verbose log and what
 # userland writes to /dev/console appear on screen from the start. With 1
 # (graphics) the kernel drew nothing until a panic (runs 36-41).
