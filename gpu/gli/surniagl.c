@@ -291,6 +291,8 @@ static int is_enabled(void)
          * fast in the speed test, pictures alike. Before any screen exists. */
         if (enabled && access("/private/var/surnia-gl-nofp16", F_OK))
             setenv("SURNIA_FP16", "1", 0);
+        if (!access("/private/var/surnia-gl-nofastclear", F_OK))
+            surnia_fastclear = 0;
         /* Tiled textures, once GL Demo's speed test found them right and
          * faster (tiles.c). Not for backboardd. */
         const char *me = getprogname();
@@ -1098,11 +1100,13 @@ EXPORT int gliPresentViewES(GLIContext c)
         const struct surnia_fd_stats *a = &v->fd0, *b = &surnia_fd;
         double n = v->timed, now = ms_now();
         gli_log("  a frame: %.1f ms, GPU %.1f ms at 400 MHz (all programs); %.1f passes (%.1f untiled), %.0f tiles, "
-                "%.0f draws, %.1f colour loads; depth: %.1f passes, %.1f tested, %.1f loads, %.1f stores; %u drawn direct",
+                "%.0f draws, %.1f colour loads; depth: %.1f passes, %.1f tested, %.1f loads, %.1f stores; %u drawn direct; "
+                "%u fast clears so far",
                 (now - v->t_line) / n, v->busy0 && busy ? (double)(busy - v->busy0) / 400e3 / n : 0.0,
                 (b->passes - a->passes) / n, (b->bypass - a->bypass) / n, (b->tiles - a->tiles) / n,
                 (b->draws - a->draws) / n, (b->colour_loads - a->colour_loads) / n, (b->z_passes - a->z_passes) / n,
-                (b->z_tested - a->z_tested) / n, (b->z_loads - a->z_loads) / n, (b->z_stores - a->z_stores) / n, v->directs);
+                (b->z_tested - a->z_tested) / n, (b->z_loads - a->z_loads) / n, (b->z_stores - a->z_stores) / n, v->directs,
+                surnia_fast_clears);
         v->fd0 = *b;
         v->busy0 = busy;
         v->t_line = now;
@@ -1124,11 +1128,8 @@ EXPORT int gliPresentViewES(GLIContext c)
                 q ? ((const volatile uint32_t *)q)[0x30 / 4] : 0,
                 (unsigned)IOSurfaceGetWidth(s), (unsigned)IOSurfaceGetHeight(s), IOSurfaceGetBaseAddress(s));
     }
-    if (ok == 1) {
-        gli_nodepth_frame(c, gpu_busy);
-        if (gli_nodepth_settled(c))       /* one measurement at a time */
-            gli_bins_frame(gpu_busy);
-    }
+    if (ok == 1)
+        gli_nodepth_frame(c);
     v->copy_ms += ms_now() - t0;
     if (++v->frames % 300 == 1)
         gli_log("present: frame %u, %.1f ms a frame on average to read back and queue", v->frames,

@@ -59,6 +59,7 @@ struct surnia_fd_stats {
     unsigned z_passes, z_loads, z_stores, z_tested, z_garbage;
 };
 extern struct surnia_fd_stats surnia_fd;
+extern unsigned surnia_fastclear, surnia_fast_clears;    /* clears that cost no drawing (Mesa patch 0013) */
 
 /* Mesa patch 0010: textures made while surnia_tile is set are tiled, in blocks
  * and an order tiles.c measures. */
@@ -97,18 +98,10 @@ void gli_timing_fill(void **dispatch);
 
 /* nodepth.c: a depth test that decides nothing, left out. */
 struct gli_nodepth {
-    int off, wanted, done;
-    unsigned frames, blocks;
-    uint64_t last, busy[2];             /* [0] with depth, [1] without */
-    double draws[2], tiles[2];
-    struct surnia_fd_stats fd;
+    int off, wanted;            /* left out; what the program asked for meanwhile */
 };
 struct gli_nodepth *gli_nodepth_of(GLIContext c);
-void gli_nodepth_frame(GLIContext c, uint64_t (*busy)(void));
+void gli_nodepth_frame(GLIContext c);
 void gli_nodepth_fill(void **dispatch);
-int gli_nodepth_settled(GLIContext c);          /* nothing (more) to measure */
-
-/* bins.c: the shape of the GPU's tiles. */
-void gli_bins_frame(uint64_t (*busy)(void));
 
 #endif

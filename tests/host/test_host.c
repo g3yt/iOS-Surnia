@@ -242,6 +242,23 @@ static void test_memmap(void)
     free(b);
 }
 
+static void test_fb_logo(void)
+{
+    static const uint8_t l[8 + 6] = { 'L', 'O', 'G', 'O', 3, 0, 2, 0, 255, 0, 7, 1, 2, 3 };
+    uint8_t buf[8 * 4 * 4] = { 0 };
+    struct fb fb;
+    CHECK_EQ(fb_setup(&fb, buf, 8, 4, 32, 4, 0x03020001), 0);
+    CHECK_EQ(fb_logo(&fb, l, sizeof l), 0);
+    CHECK_EQ(fb_get(&fb, 2, 1), C_WHITE);           /* (8-3)/2, (4-2)/2 */
+    CHECK_EQ(fb_get(&fb, 4, 1), RGB(7, 7, 7));
+    CHECK_EQ(fb_get(&fb, 4, 2), RGB(3, 3, 3));
+    CHECK_EQ(fb_get(&fb, 5, 2), C_BLACK);
+    CHECK_EQ(fb_logo(&fb, l, sizeof l - 1), -1);
+    CHECK_EQ(fb_logo(&fb, 0, 0), -1);
+    CHECK_EQ(fb_setup(&fb, buf, 2, 4, 8, 4, 0x03020001), 0);
+    CHECK_EQ(fb_logo(&fb, l, sizeof l), -1);        /* wider than the screen */
+}
+
 static void test_fb_formats(void)
 {
     uint8_t buf[64 * 4 * 4];
@@ -1991,6 +2008,7 @@ int main(int argc, char **argv)
     test_fdt_mainline();
     test_memmap();
     test_fb_formats();
+    test_fb_logo();
     test_font();
     test_console();
     test_plog();

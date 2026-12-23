@@ -42,6 +42,8 @@ void fb_glyph(const struct fb *fb, uint32_t x, uint32_t y, char c, uint32_t scal
               uint32_t fg, uint32_t bg);
 void fb_text(const struct fb *fb, uint32_t x, uint32_t y, const char *s, uint32_t scale,
              uint32_t fg, uint32_t bg);
+/* The payload's "logo" (tools/bootlogo.py) in the middle; -1: not one, or too big. */
+int fb_logo(const struct fb *fb, const uint8_t *data, uint32_t size);
 /* Reads a pixel back as RGB (tests and the self-check after drawing). */
 uint32_t fb_get(const struct fb *fb, uint32_t x, uint32_t y);
 

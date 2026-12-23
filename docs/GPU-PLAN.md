@@ -750,3 +750,32 @@ pages would be the next step.
 **Textures:** 2048x2048 took ~110 ms. The measured tile order is rows of four pixels, so the CPU
 now moves four at a time (patch 0012; equal to the old code in 3000 random boxes, 1.8 times as
 fast on the Mac).
+
+## Clears for free, and a test rig that needs nobody (2026-12-23)
+
+**The run before:** boots in ~30 s. Tile columns made no difference in the game (6, 4, 3, 2 across:
+15.13, 15.09, 15.07, 15.60 ms), so 4 KB pages are not what costs; that lead is closed and bins.c is gone.
+Heavy places 18-19 ms of GPU time, over the display's 17.3.
+
+**The rig.** tools/gpurig.sh puts a program (gpu/test/rdbench.c, `gpu/test/build-gputri.sh rdbench`) into
+Apple's restore RAM disk; booted with rd=md0 msmsd=0 in a REBOOT= image it runs without the card, writes
+into the crash-safe log and the phone returns to fastboot: ~80 s a round, results repeat to 0.01 ms.
+Test images only accept its log lines (GET_PARAM 0x53550010) when built with REBOOT=.
+
+**What a 640x1136 pass costs** (GPU ms, shaders at half precision as in iOS):
+
+| | clear drawn (Mesa) | cleared with the write-out |
+|---|---|---|
+| clear only | 2.12 | 1.17 |
+| clear + full-screen picture | 3.98 | 3.07 |
+| same, smooth filter | 4.60 | 3.68 |
+
+The vendor's driver clears the next tile while it writes out the last (RB_COPY_CONTROL 0xf30: mode 3 =
+1 write out + 2 clear, FASTCLEAR 0xf); Mesa patch 0013 does the same, the first tile and any tile larger than the
+one before get a clear-only pass (mode 2). Checked: same pictures as drawn clears at 1136x640 with
+narrower edge tiles, 0 and 3-7 columns, without depth, with depth cleared, with depth kept (18 cases).
+Only for a colour-only clear before any draw; colour + depth together is still drawn.
+A game frame has two passes (its own and backboardd's), so up to ~1.9 ms. Off:
+/private/var/surnia-gl-nofastclear. A sideways picture costs the same as an upright one.
+
+The depth trial at the start of each Geometry Dash session is gone too (always the same answer).

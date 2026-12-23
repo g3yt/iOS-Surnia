@@ -1,0 +1,164 @@
+surnia: a3xx clears tiles while writing out the one before, as the vendor's driver
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_draw.c	2026-12-23 14:42:47
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_draw.c	2026-12-23 14:52:31
+@@ -162,9 +162,45 @@
+       fd3_draw_vbo(ctx, info, drawid_offset, indirect, &draws[i], index_offset);
+ }
+ 
++/* surnia: a clear of the whole colour buffer before anything is drawn costs no
++ * drawing: fd3_gmem.c clears the first tile, and every other one while the tile
++ * before it is written out, as the vendor's driver does (captured 2026-12-22,
++ * RB_COPY_CONTROL 0xf30). 0: a rectangle is drawn, as in Mesa. */
++unsigned surnia_fastclear = 1;
++unsigned surnia_fast_clears;     /* so far, for the engine's log */
++
++static bool
++fd3_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
++          const union pipe_color_union *color, double depth,
++          unsigned stencil) in_dt
++{
++   struct fd_batch *batch = ctx->batch;
++   struct pipe_framebuffer_state *pfb = &batch->framebuffer;
++
++   if (!surnia_fastclear || buffers != PIPE_CLEAR_COLOR0 || pfb->nr_cbufs != 1 ||
++       !pfb->cbufs[0] || pfb->samples > 1 || pfb->layers > 1 || batch->num_draws ||
++       pfb->cbufs[0]->u.tex.first_layer != pfb->cbufs[0]->u.tex.last_layer)
++      return false;
++   switch (pfb->cbufs[0]->format) {
++   case PIPE_FORMAT_R8G8B8A8_UNORM:
++   case PIPE_FORMAT_R8G8B8X8_UNORM:
++   case PIPE_FORMAT_B8G8R8A8_UNORM:
++   case PIPE_FORMAT_B8G8R8X8_UNORM:
++      break;
++   default:
++      return false;
++   }
++   batch->surnia_clear = float_to_ubyte(color->f[0]) | float_to_ubyte(color->f[1]) << 8 |
++                         float_to_ubyte(color->f[2]) << 16 | (uint32_t)float_to_ubyte(color->f[3]) << 24;
++   batch->surnia_fast = true;
++   surnia_fast_clears++;
++   return true;
++}
++
+ void
+ fd3_draw_init(struct pipe_context *pctx) disable_thread_safety_analysis
+ {
+    struct fd_context *ctx = fd_context(pctx);
+    ctx->draw_vbos = fd3_draw_vbos;
++   ctx->clear = fd3_clear;
+ }
+--- a/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c	2026-12-23 14:42:47
++++ b/src/gallium/drivers/freedreno/a3xx/fd3_gmem.c	2026-12-23 14:52:31
+@@ -337,6 +337,7 @@
+    OUT_PKT0(ring, REG_A3XX_RB_COPY_CONTROL, 4);
+    OUT_RING(ring, A3XX_RB_COPY_CONTROL_MSAA_RESOLVE(MSAA_ONE) |
+                      A3XX_RB_COPY_CONTROL_MODE(mode) |
++                     COND(mode == (RB_COPY_RESOLVE | RB_COPY_CLEAR), A3XX_RB_COPY_CONTROL_FASTCLEAR(0xf)) |
+                      A3XX_RB_COPY_CONTROL_GMEM_BASE(base) |
+                      COND(format == PIPE_FORMAT_Z32_FLOAT ||
+                              format == PIPE_FORMAT_Z32_FLOAT_S8X24_UINT,
+@@ -352,12 +353,29 @@
+ 
+    fd_draw(batch, ring, DI_PT_RECTLIST, IGNORE_VISIBILITY,
+            DI_SRC_SEL_AUTO_INDEX, 2, 0, INDEX_SIZE_IGN, 0, 0, NULL);
++}
++
++/* surnia: RB_COPY_CONTROL's modes: 1 write out, 2 clear, 3 both. */
++static bool
++surnia_clear_with(const struct fd_batch *batch, const struct fd_tile *tile)
++{
++   const struct fd_gmem_stateobj *gmem = batch->gmem_state;
++   const struct fd_tile *next = tile + 1;
++   return batch->surnia_fast && next < gmem->tile + gmem->nbins_x * gmem->nbins_y &&
++          next->bin_w <= tile->bin_w && next->bin_h <= tile->bin_h;
+ }
+ 
+ static void
+-fd3_emit_tile_gmem2mem(struct fd_batch *batch,
+-                       const struct fd_tile *tile) assert_dt
++surnia_clear_colour(struct fd_batch *batch, struct fd_ringbuffer *ring)
+ {
++   OUT_PKT0(ring, REG_A3XX_RB_CLEAR_COLOR_DW0, 4);
++   for (int i = 0; i < 4; i++)
++      OUT_RING(ring, batch->surnia_clear);
++}
++
++static void
++surnia_resolve_pass(struct fd_batch *batch, const struct fd_tile *tile, bool only_clear) assert_dt
++{
+    struct fd_context *ctx = batch->ctx;
+    struct fd_ringbuffer *ring = batch->gmem;
+    const struct fd_gmem_stateobj *gmem = batch->gmem_state;
+@@ -447,6 +465,18 @@
+ 
+    fd3_program_emit(ring, &emit, 0, NULL);
+    fd3_emit_vertex_bufs(ring, &emit);
++
++   if (only_clear) {
++      surnia_clear_colour(batch, ring);
++      OUT_PKT0(ring, REG_A3XX_RB_COPY_CONTROL, 1);
++      OUT_RING(ring, A3XX_RB_COPY_CONTROL_MSAA_RESOLVE(MSAA_ONE) |
++                        A3XX_RB_COPY_CONTROL_MODE(RB_COPY_CLEAR) |
++                        A3XX_RB_COPY_CONTROL_FASTCLEAR(0xf) |
++                        A3XX_RB_COPY_CONTROL_GMEM_BASE(gmem->cbuf_base[0]));
++      fd_draw(batch, ring, DI_PT_RECTLIST, IGNORE_VISIBILITY,
++              DI_SRC_SEL_AUTO_INDEX, 2, 0, INDEX_SIZE_IGN, 0, 0, NULL);
++      goto out;
++   }
+ 
+    if (batch->resolve & (FD_BUFFER_DEPTH | FD_BUFFER_STENCIL)) {
+       struct fd_resource *rsc = fd_resource(pfb->zsbuf->texture);
+@@ -464,11 +494,15 @@
+             continue;
+          if (!(batch->resolve & (PIPE_CLEAR_COLOR0 << i)))
+             continue;
+-         emit_gmem2mem_surf(batch, RB_COPY_RESOLVE, false, gmem->cbuf_base[i],
++         bool both = i == 0 && surnia_clear_with(batch, tile);
++         if (both)
++            surnia_clear_colour(batch, ring);
++         emit_gmem2mem_surf(batch, both ? RB_COPY_RESOLVE | RB_COPY_CLEAR : RB_COPY_RESOLVE, false, gmem->cbuf_base[i],
+                             pfb->cbufs[i]);
+       }
+    }
+ 
++out:
+    OUT_PKT0(ring, REG_A3XX_RB_MODE_CONTROL, 1);
+    OUT_RING(ring, A3XX_RB_MODE_CONTROL_RENDER_MODE(RB_RENDERING_PASS) |
+                      A3XX_RB_MODE_CONTROL_MARB_CACHE_SPLIT_MODE |
+@@ -480,6 +514,12 @@
+                      A3XX_GRAS_SC_CONTROL_RASTER_MODE(0));
+ }
+ 
++static void
++fd3_emit_tile_gmem2mem(struct fd_batch *batch, const struct fd_tile *tile) assert_dt
++{
++   surnia_resolve_pass(batch, tile, false);
++}
++
+ /* transfer from system memory to gmem */
+ 
+ static void
+@@ -1062,6 +1102,10 @@
+                      A3XX_GRAS_SC_SCREEN_SCISSOR_TL_Y(y1));
+    OUT_RING(ring, A3XX_GRAS_SC_SCREEN_SCISSOR_BR_X(x2) |
+                      A3XX_GRAS_SC_SCREEN_SCISSOR_BR_Y(y2));
++
++   /* surnia: this tile was not cleared along with the one before it */
++   if (batch->surnia_fast && (tile == gmem->tile || !surnia_clear_with(batch, tile - 1)))
++      surnia_resolve_pass(batch, tile, true);
+ }
+ 
+ void
+--- a/src/gallium/drivers/freedreno/freedreno_batch.h	2026-12-23 14:41:36
++++ b/src/gallium/drivers/freedreno/freedreno_batch.h	2026-12-23 14:52:31
+@@ -79,6 +79,10 @@
+  */
+ struct fd_batch {
+    struct pipe_reference reference;
++
++   /* surnia, a3xx: colour cleared by fd3_gmem.c, and to what (as tile memory holds it) */
++   bool surnia_fast;
++   uint32_t surnia_clear;
+    unsigned seqno;
+    unsigned idx; /* index into cache->batches[] */
+ 

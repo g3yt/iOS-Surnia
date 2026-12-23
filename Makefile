@@ -482,6 +482,7 @@ PAYLOAD_XNU := $(if $(KERNEL),kernel=$(OUT)/kernel.lzss) $(if $(DEVTREE),devicet
 
 payload: $(OUT)/payload.bin
 CONFIG ?= payload/config
+LOGO   ?= $(wildcard $(N94)/bootlogo)
 IMG    ?= $(OUT)/surnia-shim-boot.img
 $(OUT)/kernel.lzss: $(KERNEL) $(OUT)/lzss
 	$(OUT)/lzss $(KERNEL) $@
@@ -497,7 +498,7 @@ $(OUT)/payload.bin: $(CONFIG) tools/mkpayload.py $(if $(KERNEL),$(OUT)/kernel.lz
 	$(PYTHON) -I tools/mkpayload.py -o $@ config=$(CONFIG) build-info=$(OUT)/build-info $(PAYLOAD_XNU) \
 	    $(foreach f,$(if $(WCNSS),$(wildcard $(WCNSS)/wcnss.mdt $(WCNSS)/wcnss.b[0-9][0-9])),$(notdir $(f))=$(f)) \
 	    $(if $(WCNSS),$(addprefix wcnss.nv=,$(wildcard $(WCNSS)/WCNSS_qcom_wlan_nv.bin))) \
-	    $(if $(WCNNET),wcnss.net=$(WCNNET))
+	    $(if $(WCNNET),wcnss.net=$(WCNNET)) $(if $(LOGO),logo=$(LOGO))
 
 # Decrypt + patch the iOS 6.1.3 iPhone4,1 kernel and device tree into fw/n94
 # (gitignored). IPSW = the restore .ipsw, KEYS = ipsw.me v4 keys JSON.
@@ -511,6 +512,10 @@ xnu-inputs:
 	$(PYTHON) -I tools/img3.py decrypt fw/ipsw/Firmware/all_flash/all_flash.n94ap.production/DeviceTree.n94ap.img3 \
 	    --keys "$(KEYS)" -o $(N94)/DeviceTree.n94ap.bin
 	$(PYTHON) -I tools/img3.py decrypt fw/ipsw/048-2516-005.dmg --keys "$(KEYS)" -o $(N94)/ramdisk.hfs
+	cd fw/ipsw && unzip -o -q "$(abspath $(IPSW))" Firmware/all_flash/all_flash.n94ap.production/applelogo@2x.s5l8940x.img3
+	$(PYTHON) -I tools/img3.py decrypt fw/ipsw/Firmware/all_flash/all_flash.n94ap.production/applelogo@2x.s5l8940x.img3 \
+	    --keys "$(KEYS)" -o $(N94)/applelogo.bin
+	$(PYTHON) -I tools/bootlogo.py $(N94)/applelogo.bin $(N94)/bootlogo
 	$(MAKE) xnu-patch
 
 # The patch lists applied to the decrypted kernel. A rule of its own, so an edit

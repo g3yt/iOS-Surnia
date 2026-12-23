@@ -848,6 +848,13 @@ static void write_back(GLIContext c)
                 s, (fd_mesa_debug & FD_DBG_SYSMEM_) ? "sysmem" : "gmem", sum_frames, sum_frames / s,
                 sum_frames ? sum_wait_ms / sum_frames : 0.0, sum_frames ? sum_flush_ms / sum_frames : 0.0,
                 sum_frames ? (sum_wait_ms - sum_flush_ms) / sum_frames : 0.0, max_wait_ms);
+        static struct surnia_fd_stats f0;
+        static unsigned c0;
+        gli_log("iosurface: %u passes (%u untiled), %u draws, %u loads of the old picture, %u fast clears",
+                surnia_fd.passes - f0.passes, surnia_fd.bypass - f0.bypass, surnia_fd.draws - f0.draws,
+                surnia_fd.colour_loads - f0.colour_loads, surnia_fast_clears - c0);
+        f0 = surnia_fd;
+        c0 = surnia_fast_clears;
         sum_frames = 0;
         sum_wait_ms = max_wait_ms = sum_flush_ms = 0;
         gli_log("iosurface: last %.1f s: %u readbacks (%.1f/s, %.1f ms each, %u at a delete), %u uploads (%.1f ms each); "

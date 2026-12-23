@@ -91,6 +91,7 @@ static uint32_t viewer_page;
 #define VIEW_PANIC 1
 #define VIEW_PREV  2
 static struct payload_entry kernel_ent, devtree_ent, ramdisk_ent;
+static struct payload_entry logo_ent;
 static int have_kernel;
 
 static void display_flush(void)
@@ -403,6 +404,8 @@ static void load_payload(const struct boot_entry *be)
             nk |= 2;
         } else if (e.crc_ok && !k_strcmp(e.name, "ramdisk")) {
             ramdisk_ent = e;          /* optional: the kernel's root filesystem image */
+        } else if (e.crc_ok && !k_strcmp(e.name, "logo")) {
+            logo_ent = e;             /* optional: shown instead of "starting iOS" */
         }
     }
     have_kernel = nk == 3;
@@ -536,7 +539,9 @@ static uint32_t quiet_top;      /* where the console would begin; 0: it is there
 static void quiet_screen(void)
 {
     fb_fill(&fb, 0, 0, fb.width, fb.height, C_BLACK);
-    fb_text(&fb, fb.width / 2 - 12 * 8 * TEXT_SCALE / 2, fb.height / 2, "starting iOS", TEXT_SCALE, C_WHITE, C_BLACK);
+    if (fb_logo(&fb, logo_ent.data, logo_ent.size))
+        fb_text(&fb, fb.width / 2 - 12 * 8 * TEXT_SCALE / 2, fb.height / 2, "starting iOS", TEXT_SCALE, C_WHITE,
+                C_BLACK);
     display_flush();
 }
 

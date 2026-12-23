@@ -162,6 +162,23 @@ static IOReturn get_param(struct drm_msm_param *p)
     case 0x53550001u:                      /* ours: busy cycles so far, all programs (surniagl.c) */
         p->value = gpu_hw_busy_cycles();
         return kIOReturnSuccess;
+#ifdef REC_REBOOT               /* test images: eight characters at a time into the crash-safe log (gpu/test/rdbench.c) */
+    case 0x53550010u: {
+        static char l[121];
+        static unsigned n;
+        for (unsigned i = 0; i < 8; i++) {
+            char c = (char)(p->value >> (8u * i));
+            if (c)
+                l[n++] = c;
+            if (n && (c == '\n' || n == sizeof l - 1u)) {
+                l[n] = 0;
+                gpu_ramlog(l);
+                n = 0;
+            }
+        }
+        return kIOReturnSuccess;
+    }
+#endif
     case MSM_PARAM_PP_PGTABLE:
     case MSM_PARAM_FAULTS:
     case MSM_PARAM_SUSPENDS:

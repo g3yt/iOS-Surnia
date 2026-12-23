@@ -154,6 +154,23 @@ void fb_text(const struct fb *fb, uint32_t x, uint32_t y, const char *s, uint32_
         fb_glyph(fb, x, y, *s, scale, fg, bg);
 }
 
+/* "LOGO", width, height (16 bits each), a byte a pixel: how bright on black. */
+int fb_logo(const struct fb *fb, const uint8_t *p, uint32_t size)
+{
+    if (!p || size < 8 || p[0] != 'L' || p[1] != 'O' || p[2] != 'G' || p[3] != 'O')
+        return -1;
+    uint32_t w = p[4] | (uint32_t)p[5] << 8, h = p[6] | (uint32_t)p[7] << 8;
+    if (!w || !h || w > fb->width || h > fb->height || size - 8 != w * h)
+        return -1;
+    uint32_t x0 = (fb->width - w) / 2, y0 = (fb->height - h) / 2;
+    p += 8;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++, p++)
+            if (*p)
+                fb_fill(fb, x0 + x, y0 + y, 1, 1, RGB(*p, *p, *p));
+    return 0;
+}
+
 uint32_t fb_draw_calibration(const struct fb *fb)
 {
     static const uint32_t bars[8] = { C_WHITE, C_RED, C_GREEN, C_BLUE,

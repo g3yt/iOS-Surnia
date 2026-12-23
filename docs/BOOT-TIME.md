@@ -34,3 +34,9 @@ with an image copied while mounted), and the kernel replays the journal at the m
 it puts back (no error, no wrong word). `msmsd_hs=0` keeps 25 MHz.
 
 **Console.** video_display=1 and no -v: the kernel draws no log (about 10 ms a line).
+
+## 2026-12-23: first full run
+
+About 30 s from `fastboot boot` to iOS (the user's count), was ~2 minutes at worst. The loader now shows iBoot's own Apple
+logo (tools/bootlogo.py from the restore image; fw/n94/bootlogo, never committed) instead of a line of text;
+without that file it says "starting iOS" as before.
