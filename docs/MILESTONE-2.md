@@ -1397,3 +1397,5 @@ Checked with a storage-free image (msmsd=0) that reset itself at 95 s.
 Open: Geometry Dash, an online level, 332 s after boot, full iOS: both cores
 stopped within 2 s, no panic text in the kernel log, no WATCH report; 63 MB
 free, GPU idle at the last heartbeat. The record in /pram was lost.
+The picture froze and the sound looped (the 0.34 s ring: its DMA ran on alone),
+so the phone was not reset and both cores had locked up.
