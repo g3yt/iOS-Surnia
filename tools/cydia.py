@@ -4,6 +4,7 @@
     cydia.py fetch               the packages into fw/cydia (git-ignored), checked
     cydia.py install ROOT [LOG]  onto a mounted root; LOG: every path it added
     cydia.py remove ROOT LOG     takes those off again (not what Cydia installed later)
+    cydia.py unstash ROOT        puts back the folders Cydia moved to /var/stash
 
 The packages are saurik's own, from https://apt.saurik.com/ (Telesphoreo, the
 last iOS 6 set); PACKAGES pins each one's SHA-256. They are unpacked as dpkg
@@ -14,12 +15,14 @@ would, with these differences:
   - no package script runs. The only work a fresh root needs from them is done
     here (Cydia's folders, its sources). Cydia's own would also move
     /Applications to /var/stash, for phones with a small system partition.
+    Cydia itself did so at its first start (2026-12-22): apps may not read there,
+    so Safari and Mail hung without /usr/share/icu until iOS ended them.
+    /.cydia_no_stash keeps it from doing that; unstash undoes it.
   - an existing /var/lib/dpkg/status means it is there: nothing is touched.
 
 "firmware" and the like (what packages depend on) are written here too; Cydia's
 start job replaces them at each boot. No
-Substrate (what tweaks need) yet: whether this kernel lets it rewrite code
-pages has not been checked.
+Substrate (what tweaks need) yet: docs/FULL-IOS.md.
 Standard library only.
 """
 import gzip
@@ -264,6 +267,56 @@ def install(root, log):
     print('Cydia: %d packages, %d paths added; left as iOS has them: %s' % (len(PACKAGES), len(r.added), ' '.join(kept) or 'none'))
 
 
+def unstash(root):
+    """Each _.XXXXXX.lnk names the folder that _.XXXXXX/<its name> was. Only renames,
+    and only over the link Cydia left; anything else found is reported and kept."""
+    bad = 0
+    for store in ('/private/var/db/stash', '/private/var/stash'):
+        s = inside(root, store)
+        if os.path.islink(s) or not os.path.isdir(s):
+            continue
+        for lnk in sorted(n for n in os.listdir(s) if n.startswith('_.') and n.endswith('.lnk')):
+            with open(os.path.join(s, lnk)) as f:
+                path = f.read().strip()
+            box = os.path.join(s, lnk[:-4])
+            name = os.path.basename(path)
+            kept, home = os.path.join(box, name), inside(root, path)
+            if not path.startswith('/') or not name or name == '..':
+                raise SystemExit('unstash: %s names no folder' % lnk)
+            if os.path.isdir(kept):
+                if os.path.islink(home) and os.readlink(home).endswith('stash/%s/%s' % (lnk[:-4], name)):
+                    os.unlink(home)
+                if os.path.lexists(home):
+                    print('unstash: %s is there already; the other copy stays in %s' % (path, box))
+                    bad += 1
+                    continue
+                os.rename(kept, home)           # also when a run ended between the two
+                print('unstash: %s is back in its place' % path)
+            if os.path.isdir(home) and not os.path.islink(home):
+                if os.path.isdir(box):
+                    os.rmdir(box)
+                os.unlink(os.path.join(s, lnk))
+            if os.path.lexists(home + '.moved'):
+                print('unstash: %s.moved is left over from an interrupted move' % path)
+        if not os.listdir(s):
+            os.rmdir(s)
+            link = inside(root, '/private/var/stash')
+            if os.path.islink(link):
+                os.unlink(link)
+    for path in ('/Applications', '/usr/share', '/usr/include', '/Library/Ringtones', '/Library/Wallpaper'):
+        if os.path.islink(inside(root, path)):
+            print('unstash: %s is still a link to %s' % (path, os.readlink(inside(root, path))))
+            bad += 1
+    flag = os.path.join(root, '.cydia_no_stash')
+    if not os.path.lexists(flag):
+        open(flag, 'w').close()
+        os.chmod(flag, 0o644)
+        if os.geteuid() == 0:
+            os.chown(flag, 0, 0)
+    if bad:
+        raise SystemExit('unstash: %d things need a look; nothing was deleted' % bad)
+
+
 def remove(root, log):
     n = 0
     for path in reversed(open(log).read().split('\n')):
@@ -284,6 +337,8 @@ if __name__ == '__main__':
         fetch()
     elif len(a) in (2, 3) and a[0] == 'install':
         install(a[1], a[2] if len(a) == 3 else None)
+    elif len(a) == 2 and a[0] == 'unstash':
+        unstash(a[1])
     elif len(a) == 3 and a[0] == 'remove':
         remove(a[1], a[2])
     else:

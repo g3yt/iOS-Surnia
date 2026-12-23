@@ -779,3 +779,12 @@ bytes the DMA has just played and logs, every 2 s of IO, "MSMAudio gaps": silenc
 under 5, 25 and 100 ms with sound on both sides, the longest, the pieces that arrived
 just behind the DMA (iOS late; none with gaps means it skipped its turn), and the
 eraser's own longest round. Not yet run.
+
+## 2026-12-22: the eraser wiped sound that was still to be played
+
+The gap counter's first run: up to 10 gaps in a run (longest 18 ms), and 45 to 202 "late
+pieces". The HAL writes up to 7167 frames ahead of the DMA; in a ring of 8192 its sound
+for the next pass then begins 1025 frames (21 ms) behind the DMA, where the eraser cleans.
+The eraser's rounds took up to 50 ms, so it cleaned new sound too. The late pieces were
+that sound, not late writes. The ring is now 16384 frames (341 ms), which leaves 190 ms.
+Not yet heard on the phone.

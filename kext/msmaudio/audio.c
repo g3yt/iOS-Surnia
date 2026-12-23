@@ -46,15 +46,17 @@ enum {
 #define FMT_FLAGS       12u           /* kAudioFormatFlagIsSignedInteger | IsPacked */
 #define RATE_32_32      ((uint64_t)RATE << 32)   /* how IOAudio2 dictionaries hold a rate */
 
-/* The ring: 8192 frames (171 ms); one zero timestamp per wrap. The output
+/* The ring: 16384 frames (341 ms); one zero timestamp per wrap. The output
  * ring is what the LPAIF DMA plays (hw.c): physically contiguous and
  * write-combined, for the DMA engine and the HAL's writes to agree without
  * cache maintenance. The kernel clock and the I2S clock come from the same
  * crystal, so the computed timestamps stay locked to the DMA. */
-#define RING_FRAMES     8192u
+/* 341 ms. With 8192 frames the HAL, up to 7167 ahead of the DMA, left the eraser
+ * 21 ms; its rounds take up to 50, and it wiped sound not yet played (2026-12-22). */
+#define RING_FRAMES     16384u
 #define RING_BYTES      (RING_FRAMES * BYTES_PER_FRAME)
 #define IO_FRAMES       1024u         /* "io buffer frame size" (512 until H1o: choppy on the slow CPU) */
-#define SAFETY_FRAMES   2048u         /* "output safety offset": a quarter of the ring */
+#define SAFETY_FRAMES   2048u         /* "output safety offset": 43 ms */
 #define STREAM_ID       1u            /* output */
 #define IN_STREAM_ID    2u            /* input: silence. VirtualAudio refuses a "Codec" device
                                        * with no input stream (run A4: "The HAL returned input
@@ -225,7 +227,7 @@ static void count_late(struct msmaudio *d)
 
 /* The eraser: overwrite (with the inaudible marker) what the DMA has just
  * played. The ring DMA loops forever on its own, so without this, a HAL
- * that stops writing without stopping IO leaves its last 170 ms playing
+ * that stops writing without stopping IO leaves its last ring playing
  * until power-off (run H1f: a loud tone that never ended). Now a stalled
  * HAL is silent after its last block. 128 bytes are kept behind the DMA's
  * read address for its FIFO. */

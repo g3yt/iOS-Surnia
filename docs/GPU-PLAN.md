@@ -715,5 +715,7 @@ cache" instead of the buffer's lines, and relies on a separate L2 driver (PL310 
 4S) for the second level. The Cortex-A53's L2 is behind the same instructions, and
 nobody emptied it: zeros left there were written over the picture later.
 patches/10B329-n94.kpatch now leaves the limit at 0 (off), so every buffer is cleaned
-by address, which reaches L2. Run on the phone in the Wi-Fi test image (no harm);
-Safari itself not yet tried.
+by address, which reaches L2. tests/kcache/run.py runs the kernel's own code for it
+(set-up, then the question) and finds the whole cache never chosen; without the patch
+it is, from 512 KB. Safari's picture is still to be judged: in the first run with
+this patch it could not work for another reason (docs/FULL-IOS.md, "Cydia's stash").

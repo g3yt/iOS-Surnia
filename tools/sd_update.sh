@@ -115,6 +115,11 @@ esac
 STEP="mounting the card at $VOL"
 diskutil enableOwnership "$VOL" >/dev/null || true
 mdutil -i off "$VOL" >/dev/null 2>&1 || true
+# Before anything is written: Cydia may have moved /Applications and others to
+# /var/stash and left links, which here would point into the Mac's own folders.
+STEP="putting back the folders Cydia moved"
+/usr/bin/python3 -I "$HERE/tools/cydia.py" unstash "$VOL"
+STEP="programs"
 install -o 0 -g 0 -m 755 "$MON" "$VOL/usr/libexec/surniamon"
 install -o 0 -g 0 -m 755 "$KB" "$VOL/usr/libexec/surnia_keybag"
 install -o 0 -g 0 -m 644 "$KBPLIST" "$VOL/System/Library/LaunchDaemons/org.surnia.keybag.plist"

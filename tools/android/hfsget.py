@@ -12,13 +12,21 @@ def root(cmd,wait=60):
         time.sleep(.5)
     return subprocess.run(["adb","shell","cat /data/local/tmp/out.txt"],capture_output=True).stdout.decode(errors="replace")
 DEV="/dev/block/mmcblk1"
+def helper():           # the phone's dd cannot go past 2 GB (rdat.c)
+    src=os.path.join(os.path.dirname(os.path.abspath(__file__)),"rdat.c")
+    subprocess.run(["arm-none-eabi-gcc","-Os","-marm","-march=armv7-a","-nostdlib","-static","-ffreestanding","-w","-Wl,-e,_start",
+                    "-Wl,--no-warn-rwx-segments","-o",T+"/rdat",src],check=True)
+    subprocess.run(["adb","push",T+"/rdat","/data/local/tmp/rdat"],capture_output=True,check=True)
+    subprocess.run(["adb","shell","chmod 755 /data/local/tmp/rdat"],check=True)
+helper()
 def rd(ranges):          # [(byte off, len)] 4K-aligned -> bytes
     c="rm -f /data/local/tmp/b.bin; : > /data/local/tmp/b.bin\n"
     for o,l in ranges:
         assert o%4096==0 and l%4096==0
-        c+="dd if=%s bs=4096 skip=%d count=%d >> /data/local/tmp/b.bin 2>/dev/null\n"%(DEV,o//4096,l//4096)
+        c+="/data/local/tmp/rdat %s %d %d >> /data/local/tmp/b.bin || echo READ FAILED\n"%(DEV,o//4096,l//4096)
     c+="chmod 666 /data/local/tmp/b.bin"
-    root(c); subprocess.run(["adb","pull","/data/local/tmp/b.bin",T+"/b.bin"],capture_output=True)
+    if "FAILED" in root(c): print("  the card could not be read there",ranges[:3])
+    subprocess.run(["adb","pull","/data/local/tmp/b.bin",T+"/b.bin"],capture_output=True)
     return open(T+"/b.bin","rb").read()
 up=lambda x:(x+4095)&~4095
 print(root("ls -l /dev/block/mmcblk1*; mount | grep mmcblk1; cat /proc/partitions | grep mmcblk1").strip())

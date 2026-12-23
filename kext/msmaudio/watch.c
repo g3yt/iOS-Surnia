@@ -26,6 +26,34 @@ static uint32_t wd_ms(void)
     return (uint32_t)(ns / 1000000u);
 }
 
+/* The calls a silent core was in: the kernel code addresses on the kernel stack
+ * of the thread it last ran (thread +0x4cc: the stack's top; 16 KB), outermost first. */
+static void wd_stack(int core)
+{
+    uint32_t t = wd.c[core].thread, top = t > 0x80000000u && !(t & 3) ? *(uint32_t *)(uintptr_t)(t + 0x4cc) : 0;
+    if (top < 0x80004000u || top > 0xfffff000u || (top & 3))
+        return;
+    char b[200];
+    int n = 0, words = 0;
+    for (uint32_t a = top - 4; a > top - 0x1800u && words < 60; a -= 4) {
+        uint32_t v = *(uint32_t *)(uintptr_t)a;
+        if (v - 0x80001000u >= 0x2cf000u && v - 0x80500000u >= 0x601000u)
+            continue;
+        if (!n)
+            n = snprintf(b, sizeof b, "WATCH: core %d stack -%03x:", core, top - a);
+        n += snprintf(b + n, sizeof b - (uint32_t)n, " %08x", v);
+        if (++words % 12 == 0) {
+            snprintf(b + n, sizeof b - (uint32_t)n, "\n");
+            gpu_ramlog(b);
+            n = 0;
+        }
+    }
+    if (n) {
+        snprintf(b + n, sizeof b - (uint32_t)n, "\n");
+        gpu_ramlog(b);
+    }
+}
+
 static void wd_report(const char *why, int me, uint32_t now)
 {
     char b[200];
@@ -39,6 +67,8 @@ static void wd_report(const char *why, int me, uint32_t now)
                  (int)wd.c[i].tval, wd.c[i].pend, wd.c[i].act, wd.c[i].pings, wd.c[i].ping_ms);
         gpu_ramlog(b);
     }
+    if (wd.reports < 3 && now > wd.c[!me].ms + 1500u)
+        wd_stack(!me);
     const uint32_t *t = wd.rec;
     if (t && wd.reports < 2)
         for (int i = 0; i < 192; i += 8) {
@@ -84,6 +114,11 @@ static void watch_tick(const uint32_t *state)
     wd.c[me].n++;
 #if defined(GSTRESS) || (defined(WCN) && !defined(WIFI))
     gs_rescue(now, wd.c[o].n ? wd.c[o].ms : now);
+    static uint32_t shown;                  /* that the stack words can be read at all */
+    if (shown < 2 && wd.c[o].n > 3000u * (shown + 1)) {
+        shown++;
+        wd_stack(o);
+    }
 #endif
 
     int silent = 0;

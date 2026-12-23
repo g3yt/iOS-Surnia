@@ -50,7 +50,7 @@ restore makes. `tools/addapp.py ROOT --containers` makes it and enters it in the
 installed-apps list (Container, Path, EnvironmentVariables); installd hands it to the
 sandbox. jb/surnia_apps.c puts the entries back when Cydia rebuilds that list.
 
-## Cydia (2026-12-22, not yet tried on the phone)
+## Cydia (2026-12-22: opens and loads its sources)
 
 `python3 tools/cydia.py fetch` gets saurik's own 28 packages (Cydia 1.1.29, apt, dpkg;
 pinned by SHA-256) from https://apt.saurik.com/; tools/sd_update.sh installs them once
@@ -58,6 +58,25 @@ pinned by SHA-256) from https://apt.saurik.com/; tools/sd_update.sh installs the
 phone's own install. Taking it off: `sudo python3 -I tools/cydia.py remove ROOT
 out/cydia-added.txt`.
 
-Tweaks need Substrate, which changes code in running programs. Whether this kernel lets
-it is not known: jb/surnia_codeprobe.c tries each way in a process of its own at boot
-and writes private/var/surnia-codeprobe.txt. Substrate comes after that.
+Tweaks need Substrate, which changes code in running programs. jb/surnia_codeprobe.c
+tried each way at boot (2026-12-22; private/var/surnia-codeprobe.txt). Changing a system
+library's code works (vm_remap and mprotect), and so does new code made runnable; memory
+writable and runnable at once is killed; control of process 1 is refused. So Substrate can
+hook, but its usual start through launchd cannot work: it has to be loaded into
+SpringBoard by its launchd job (DYLD_INSERT_LIBRARIES). Not installed yet.
+
+## Cydia's stash (2026-12-22): why Safari and Mail hung
+
+At its first start Cydia moved /Applications, /usr/share, /usr/include,
+/Library/Ringtones and /Library/Wallpaper to /var/db/stash and left links. Sandboxed
+apps may not read there: Safari and Mail were refused /usr/share/icu/icudt49l.dat and
+their own app folders, never got going, and iOS ended them ("failed to launch in time",
+"failed to resume in time"). `tools/cydia.py unstash ROOT` puts the folders back and
+makes /.cydia_no_stash, which Cydia looks for; sd_update.sh runs it before anything else.
+
+In the same run core 0 stopped for good at 1927 s, as Safari was started a second time.
+Cause unknown. The core watch now also writes the kernel calls such a core was in
+("WATCH: core N stack").
+
+tools/android/hfsget.py now reads the whole card (tools/android/rdat.c): Android's dd stops
+at 2 GB, and files past that came out empty.
