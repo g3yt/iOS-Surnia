@@ -3,7 +3,13 @@
 Status 2026-12-23, first run on the phone: accelerometer (1024 units per g, no
 SPI or CRC errors), vibrator, headphones and both camera IDs work. The light
 sensor gave 94 to 147 lux. Proximity was not tried. The microphone delivered
-samples but iOS refused it (fixed below, not run yet).
+samples but iOS refused it.
+
+Second run: the light sensor works (0 to 33000 lux followed the hand and the
+lamp). The microphone records, but 18 dB too low: raised. Proximity was never
+switched on: `Placement` was missing from the service, because the base class's
+handleStart publishes it and ran before the driver knew which sensor it was.
+Fixed, not run yet. The headphones were not tried.
 
 `org.surnia.driver.MSMIO` is the third kext. It takes AppleVXE380's slot
 (0x80c42000, 0x6f000 bytes).
@@ -65,8 +71,9 @@ First run: the capture DMA ran, but every recording failed at once. VirtualAudio
 threw "Routing database specified a maximum decibel volume above
 ioVolumeControl's maximum hardware range" and gave up every route with a
 microphone: N94's tables ask for gains up to about +20 dB, and our input volume
-ended at 0 dB. It now goes from -60 to +60 dB. mic.c makes up the difference to
-the ADC's 18 dB digitally, within -12..+20 dB. The log says what iOS asked for.
+ended at 0 dB. It now goes from -60 to +60 dB. iOS asks for 8 dB when it
+records; mic.c turns that into the ADC at step 7 (as stock Android) and +5 dB
+digitally (range -12..+20 dB).
 
 
 It lives here because the audio kext is full. The audio kext calls `mic_hook`

@@ -56,12 +56,14 @@ static void *sens_workloop(struct sens *s) { return s->wl; }
 
 static int sens_handle_start(struct sens *s, void *provider)
 {
-    if (!((int (*)(void *, void *))VT_SLOTS(AppleEmbeddedHIDEventService_vtable)[VT_HID_HANDLESTART])(s, provider))
-        return 0;
+    /* First of all: the base class's handleStart publishes Placement by asking us, and
+     * without it backboardd finds no proximity sensor (the first two builds). */
     void *n = IORegistryEntry_getProperty(s, "msm-sensor");
     n = n ? OSMetaClassBase_safeMetaCast(n, OSNumber_gMetaClass) : 0;
     s->kind = n ? (int)OSNumber_unsigned32BitValue(n) : 0;
     if (s->kind < SENS_ACCEL || s->kind > SENS_PROX || dev[s->kind])
+        return 0;
+    if (!((int (*)(void *, void *))VT_SLOTS(AppleEmbeddedHIDEventService_vtable)[VT_HID_HANDLESTART])(s, provider))
         return 0;
     static const char *const name[] = { 0, "accelerometer", "als", "proximity" };
     IORegistryEntry_setPropertyStr(s, "Product", name[s->kind]);

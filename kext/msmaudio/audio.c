@@ -418,7 +418,10 @@ static IOReturn ma_stream_memory(struct msmaudio *d, uint32_t stream, IOOptionBi
 #define ID_PHONES   15u
 #define ID_JACK     16u
 #define VOL_STEPS 60u     /* -60 dB .. 0 dB in 1 dB steps */
-#define GAIN_CAP_DB (-18) /* the loudest the speaker gets: run H1f's full-scale tone was far too loud, H1i's still unpleasant */
+/* The loudest the outputs get. Stock Android plays at 0 dB with the same amplifier settings;
+ * 3 dB are kept back because its DSP's speaker protection is missing here. It was -18 dB
+ * until 2026-12-23, a limit from the first runs' test tones, and too quiet. */
+#define GAIN_CAP_DB (-3)
 
 static struct msmaudio *codec;          /* the Codec device once it drives the speaker */
 

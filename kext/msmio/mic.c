@@ -20,8 +20,10 @@
 #define LOG(fmt, ...) IOLog("msmmic: " fmt "\n", ##__VA_ARGS__)
 
 #define RING_BYTES   0x10000u           /* audio.c's RING_BYTES */
-#define ADC_GAIN     6u                 /* 0..8; 6 is 18 dB */
-#define ADC_GAIN_DB  18
+#define ADC_GAIN     7u                 /* 0..8; stock Android's for this microphone */
+/* iOS asks for 8 dB when it records, and then the digital gain is +5 dB. With 3 dB less in
+ * the ADC and -10 dB here speech was recorded at -40 dB, 18 dB too low (2026-12-23). */
+#define IOS_LESS_DB  3
 
 static volatile uint32_t *gcc, *lpaif, *cdc;
 static volatile int16_t *ring;
@@ -73,11 +75,11 @@ static int port_clock(void)
     return wait_clear(&R(gcc, 0x80), 1u << 31);
 }
 
-/* The gain iOS asks for, less what the ADC gives, is made up in the digital half. It is kept
- * within -12..+20 dB: too little to hide a working microphone, whatever iOS sets. */
+/* iOS's volume moves the digital gain, kept within -12..+20 dB: iOS sets the minimum when it
+ * does not record, and that must not make a working microphone look dead. */
 static void volume(void)
 {
-    int db = (int)mic_volume - (int)MIC_VOLUME_0DB - ADC_GAIN_DB;
+    int db = (int)mic_volume - (int)MIC_VOLUME_0DB - IOS_LESS_DB;
     db = db < -12 ? -12 : db > 20 ? 20 : db;
     R(cdc, 0x284) = (uint32_t)db & 0xffu;
     R(cdc, 0x2a4) = (uint32_t)db & 0xffu;
