@@ -63,6 +63,7 @@ enum {
 #define IN_STREAM_ID    2u            /* input: silence. VirtualAudio refuses a "Codec" device
                                        * with no input stream (run A4: "The HAL returned input
                                        * stream size of 0") */
+void (*volatile mic_hook)(int on);
 #define TERMINAL_SPEAKER 0x0301u      /* USB audio terminal types, as IOAudioFamily uses */
 #define TERMINAL_MIC     0x0201u
 #define TRANSPORT_BUILTIN 0x626c746eu /* 'bltn' */
@@ -71,7 +72,7 @@ struct msmaudio {
     vfn *vptr;
     uint8_t base[SIZEOF_IOAUDIO2DEVICE - sizeof(vfn *)];
     void *ring;                 /* IOBufferMemoryDescriptor, mapped by the HAL */
-    void *inring;               /* the input's, all zeros */
+    void *inring;               /* the input's: the microphone's ring, or zeros */
     void *controls;             /* the "controls" OSArray (retained) */
     volatile uint32_t gen;      /* bumped by start/stop IO: ends the clock thread of the run before */
     uint64_t t0;                /* host time of sample 0 */
@@ -389,6 +390,8 @@ static IOReturn ma_start_io(struct msmaudio *d)
     d->gaps[0] = d->gaps[1] = d->gaps[2] = 0;
     if (d->hw && d->ring_wc)    /* never without the eraser's view */
         hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
+    if (d->hw && mic_hook)
+        mic_hook(1);
     d->t0 = mach_absolute_time();
     ts->sample_time = 0;
     ts->host_time = d->t0;
@@ -417,8 +420,11 @@ static IOReturn ma_start_io(struct msmaudio *d)
 static IOReturn ma_stop_io(struct msmaudio *d)
 {
     d->gen++;
-    if (d->hw)
+    if (d->hw) {
+        if (mic_hook)
+            mic_hook(0);
         hw_stop();
+    }
     note(d, "stop IO", d->peak, d->loud_scans);
     return ((IOReturn(*)(void *))VT_SLOTS(IOAudio2Device_vtable)[VT_A2_STOP_IO])(d);
 }
@@ -895,7 +901,8 @@ static int ma_start(struct msmaudio *d, void *provider)
         d->ring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
         d->ring_va = d->ring ? IOBufferMemoryDescriptor_getBytesNoCopy(d->ring) : 0;
     }
-    d->inring = IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
+    d->inring = own ? IOMemoryDescriptor_withPhysicalAddress(MIC_RING_PHYS, RING_BYTES, kIODirectionInOut)
+                    : IOBufferMemoryDescriptor_withOptions(kIOMemoryKernelUserShared | kIODirectionInOut, RING_BYTES, 4096);
     d->uid = "Codec";
     if (!d->ring || !d->ring_va || !d->inring || !publish(d)) {
         IOLog("MSMAudio: no memory\n");
@@ -909,7 +916,8 @@ static int ma_start(struct msmaudio *d, void *provider)
         d->ring_map = IOMemoryDescriptor_map(d->ring, 1u /* kIOMapAnywhere */ | kIOMapWriteCombineCache);
         d->ring_wc = d->ring_map ? (int16_t *)IOMemoryMap_getVirtualAddress(d->ring_map) : 0;
     }
-    bzero(IOBufferMemoryDescriptor_getBytesNoCopy(d->inring), RING_BYTES);
+    if (!own)
+        bzero(IOBufferMemoryDescriptor_getBytesNoCopy(d->inring), RING_BYTES);
     uint64_t ns = (uint64_t)RING_FRAMES * 1000000000u / RATE;
     nanoseconds_to_absolutetime(ns, &d->period);
     /* IOAudio2Device::start: the status block, then registerService. */

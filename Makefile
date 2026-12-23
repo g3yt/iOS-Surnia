@@ -288,20 +288,24 @@ $(OUT)/msmaudio.kext: $(OUT)/msmaudio.elf tools/mkkext.py
 # IOHIDFamily's, which has no symbol table (kext/msmio/sens.c says from where).
 IO_BASE := 0x80c42000
 IO_DIR  := kext/msmio
-IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c
+IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c mic.c
 IO_OBJS := $(addprefix $(OUT)/io/,$(IO_C:.c=.o))
 IO_EXTRA := AppleEmbeddedHIDEventService_gMetaClass=0x8050ab90 AppleEmbeddedHIDEventService_vtable=0x80508660 \
             AppleEmbeddedHIDEventService_ctor=0x80501fa5 IOHIDEvent_light=0x805003f5 IOHIDEvent_prox=0x8050047d
-IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel
+IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel rpm_ldo
+# and from the audio kext
+IO_AUDIO_SYMS := mic_hook hw_ready
 $(OUT)/io:
 	mkdir -p $@
-$(OUT)/io/%.o: $(IO_DIR)/%.c $(wildcard $(IO_DIR)/*.h) $(KEXT_DIR)/kern.h $(INC)/soc.h Makefile | $(OUT)/io
+$(OUT)/io/%.o: $(IO_DIR)/%.c $(wildcard $(IO_DIR)/*.h) $(AUDIO_DIR)/msmaudio.h $(KEXT_DIR)/kern.h $(INC)/soc.h Makefile | $(OUT)/io
 	$(CC) $(KEXT_CFLAGS) -Os -I$(IO_DIR) -c $< -o $@
-$(OUT)/io/imports.ld: $(IO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf tools/fbsyms.py
+$(OUT)/io/imports.ld: $(IO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf $(OUT)/msmaudio.elf tools/fbsyms.py
 	$(NM) -u $(IO_OBJS) > $(OUT)/io/undefined.txt
 	$(NM) --defined-only $(IO_OBJS) > $(OUT)/io/defined.txt
 	$(NM) $(OUT)/msmfb.elf > $(OUT)/io/fbsyms.txt
 	$(PYTHON) -I tools/fbsyms.py $(OUT)/io/fbsyms.txt $(IO_FB_SYMS) > $(OUT)/io/fbsyms.args
+	$(NM) $(OUT)/msmaudio.elf > $(OUT)/io/audiosyms.txt
+	$(PYTHON) -I tools/fbsyms.py $(OUT)/io/audiosyms.txt $(IO_AUDIO_SYMS) >> $(OUT)/io/fbsyms.args
 	$(PYTHON) -I tools/kimports.py $(N94)/kernelcache.patched $(OUT)/io/undefined.txt \
 	    $(OUT)/io/defined.txt $@ $(IO_EXTRA) `cat $(OUT)/io/fbsyms.args`
 $(OUT)/msmio.elf: $(IO_OBJS) $(OUT)/io/imports.ld $(KEXT_DIR)/kext.ld

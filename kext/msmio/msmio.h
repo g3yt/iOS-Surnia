@@ -11,6 +11,7 @@ int spmi_read(uint8_t sid, uint16_t addr, uint8_t *val);
 int spmi_write(uint8_t sid, uint16_t addr, uint8_t val);
 uint32_t msm_readl(uint32_t phys);
 void msm_writel(uint32_t v, uint32_t phys);
+int rpm_ldo(unsigned ldo, uint32_t uv, uint32_t ma, int on);
 
 /* ---- hub.c: the sensor hub's thread ---- */
 enum { SENS_ACCEL = 1, SENS_ALS = 2, SENS_PROX = 3 };
@@ -26,6 +27,9 @@ void sens_lux(uint32_t lux);
 void sens_prox(int near);
 /* A number in the sensor's registry entry, for looking at from outside. */
 void sens_note(int kind, const char *key, uint32_t v);
+
+/* ---- mic.c: the microphone's DMA and codec path ---- */
+void mic_start(void);
 
 /* ---- vib.c: the vibrator (MSMVibrator) ---- */
 void vib_meta_init(void);

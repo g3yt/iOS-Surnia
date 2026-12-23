@@ -49,3 +49,18 @@ gets 1.8 V, or 2.8 V for pulses up to 100 ms, and always stops after 120 s.
   line or clock, CRC = clock edge.
 - `msmhub: accelerometer: N units per g`, `light N lux`, `proximity N`.
 - `msmvib: N steps ...` for each of the first vibrations.
+
+## The microphone (mic.c), also not run yet
+
+It lives here because the audio kext is full. The audio kext calls `mic_hook`
+when sound I/O starts and stops; mic.c runs the capture DMA (LPAIF 0xB000,
+tertiary MI2S at 0x3000) into the "Codec" device's input ring, and powers the
+main mic (AMIC1, external bias from L13, ADC1).
+
+- The ring is uncached: 64 KB at 0x9ffe0000, just before the sound ring. The
+  graphics pool is 64 KB smaller for it.
+- The mic is on whenever sound I/O runs, not only while recording: the driver
+  is not told which stream iOS uses. It goes off 1 s after I/O stops.
+- Log: `msmmic: ready`, then `start N: DMA at +X, 100 ms later +Y; left a..b,
+  right c..d`. Y = X: the port has no clock. All 0: the codec path is closed.
+  Left and right should be equal, and larger when somebody talks.

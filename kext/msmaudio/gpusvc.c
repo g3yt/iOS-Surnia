@@ -101,8 +101,8 @@ static int pool_set(void *va, uint32_t phys, uint32_t bytes)
         return -1;
     bzero(g.bitmap, bytes / PAGE / 8u);
     g.pages = bytes / PAGE;
-    if (phys < SOUND_RING_PHYS && phys + bytes > SOUND_RING_PHYS)
-        g.pages = (SOUND_RING_PHYS - phys) / PAGE;      /* the rest is the sound ring */
+    if (phys < MIC_RING_PHYS && phys + bytes > MIC_RING_PHYS)
+        g.pages = (MIC_RING_PHYS - phys) / PAGE;        /* the rest is the two sound rings */
     g.va = va;
     g.phys = phys;
     return 0;
