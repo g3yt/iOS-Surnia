@@ -68,18 +68,57 @@ static uint64_t frames_now(struct fbdev *d)
     return d->frames;
 }
 
+/* Waits for the counter's next step (at most ~40 ms). */
+static uint32_t next_frame(uint64_t *when)
+{
+    uint32_t v = intf_frame_count();
+    for (int i = 0; i < 8000 && intf_frame_count() == v; i++)
+        IODelay(5);
+    *when = mach_absolute_time();
+    return intf_frame_count();
+}
+
 static void probe_frame_counter(struct fbdev *d)
 {
     if (!d->so.timing_engine_on || d->so.cmd_mode)
         return;
-    msm_writel(msm_readl(MDP_INTF1 + MDP_INTF_FRAME_LINE_COUNT_EN) | 1u,
+    msm_writel(msm_readl(MDP_INTF1 + MDP_INTF_FRAME_LINE_COUNT_EN) | 3u,
                MDP_INTF1 + MDP_INTF_FRAME_LINE_COUNT_EN);
-    uint32_t a = intf_frame_count();
+    uint64_t t0, t1;
+    uint32_t a = next_frame(&t0);
     IOSleep(50);
-    uint32_t b = intf_frame_count();
+    uint32_t b = next_frame(&t1);
     /* About 3 frames in 50 ms; anything from 1 to 10 is a live counter. */
     d->hw_frames = (uint32_t)(b - a) >= 1 && (uint32_t)(b - a) <= 10;
     d->frame_lo = b;
+    uint32_t line = msm_readl(MDP_INTF1 + MDP_INTF_HSYNC_CTL) >> 16;
+    d->lines = line ? msm_readl(MDP_INTF1 + MDP_INTF_VSYNC_PERIOD_F0) / line : 0;
+    if (d->hw_frames)
+        d->period = (t1 - t0) / (b - a);
+    IOLog("msmfb: panel: %u lines, a frame every %u ns\n", d->lines, (uint32_t)(d->period * 625u / 12u));
+}
+
+/*
+ * The frame signal follows the panel. (Until 2026-12-23 a timer of 16.67 ms was
+ * started anew at every tick; it came 0.9 ms late each time, so iOS drew 57
+ * frames a second for a panel showing 60: more than three times a second a
+ * picture stayed for two refreshes, in every animation. gpu/test/vsbench.c.)
+ */
+static uint32_t since_frame(struct fbdev *d)     /* ticks since the panel began this frame */
+{
+    uint32_t line = msm_readl(MDP_INTF1 + MDP_INTF_LINE_COUNT);
+    return d->hw_frames && d->lines && line < d->lines ? (uint32_t)d->period / d->lines * line : 0;
+}
+
+#define US(ticks) ((ticks) * 10u / 192u)         /* mach time: 19.2 MHz */
+#define POLL_US 1000u                            /* a frame the GPU is still drawing */
+static int scan_pend;           /* 1 + the buffer whose flip waits for its fence */
+
+/* The timer at the panel's next frame, or sooner (d->lock held). */
+static void arm(struct fbdev *d)
+{
+    uint32_t us = US((uint32_t)d->period - since_frame(d)) + 20u;
+    IOTimerEventSource_setTimeoutUS(d->timer, scan_pend && us > POLL_US ? POLL_US : us);
 }
 
 /*
@@ -129,7 +168,16 @@ static void flip_to(struct fbdev *d, int buf, uint32_t unpack)
     } else {
         mdp_retarget(&d->so, addr, d->g.stride, unpack);
     }
-    d->flip_frame = d->hw_frames ? intf_frame_count() : 0;
+    uint32_t now = d->hw_frames ? intf_frame_count() : 0, n = now - d->flip_frame;
+    /* how many refreshes the picture before this one stayed: even is smooth */
+    static uint32_t stay[5], flips;
+    stay[n < 4 ? n : 4]++;
+    if (++flips % 300u == 0) {
+        IOLog("msmfb: 300 pictures shown for 0/1/2/3/more refreshes: %u %u %u %u %u\n", stay[0], stay[1], stay[2],
+              stay[3], stay[4]);
+        bzero(stay, sizeof(stay));
+    }
+    d->flip_frame = now;
     d->flip_time = mach_absolute_time();
     d->front = buf;
 }
@@ -152,8 +200,6 @@ static uint32_t rd_u32(const void *obj, uint32_t off)
 
 /* One row of a layer, for blending (FB_MAX_W pixels); used under swap_lock. */
 static uint8_t *layer_row; /* 2 rows of FB_MAX_W * 4 bytes, kmod_alloc in fb_meta_init */
-/* Swaps each layer slot has been in, for log_layer. */
-static uint32_t layer_swaps[FB_LAYERS];
 
 enum { LAYER_COPY, LAYER_BLEND };
 
@@ -252,40 +298,6 @@ static void maps_drop(void)
 
 /* What swaps cost, logged every SWAP_STATS swaps (up to 30 times): time
  * spent waiting for the buffer to leave the screen, and copying layers. */
-#define SWAP_STATS 100u
-static struct {
-    uint32_t n, logs;
-    uint64_t wait, copy, copy_max;
-} st;
-
-static uint32_t abs_us(uint64_t abs)
-{
-    uint64_t ns;
-    absolutetime_to_nanoseconds(abs, &ns);
-    return (uint32_t)(ns / 1000u);
-}
-
-static uint32_t scan_flips, scan_deferred;     /* scan-out swaps; of them, flipped after the GPU finished */
-
-static void swap_stats(uint64_t wait, uint64_t copy)
-{
-    st.wait += wait;
-    st.copy += copy;
-    if (copy > st.copy_max)
-        st.copy_max = copy;
-    if (++st.n < SWAP_STATS)
-        return;
-    if (st.logs < 30) {
-        IOLog("msmfb: last %u swaps: copy %u us average, %u us longest; waited %u us average for a buffer; "
-              "%u scanned out (%u flipped later, when the GPU was done)\n",
-              st.n, abs_us(st.copy) / st.n, abs_us(st.copy_max), abs_us(st.wait) / st.n, scan_flips, scan_deferred);
-        scan_flips = scan_deferred = 0;
-        st.logs++;
-    }
-    st.n = 0;
-    st.wait = st.copy = st.copy_max = 0;
-}
-
 /* The kernel's memcpy (10B329, ARM code): 32 bytes a load. This kext's own
  * memcpy goes byte by byte, ~90 ns each on uncached memory: ~220 ms for an
  * app's 640x960 GL frame (GL Demo: 4 fps). */
@@ -297,30 +309,6 @@ static void src_read(const struct layer_src *s, uint32_t off, void *dst, uint32_
         K_MEMCPY(dst, s->va + off, len);
     else
         IOMemoryDescriptor_readBytes(s->md, off, dst, len);
-}
-
-/*
- * Logs a layer at its swaps 1, 2, 3, 10, 60, 600 and 3600: its surface, size,
- * format and cache mode, where it goes, and how much of it is drawn
- * (non-black pixels in a sample: every 32nd pixel of every 64th row), so a
- * post-mortem shows whether, when and in which layer iOS draws.
- */
-static void log_layer(struct fbdev *d, int layer, uint32_t surface_id, const struct fb_surface *sf,
-                      uint32_t cache, const struct fb_copy *c, const struct layer_src *src)
-{
-    uint32_t n = ++layer_swaps[layer];
-    if (n > 3 && n != 10 && n != 60 && n != 600 && n != 3600)
-        return;
-    uint32_t lit = 0, seen = 0;
-    for (uint32_t y = 0; y < c->rows; y += 64) {
-        src_read(src, c->src_off + y * c->src_pitch, layer_row, c->row_bytes);
-        lit += fb_count_lit(layer_row, c->row_bytes / 4u, 32);
-        seen += (c->row_bytes / 4u + 31u) / 32u;
-    }
-    IOLog("msmfb: layer %d swap %u: surface %u %ux%u '%c%c%c%c' cache %x, to %ux%u at %u,%u; %u of %u sampled pixels lit\n",
-          layer, n, surface_id, sf->width, sf->height, (char)(sf->pixel_format >> 24),
-          (char)(sf->pixel_format >> 16), (char)(sf->pixel_format >> 8), (char)sf->pixel_format, cache,
-          c->row_bytes / 4u, c->rows, c->dst_off % d->g.stride / 4u, c->dst_off / d->g.stride, lit, seen);
 }
 
 /*
@@ -403,7 +391,6 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
         else if (c.rows)
             flush_dcache((uint32_t)(uintptr_t)(in.va + c.src_off), (c.rows - 1u) * c.src_pitch + c.row_bytes, 0);
     }
-    log_layer(d, layer, surface_id, &sf, cache, &c, &in);
     if (mode == LAYER_COPY) {
         if (!c.covers_display)
             fill32(va, bg, d->g.stride * d->g.disp_h);
@@ -445,9 +432,6 @@ static struct fbdev *scan_dev;
  * retired (at once, or from the vsync timer or the next wait). */
 static uint32_t scan_fence[2];
 static int (*scan_retired)(uint32_t);
-static int scan_pend;           /* 1 + the buffer whose flip waits for its fence */
-
-
 static int scan_ready(int k)
 {
     return !scan_retired || !scan_fence[k] || scan_retired(scan_fence[k]);
@@ -560,9 +544,7 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
 
     lck_mtx_lock(d->swap_lock);
     int buf = next_buf(d);
-    uint64_t t0 = mach_absolute_time();
     wait_released(d, buf);
-    uint64_t t1 = mach_absolute_time();
     int base = fb_base_layer(&s);
     uint32_t bg = fb_bg_pixel(&s), unpack = MDP_UNPACK_XRGB8888, fmt = FB_FMT_BGRA;
     IOReturn r = kIOReturnSuccess;
@@ -581,10 +563,11 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
             scan_pend = 0;
         } else {
             scan_pend = k + 1;  /* flipped when its fence retires */
-            scan_deferred++;
+            lck_mtx_lock(d->lock);
+            if (d->timer_on)    /* look again soon, not only at the next vsync */
+                arm(d);
+            lck_mtx_unlock(d->lock);
         }
-        scan_flips++;
-        swap_stats(t1 - t0, mach_absolute_time() - t1);
         lck_mtx_unlock(d->swap_lock);
         return kIOReturnSuccess;
     }
@@ -609,7 +592,6 @@ IOReturn fb_swap(struct clcd *c, const void *rec, uint32_t len)
     }
     if (r == kIOReturnSuccess)
         flip_to(d, buf, unpack);
-    swap_stats(t1 - t0, mach_absolute_time() - t1);
     lck_mtx_unlock(d->swap_lock);
     return r;
 }
@@ -635,8 +617,7 @@ IOReturn fb_show_surface(struct clcd *c, uint32_t surface_id)
 void fb_power_change(struct clcd *c, uint32_t state)
 {
     struct fbdev *d = &c->d;
-    IOLog("msmfb: RequestPowerChange %u -> %u, after %u swaps of layer 0, %u of layer 1\n", d->power_state, state,
-          layer_swaps[0], layer_swaps[1]);
+    IOLog("msmfb: RequestPowerChange %u -> %u\n", d->power_state, state);
     /* The backlight follows the display (bl.c); the panel keeps scanning
      * out (TODO(display power) there). */
     if ((state != 0) != (d->power_state != 0) || !d->power_known) {
@@ -670,27 +651,32 @@ static void vsync_fire(void *owner, void *sender)
     struct clcd *c = owner;
     struct fbdev *d = &c->d;
     uint32_t args[6];
-    lck_mtx_lock(d->lock);
-    if (!d->hw_frames)
-        d->frames++;
-    fb_vsync_args(args, frames_now(d), mach_absolute_time(), d->period);
-    int any = 0;
-    for (int i = 0; i < MSMFB_MAX_CLIENTS; i++) {
-        struct fb_uc *u = d->clients[i];
-        if (u && u->s.vsync_on) {
-            uc_notify(u, FB_NOTIFY_VSYNC, u->s.vsync_ref, args, 6);
-            any = 1;
-        }
-    }
-    d->timer_on = any;
-    if (any)
-        IOTimerEventSource_setTimeoutUS(d->timer, (uint32_t)(FRAME_NS / 1000u));
-    lck_mtx_unlock(d->lock);
     if (scan_pend) {
         lck_mtx_lock(d->swap_lock);
         scan_flip_pending(d);
         lck_mtx_unlock(d->swap_lock);
     }
+    lck_mtx_lock(d->lock);
+    if (!d->hw_frames)
+        d->frames++;
+    uint64_t f = frames_now(d);
+    int any = 0, tell = f != d->told;
+    if (tell) {
+        d->told = f;
+        fb_vsync_args(args, f, mach_absolute_time() - since_frame(d), d->period);
+    }
+    for (int i = 0; i < MSMFB_MAX_CLIENTS; i++) {
+        struct fb_uc *u = d->clients[i];
+        if (u && u->s.vsync_on) {
+            if (tell)
+                uc_notify(u, FB_NOTIFY_VSYNC, u->s.vsync_ref, args, 6);
+            any = 1;
+        }
+    }
+    d->timer_on = any;
+    if (any)
+        arm(d);
+    lck_mtx_unlock(d->lock);
 }
 
 /* A client turned vsync notifications on or off (caller holds d->lock). */
@@ -702,7 +688,7 @@ void fb_vsync_changed(struct clcd *c)
         any |= d->clients[i] && d->clients[i]->s.vsync_on;
     if (any && !d->timer_on && d->timer) {
         d->timer_on = 1;
-        IOTimerEventSource_setTimeoutUS(d->timer, (uint32_t)(FRAME_NS / 1000u));
+        arm(d);
     }
     /* Off: the next tick finds no client and does not re-arm. */
 }

@@ -33,6 +33,8 @@ struct fbdev {
     int vig_noscale;          /* msmfb_tall=2: VIG0 without its scaler (A/B test) */
 
     int hw_frames;            /* the INTF frame counter runs */
+    uint32_t lines;           /* a frame's lines, blanking included */
+    uint64_t told;            /* the frame iOS last heard of */
     uint32_t frame_lo;        /* last 32-bit counter value, for widening */
     uint64_t frames;          /* vsyncs counted (hardware or timer) */
     uint32_t flip_frame;      /* counter when the last flip was written */

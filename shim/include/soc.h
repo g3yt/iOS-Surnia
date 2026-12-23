@@ -161,6 +161,9 @@
 #define MDP_INTF_TIMING_ENGINE_EN 0x000u
 #define MDP_INTF_FRAME_LINE_COUNT_EN 0x0A8u   /* bit 0 frame, bit 1 line counter */
 #define MDP_INTF_FRAME_COUNT    0x0ACu
+#define MDP_INTF_LINE_COUNT     0x0B0u
+#define MDP_INTF_HSYNC_CTL      0x008u          /* clocks a line in bits 16-31 */
+#define MDP_INTF_VSYNC_PERIOD_F0 0x00Cu         /* clocks a frame */
 
 /* SSPP register offsets (mdp5.xml). */
 #define SSPP_SRC_SIZE           0x000u

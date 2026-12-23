@@ -779,3 +779,24 @@ A game frame has two passes (its own and backboardd's), so up to ~1.9 ms. Off:
 /private/var/surnia-gl-nofastclear. A sideways picture costs the same as an upright one.
 
 The depth trial at the start of each Geometry Dash session is gone too (always the same answer).
+
+## Choppy at full speed: the frame signal was not the panel's (2026-12-23)
+
+The run with patch 0013: used in every game frame (backboardd's pass is one untiled draw without a clear, so
+one saving a frame, not two). Most of the session 17.3-17.6 ms a frame, "full speed", and it still felt the same.
+
+**Cause.** msmfb's vsync notification came from a timer started anew at each tick, ~0.9 ms late each time.
+gpu/test/vsbench.c on tools/gpurig.sh, phone idle, 600 signals:
+
+| | signal every | panel every | refreshes without a signal |
+|---|---|---|---|
+| before | 17612 us | 16666 us | 34 |
+| after | 16666.7 us | 16666.7 us | 0 (twice 600) |
+
+So more than three times a second a picture stayed for two refreshes, in every animation of iOS, whatever the
+GPU did. And a frame the GPU finished after a tick waited for the next tick to be flipped.
+
+**Now** (kext/msmfb/fb.c, arm()): the timer aims at the panel's next frame, from INTF1's line and frame counters; the
+notification carries the real start and length of the frame; an unfinished frame is looked at about every 2 ms.
+The log says how long pictures stayed: "300 pictures shown for 0/1/2/3/more refreshes". Frame averages do not
+show stutter: look at that line first. The flipping part has not run in iOS yet.
