@@ -34,7 +34,7 @@
 
 #define LOG(fmt, ...) IOLog("msmbat: " fmt "\n", ##__VA_ARGS__)
 
-static struct qup bus = { "QUP4", BLSP1_QUP4_BASE, GCC_BLSP1_QUP4_I2C_CMD_RCGR, GCC_BLSP1_QUP4_I2C_CBCR, 0, 0 };
+static struct qup bus = { "QUP4", BLSP1_QUP4_BASE, GCC_BLSP1_QUP4_I2C_CMD_RCGR, GCC_BLSP1_QUP4_I2C_CBCR, 0, 0, 0 };
 
 static int rd(uint8_t addr, uint8_t reg, uint8_t *v, unsigned n)
 {

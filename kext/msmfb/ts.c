@@ -312,7 +312,7 @@ static int ts_bringup(struct mts *t)
 {
     struct ts_state *s = &t->s;
     ts_pins();
-    s->bus = (struct qup){ "QUP2", BLSP1_QUP2_BASE, GCC_BLSP1_QUP2_I2C_CMD_RCGR, GCC_BLSP1_QUP2_I2C_CBCR, 0, 0 };
+    s->bus = (struct qup){ "QUP2", BLSP1_QUP2_BASE, GCC_BLSP1_QUP2_I2C_CMD_RCGR, GCC_BLSP1_QUP2_I2C_CBCR, 0, 0, 0 };
     if (ts_ldo_on())
         return -1;
     IOSleep(10);

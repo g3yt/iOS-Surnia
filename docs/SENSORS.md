@@ -64,3 +64,17 @@ main mic (AMIC1, external bias from L13, ADC1).
 - Log: `msmmic: ready`, then `start N: DMA at +X, 100 ms later +Y; left a..b,
   right c..d`. Y = X: the port has no clock. All 0: the codec path is closed.
   Left and right should be equal, and larger when somebody talks.
+
+## Headphones (jack.c), also not run yet
+
+The jack is behind an FSA8500 switch (I2C 0x23, the backlight's bus; transfers
+on a bus now wait for each other). It detects a plug by itself; we poll it
+every 300 ms, turn the PM8916 headphone amplifiers on (left RX1, right RX2)
+and the speaker's off. iOS is not told: it keeps showing the speaker's volume.
+Headset buttons and the headset's microphone are not done.
+
+Worth knowing for the distorted speaker: the headphones share everything with
+it up to the digital codec. Clean headphones mean the fault is in the speaker
+amplifier; the same noise means it is before the codec's analog half.
+
+Log: `msmjack: FSA8500 id ..`, `event ..`, `sound on the headphones`.

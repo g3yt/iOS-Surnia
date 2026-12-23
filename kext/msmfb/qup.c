@@ -112,7 +112,7 @@ int qup_open(struct qup *q)
     return 0;
 }
 
-int qup_xfer(struct qup *q, uint8_t addr7, const uint8_t *w, unsigned wlen, uint8_t *r, unsigned rlen)
+static int xfer(struct qup *q, uint8_t addr7, const uint8_t *w, unsigned wlen, uint8_t *r, unsigned rlen)
 {
     int rc = -1;
     if ((!r && !wlen) || (r && !rlen))
@@ -197,5 +197,14 @@ int qup_xfer(struct qup *q, uint8_t addr7, const uint8_t *w, unsigned wlen, uint
     rc = 0;
 out:
     qup_state(q, ST_RESET);
+    return rc;
+}
+
+int qup_xfer(struct qup *q, uint8_t addr7, const uint8_t *w, unsigned wlen, uint8_t *r, unsigned rlen)
+{
+    while (__atomic_exchange_n(&q->busy, 1u, __ATOMIC_ACQUIRE))
+        IOSleep(1);
+    int rc = xfer(q, addr7, w, wlen, r, rlen);
+    __atomic_store_n(&q->busy, 0u, __ATOMIC_RELEASE);
     return rc;
 }

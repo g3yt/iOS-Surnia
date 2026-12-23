@@ -288,11 +288,11 @@ $(OUT)/msmaudio.kext: $(OUT)/msmaudio.elf tools/mkkext.py
 # IOHIDFamily's, which has no symbol table (kext/msmio/sens.c says from where).
 IO_BASE := 0x80c42000
 IO_DIR  := kext/msmio
-IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c mic.c
+IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c mic.c jack.c
 IO_OBJS := $(addprefix $(OUT)/io/,$(IO_C:.c=.o))
 IO_EXTRA := AppleEmbeddedHIDEventService_gMetaClass=0x8050ab90 AppleEmbeddedHIDEventService_vtable=0x80508660 \
             AppleEmbeddedHIDEventService_ctor=0x80501fa5 IOHIDEvent_light=0x805003f5 IOHIDEvent_prox=0x8050047d
-IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel rpm_ldo
+IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel rpm_ldo qup_xfer bl_level bl_bus
 # and from the audio kext
 IO_AUDIO_SYMS := mic_hook hw_ready
 $(OUT)/io:

@@ -31,6 +31,10 @@ void sens_note(int kind, const char *key, uint32_t v);
 /* ---- mic.c: the microphone's DMA and codec path ---- */
 void mic_start(void);
 
+/* ---- jack.c: headphones ---- */
+void jack_start(void);
+extern volatile uint32_t jack_hub;          /* the sensor hub's headset state (hub.c writes it) */
+
 /* ---- vib.c: the vibrator (MSMVibrator) ---- */
 void vib_meta_init(void);
 void vib_meta_fini(void);

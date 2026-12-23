@@ -373,6 +373,7 @@ static void hub_wake_data(const struct hub_wake *w)
     }
     if ((w->status & HUB_M_HEADSET) && w->headset != headset) {
         headset = w->headset;
+        jack_hub = w->headset;
         LOG("headset state %02x", w->headset);
         sens_note(SENS_PROX, "msm-headset", w->headset);
     }
