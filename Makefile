@@ -237,7 +237,8 @@ AUDIO_OBJS := $(addprefix $(OUT)/audio/,$(AUDIO_C:.c=.o))
 # (docs/AUDIO-PLAN.md; tools/kclasses.py).
 AUDIO_EXTRA := IOAudio2Device_gMetaClass=0x8073959c IOAudio2Device_vtable=0x80738100 \
                IOAudio2Device_ctor=0x80734ab9 IOAudio2_formatDict=0x80735ec9 IOAudio2_streamDict=0x80735c55 \
-               IOAudio2_rangedFormatDict=0x80735f71
+               IOAudio2_rangedFormatDict=0x80735f71 \
+               dlil_ifnet_lock=0x80319700
 $(OUT)/audio:
 	mkdir -p $@
 $(OUT)/audio/%.o: $(AUDIO_DIR)/%.c $(wildcard $(AUDIO_DIR)/*.h) $(KEXT_DIR)/kern.h Makefile | $(OUT)/audio

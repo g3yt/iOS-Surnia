@@ -1,7 +1,7 @@
 /*
  * Starting the Wi-Fi/Bluetooth processor (docs/WIFI-PLAN.md, step 3): for iOS
  * with `make WIFI=1`, or as a test that resets the phone to fastboot when it is done: `make WCN=1`, booted
- * with msmsd=0 (no storage) and the firmware in the payload (WCNSS=fw/wcnss),
+ * with msmsd=0 (no storage; with storage it resets when the root is mounted) and the firmware in the payload (WCNSS=fw/wcnss),
  * which the shim has already handed to TrustZone (shim/src/wcnss.c). Here:
  * pins, supplies, the radio's clock and reset, TZ's auth_and_reset, then the
  * firmware's SMD channels and its version. Everything goes to ramoops as
@@ -12,7 +12,6 @@
 uint32_t msm_readl(uint32_t phys);
 void msm_writel(uint32_t v, uint32_t phys);
 
-#define WC_RESULT_MS  97000u    /* after core 1 has started (about 84 s) */
 #define APCS_IPC      0x0b011008u
 #define RPM_CLKA      0x616b6c63u   /* "clka": PMIC clock buffers */
 static volatile uint32_t *wc_pmu;
@@ -283,27 +282,39 @@ static int wc_go(void)
     return rc ? rc : rw;
 }
 
+/* The kernel's lock on its list of network interfaces, a static one without a
+ * symbol (Makefile: AUDIO_EXTRA). bsd_init sets it up 59 s after the kexts
+ * start; its third word is 0x22 from then on. ifnet_allocate before that panics
+ * ("mtx", the first run under iOS). A fixed time does not do: the clock runs
+ * from the bootloader's start, so it counts the time spent in fastboot. */
+extern volatile uint32_t dlil_ifnet_lock[], rootvnode;
+
+static void wc_wait_ready(void)
+{
+    while (dlil_ifnet_lock[2] != 0x22u)
+        IOSleep(200);
+    wc_log("the kernel's networking is up, ms", (int)wd_ms());
+    IOSleep(5000);                              /* the rest of it; core 1 */
+}
+
 static void wc_thread(void *arg, int wr)
 {
     (void)arg;
     (void)wr;
 #ifdef WIFI                                     /* for iOS, for good */
-    while (wd_ms() < WC_RESULT_MS)
-        IOSleep(200);
+    wc_wait_ready();
     wc_log("done", wc_go());
     for (;;)
         IOSleep(60000);
 #else
-    while (wd_ms() < WC_RESULT_MS - 10000u)
-        IOSleep(200);
     volatile uint32_t *imem = (volatile uint32_t *)ml_io_map(0x08600000u, 0x1000);
     imem[0x65c / 4] = 0x77665500u;              /* LK: fastboot */
-    gs_deadline = WC_RESULT_MS + 75000u;        /* watch.c: reset by then, or 20 s after a core dies */
     volatile uint32_t *hold = (volatile uint32_t *)ml_io_map(0x004ab000u, 0x1000);
+    gs_deadline = wd_ms() + 150000u;            /* watch.c: reset by then, 20 s after a core dies, or */
+    gs_root = &rootvnode;                       /* as soon as the root is mounted (read-only at first) */
     gs_hold = hold;
     __asm__ volatile("dsb sy" ::: "memory");
-    while (wd_ms() < WC_RESULT_MS)
-        IOSleep(200);
+    wc_wait_ready();
     wc_log("done", wc_go());
     IOSleep(500);
     hold[0] = 0;

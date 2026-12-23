@@ -74,7 +74,14 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
    `make fw/n94/kernelcache.display WIFI=1` and `make bootimg ... WCNSS=fw/wcnss
    WCNNET=fw/wcnss.net CONFIG=payload/config-sd`. `tools/sd_update.sh` puts a DHCP
    service for en0 in iOS's settings (`tools/netprefs.py`; SURNIA_WIFI=off removes it).
-   Wi-Fi starts at 97 s, after core 1.
+   **First run under iOS: panic "mtx" in ifnet_allocate**, at 103 s. The kernel's
+   networking is set up late in bsd_init, 59 s after the kexts start in every run
+   (measured, run wprobe: the lock is all zeros until then). Wi-Fi started at a fixed
+   97 s, and that clock runs from the bootloader's start, fastboot included; the
+   test images were 5 s after the lock was made, this boot 2 s before. Now Wi-Fi
+   waits for the lock itself, plus 5 s. No test may count on the clock's value.
+   Run wif6, the same configuration with the card on: en0 made, three joins, 60 of 60
+   (a test image that resets when the root is mounted, watch.c).
    Not handled: restarting the processor when it stops answering.
 
 ## Next

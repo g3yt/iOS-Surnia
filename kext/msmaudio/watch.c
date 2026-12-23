@@ -50,12 +50,14 @@ static void wd_report(const char *why, int me, uint32_t now)
 }
 
 #if defined(GSTRESS) || (defined(WCN) && !defined(WIFI))  /* the stress test's way out when a core is gone: the live one resets the phone */
-static volatile uint32_t *gs_hold, gs_deadline;
+static volatile uint32_t *gs_hold, *gs_root, gs_deadline;
 static void gs_rescue(uint32_t now, uint32_t other_seen)
 {
-    if (!gs_hold || (now < gs_deadline && now < other_seen + 20000u))
+    int root = gs_root && *gs_root;
+    if (!gs_hold || (!root && now < gs_deadline && now < other_seen + 20000u))
         return;
-    gpu_ramlog("WATCH: rescue: a core is gone or time is long up; resetting\n");
+    gpu_ramlog(root ? "WATCH: the root is mounted; resetting before anything is written\n"
+                    : "WATCH: rescue: a core is gone or time is long up; resetting\n");
     gs_hold[0] = 0;
     __asm__ volatile("dsb sy" ::: "memory");
 }
