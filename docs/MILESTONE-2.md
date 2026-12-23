@@ -1399,3 +1399,15 @@ stopped within 2 s, no panic text in the kernel log, no WATCH report; 63 MB
 free, GPU idle at the last heartbeat. The record in /pram was lost.
 The picture froze and the sound looped (the 0.34 s ring: its DMA ran on alone),
 so the phone was not reset and both cores had locked up.
+
+## The clock and a minute and more of waiting (2026-12-23)
+
+The recorder's heartbeats showed 60 s without anything happening before the
+network came up, and 30 s more before the root. AppleARMPE's clock calls wait 30 s for
+a service published as "IORTC" and the kernel makes several. `kext/msmio/rtc.c`
+publishes the PM8916's clock (0x6048, seconds, read only). Checked without
+storage: networking came up 0.2 s after the recorder instead of 60 s.
+
+Boot-arg `msmrtc=` is the date at which the chip's count was 0: under Android,
+the Mac's `date +%s` minus /sys/class/rtc/rtc0/since_epoch. It changes only
+when the battery has been out or empty.

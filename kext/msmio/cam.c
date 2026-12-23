@@ -33,7 +33,7 @@ static void wr(volatile uint32_t *p, uint32_t v)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 #define C(off) (cci + (off) / 4u)
-#define G(off) (gcc + ((off) - 0x51000u) / 4u)
+#define G(off) (gcc + ((off) - 0x4e000u) / 4u)
 #define PIN(n, off) (pins + (((n) - FIRST_PIN) * 0x1000u + (off)) / 4u)
 
 static void out(unsigned n, int v, unsigned ms)
@@ -187,6 +187,10 @@ static void ask(const char *name, uint8_t addr8, uint16_t want, int fast)
         LOG("%s: chip ID %04x, %s", name, id, id == want ? "as expected" : "NOT the expected one");
 }
 
+#include "camcap.c"
+
+static int test_picture;                        /* boot-arg msmcam=1: take a picture into the log */
+
 static void all_off(void)
 {
     out(P_FRONT_RESET, 0, 0);
@@ -211,6 +215,8 @@ static void front(void)
         out(P_FRONT_RESET, 1, 1);
         out(P_FRONT_STANDBY, 0, 10);
         ask("front mt9v113", 0x7a, 0x2280, 1);
+        if (test_picture)
+            cap_test();
     }
     all_off();
 }
@@ -229,9 +235,12 @@ static void rear(void)
 
 static void cam_thread(void *arg, int wait_result)
 {
-    IOSleep(20000);                             /* iOS is up; nothing else waits for this */
+    PE_parse_boot_argn("msmcam", &test_picture, sizeof(test_picture));
+    if (!test_picture)
+        IOSleep(20000);
+    IOSleep(3000);                              /* iOS is up; nothing else waits for this */
     cci = (volatile uint32_t *)ml_io_map(0x01b0c000u, 0x1000u);
-    gcc = (volatile uint32_t *)ml_io_map(GCC_BASE + 0x51000u, 0xa000u);
+    gcc = (volatile uint32_t *)ml_io_map(GCC_BASE + 0x4e000u, 0xd000u);
     pins = (volatile uint32_t *)ml_io_map(TLMM_GPIO_CFG(FIRST_PIN), NPINS * 0x1000u);
     if (!cci || !gcc || !pins)
         return;

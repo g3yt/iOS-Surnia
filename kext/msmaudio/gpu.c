@@ -940,7 +940,7 @@ static void recorder(void *arg, int wr)
             gpu_ramlog(out);
             gpu_hang_check();
 #ifdef REC_REBOOT               /* seconds: a test build that comes back to fastboot by itself */
-            if (ns / 1000000000u >= REC_REBOOT) {
+            if (t >= REC_REBOOT * 10u) {    /* rounds of 100 ms from the recorder's start: the clock runs in fastboot too */
                 volatile uint32_t *imem = (volatile uint32_t *)ml_io_map(0x08600000u, 0x1000);
                 volatile uint32_t *ps = (volatile uint32_t *)ml_io_map(0x004ab000u, 0x1000);
                 gpu_ramlog("[recorder: to fastboot]\n");

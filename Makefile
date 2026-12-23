@@ -304,7 +304,7 @@ IO_EXTRA := AppleEmbeddedHIDEventService_gMetaClass=0x8050ab90 AppleEmbeddedHIDE
             AppleEmbeddedHIDEventService_ctor=0x80501fa5 IOHIDEvent_light=0x805003f5 IOHIDEvent_prox=0x8050047d
 IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel rpm_ldo smd_get smd_set smd_open
 # and from the audio kext
-IO_AUDIO_SYMS := mic_hook hw_ready mic_volume audio_jack
+IO_AUDIO_SYMS := mic_hook hw_ready mic_volume audio_jack gpu_ramlog
 $(OUT)/io:
 	mkdir -p $@
 $(OUT)/io/%.o: $(IO_DIR)/%.c $(wildcard $(IO_DIR)/*.h) $(AUDIO_DIR)/msmaudio.h $(KEXT_DIR)/kern.h $(INC)/soc.h Makefile | $(OUT)/io
@@ -314,6 +314,7 @@ $(OUT)/io/wcnsscore.o $(OUT)/io/modem.o: KEXT_CFLAGS += -DWCN_SMD_EDGE=0u -DWCN_
 $(OUT)/io/wcnsscore.o: $(AUDIO_DIR)/wcnsscore.c $(AUDIO_DIR)/wcnsscore.h $(KEXT_DIR)/rpmcore.h Makefile | $(OUT)/io
 	$(CC) $(KEXT_CFLAGS) -Os -c $< -o $@
 $(OUT)/io/modem.o: $(AUDIO_DIR)/wcnsscore.h
+$(OUT)/io/cam.o: $(IO_DIR)/camcap.c
 $(OUT)/io/imports.ld: $(IO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf $(OUT)/msmaudio.elf tools/fbsyms.py
 	$(NM) -u $(IO_OBJS) > $(OUT)/io/undefined.txt
 	$(NM) --defined-only $(IO_OBJS) > $(OUT)/io/defined.txt

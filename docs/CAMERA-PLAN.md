@@ -1,6 +1,6 @@
 # Cameras: plan and state
 
-Board: Styx, stock tree dt13. Nothing here has run on the phone yet.
+Board: Styx, stock tree dt13.
 
 | | front | rear |
 |---|---|---|
@@ -11,11 +11,23 @@ Board: Styx, stock tree dt13. Nothing here has run on the phone yet.
 | reset, standby | 28, 33 | 35, none |
 | supplies | L10 1.8 V, GPIO 34 (analog, shared) | the same, focus motor L17 |
 
-1. **Written (`kext/msmio/cam.c`), not run:** 20 s after the driver starts,
+1. **Works (`kext/msmio/cam.c`):** 20 s after the driver starts,
    each sensor is powered, asked for its ID and switched off. Log lines:
    `msmcam: front mt9v113: chip ID 2280, as expected`.
-2. Front camera's picture into memory: CSIPHY1, CSID1, ISPIF, and the VFE's raw
-   path, with no image processing.
+2. **Done, 2026-12-23 (`kext/msmio/camcap.c`):** the front camera's picture is
+   in memory, 640 x 480 UYVY, whole frames, colours near neutral. Only with
+   boot-arg `msmcam=1`; no iOS side yet. 9 to 18 frames a second in room light:
+   the sensor lengthens its exposure itself (Motorola's 8 to 30 fps setting).
+   - Path: CSIPHY1, CSID1 (type 1e), ISPIF raw interface 0, VFE write master 0,
+     no IOMMU. Receiver values are Android's own, read while its camera ran.
+   - The sensor must already send whole frames when the router opens: the write
+     master only counts lines, so starting inside a frame shifts every picture.
+   - Controller variables (0990) are read anew only after 098c is written again.
+   - The test image (`msmsd=0 msmcam=1`, `REBOOT=45`) puts a small grey picture
+     into ramoops as "CAM:" lines.
+   - Reading registers under Android: run `mm-qcamera-app` as root (0, B, A =
+     front preview), wait 10 s, never read the ISPIF (0x1b0a000) then: it hangs.
+     The rear camera's complete VFE setup was read the same way.
 3. iOS's side. Its camera code is a plug-in, and Celestial chooses it by kernel
    service (`figCreateVideoCaptureDevice`, 33dea790): for each of the classes
    `AppleH4CamIn`, `H3`, `H2`, `H1` that IOKit finds, it loads

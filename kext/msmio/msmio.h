@@ -35,6 +35,9 @@ void mic_start(void);
 void jack_start(void);
 extern volatile uint32_t jack_hub;          /* the sensor hub's headset state (hub.c writes it) */
 
+/* linked by address from the audio kext: text into ramoops */
+void gpu_ramlog(const char *s);
+
 /* ---- cam.c: asks both camera sensors for their IDs, once ---- */
 void cam_start(void);
 
