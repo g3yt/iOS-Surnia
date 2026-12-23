@@ -1,8 +1,7 @@
 /*
  * BLSP1 QUP I2C controllers, polled (qup.c). Used by the touchscreen
- * (QUP2, ts.c), the backlight (QUP1, bl.c) and, from the third kext, the
- * audio jack switch (QUP1, kext/msmio/jack.c). A transfer waits for the
- * one before it; not for use where sleeping is not allowed.
+ * (QUP2, ts.c) and the backlight (QUP1, bl.c); each caller owns its
+ * controller, so there is no locking here.
  */
 #ifndef MSMFB_QUP_H
 #define MSMFB_QUP_H
@@ -15,7 +14,6 @@ struct qup {
     uint32_t cmd_rcgr, cbcr;   /* its I2C core clock: RCG (CFG_RCGR follows CMD_RCGR) and branch */
     unsigned in_fifo;          /* input FIFO bytes, set by qup_open */
     uint32_t errors;           /* failed transfers, for log pacing */
-    uint32_t busy;             /* a transfer is running */
 };
 
 /* Clocks on (the BLSP1 AHB vote, the core clock from 19.2 MHz XO), the

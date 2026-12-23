@@ -36,7 +36,7 @@
 #define BD_ILED 0x05u
 #define BD_PON  0x0Eu
 
-struct qup bl_bus = { "QUP1", BLSP1_QUP1_BASE, GCC_BLSP1_QUP1_I2C_CMD_RCGR, GCC_BLSP1_QUP1_I2C_CBCR, 0, 0, 0 };
+static struct qup bus = { "QUP1", BLSP1_QUP1_BASE, GCC_BLSP1_QUP1_I2C_CMD_RCGR, GCC_BLSP1_QUP1_I2C_CBCR, 0, 0 };
 static int ready;          /* 1: bus up, 0: not tried, -1: failed */
 static uint8_t level;      /* brightness while the display is on (nonzero) */
 static uint8_t lit;        /* what ILED/PON hold now: 0 = off */
@@ -46,7 +46,7 @@ static uint32_t changes;   /* brightness writes, for log pacing */
 static int bd_write(uint8_t reg, uint8_t v)
 {
     const uint8_t w[2] = { reg, v };
-    return qup_xfer(&bl_bus, SURNIA_BL_I2C_ADDR, w, 2, 0, 0);
+    return qup_xfer(&bus, SURNIA_BL_I2C_ADDR, w, 2, 0, 0);
 }
 
 static int bl_open(void)
@@ -57,17 +57,17 @@ static int bl_open(void)
     /* SDA/SCL: function 3, 2 mA, no pull (stock pmx_i2c_1 active) */
     msm_writel(SURNIA_BL_I2C_FUNC << 2, TLMM_GPIO_CFG(SURNIA_BL_SDA_GPIO));
     msm_writel(SURNIA_BL_I2C_FUNC << 2, TLMM_GPIO_CFG(SURNIA_BL_SCL_GPIO));
-    if (qup_open(&bl_bus))
+    if (qup_open(&bus))
         return -1;
     uint8_t reg = BD_ILED, v = 0;
-    int rc = qup_xfer(&bl_bus, SURNIA_BL_I2C_ADDR, &reg, 1, 0, 0);
+    int rc = qup_xfer(&bus, SURNIA_BL_I2C_ADDR, &reg, 1, 0, 0);
     if (!rc)
-        rc = qup_xfer(&bl_bus, SURNIA_BL_I2C_ADDR, 0, 0, &v, 1);
+        rc = qup_xfer(&bus, SURNIA_BL_I2C_ADDR, 0, 0, &v, 1);
     level = lit = (!rc && v) ? v : 255u;
     if (rc)
-        LOG("BD65B60: not readable; using %u", level);
+        LOG("BD65B60: brightness not readable; using %u", level);
     else
-        LOG("BD65B60: at %u", v);
+        LOG("BD65B60: brightness %u (set by the bootloader)", v);
     ready = 1;
     return 0;
 }
@@ -88,7 +88,7 @@ static void bl_set(uint8_t v)
             rc = bd_write(BD_ILED, v);
     }
     if (rc) {
-        LOG("setting %u failed", v);
+        LOG("BD65B60: setting %u failed", v);
         return;
     }
     if (!lit || !v || changes++ < 16)

@@ -67,14 +67,21 @@ main mic (AMIC1, external bias from L13, ADC1).
 
 ## Headphones (jack.c), also not run yet
 
-The jack is behind an FSA8500 switch (I2C 0x23, the backlight's bus; transfers
-on a bus now wait for each other). It detects a plug by itself; we poll it
-every 300 ms, turn the PM8916 headphone amplifiers on (left RX1, right RX2)
-and the speaker's off. iOS is not told: it keeps showing the speaker's volume.
+On this board (Styx, 0x46/0x8300: dt13 of the stock table) the sensor hub
+watches the jack; the FSA8500 switch of other Motorolas is disabled in the
+device tree. While the hub reports a plug, the PM8916 headphone amplifiers play
+(left RX1, right RX2) and the speaker's is off. iOS is not told: it keeps
+showing the speaker's volume.
 Headset buttons and the headset's microphone are not done.
 
 Worth knowing for the distorted speaker: the headphones share everything with
 it up to the digital codec. Clean headphones mean the fault is in the speaker
 amplifier; the same noise means it is before the codec's analog half.
 
-Log: `msmjack: FSA8500 id ..`, `event ..`, `sound on the headphones`.
+Log: `msmhub: headset state NN`, then `msmjack: sound on the headphones`.
+
+## Which device tree
+
+The stock boot image has 26 trees for three phones. **Only dt13 is this phone**
+("Styx", msm-id 206, board-id 0x46/0x8300, docs/MILESTONE-1.md). dt21 to dt25
+are the Moto X Play's; dt08-10 and dt15-20 the Moto G's.
