@@ -19,6 +19,9 @@ static struct {
     void *rec;
 } wd;
 
+/* Where each core was at its last 16 ticks (every 10 ms, or an IPI). */
+static struct wd_trace { uint32_t ms, pc, cpsr, thread; } wd_tr[2][16];
+
 static uint32_t wd_ms(void)
 {
     uint64_t ns = 0;
@@ -54,6 +57,33 @@ static void wd_stack(int core)
     }
 }
 
+/* A thread that must run on time came late: what both cores did meanwhile, newest
+ * first (ms ago, pc with u for a program, thread). `slept`: of `us`, how much was sleep. */
+void watch_late(const char *who, uint32_t us, uint32_t slept)
+{
+    static uint32_t told;
+    if (told >= 40u)
+        return;
+    told++;
+    uint32_t now = wd_ms();
+    char b[240];
+    snprintf(b, sizeof b, "LATE: %s, %u us between rounds (%u asleep) at %u ms, now core %d\n", who, us, slept, now,
+             cpu_number() & 1);
+    gpu_ramlog(b);
+    for (int c = 0; c < 2; c++) {
+        int n = snprintf(b, sizeof b, "LATE:  core %d:", c);
+        for (uint32_t k = 1; k <= 7; k++) {
+            const struct wd_trace *t = &wd_tr[c][(wd.c[c].n - k) & 15u];
+            if (now - t->ms > us / 1000u + 20u)
+                break;
+            n += snprintf(b + n, sizeof b - (uint32_t)n, " %u:%s%08x/%05x", now - t->ms,
+                          (t->cpsr & 31u) == 16u ? "u" : "", t->pc, t->thread & 0xfffffu);
+        }
+        snprintf(b + n, sizeof b - (uint32_t)n, "\n");
+        gpu_ramlog(b);
+    }
+}
+
 static void wd_report(const char *why, int me, uint32_t now)
 {
     char b[200];
@@ -79,7 +109,7 @@ static void wd_report(const char *why, int me, uint32_t now)
         }
 }
 
-#if defined(GSTRESS) || (defined(WCN) && !defined(WIFI))  /* the stress test's way out when a core is gone: the live one resets the phone */
+#if defined(GSTRESS) || defined(LAT) || (defined(WCN) && !defined(WIFI))  /* the stress test's way out when a core is gone: the live one resets the phone */
 static volatile uint32_t *gs_hold, *gs_root, gs_deadline;
 static void gs_rescue(uint32_t now, uint32_t other_seen)
 {
@@ -111,8 +141,13 @@ static void watch_tick(const uint32_t *state)
         wd.c[me].pend = gic[0x200 / 4];     /* this core's own bank */
         wd.c[me].act = gic[0x300 / 4];
     }
+    struct wd_trace *t = &wd_tr[me][wd.c[me].n & 15u];
+    t->ms = now;
+    t->pc = wd.c[me].pc;
+    t->cpsr = wd.c[me].cpsr;
+    t->thread = wd.c[me].thread;
     wd.c[me].n++;
-#if defined(GSTRESS) || (defined(WCN) && !defined(WIFI))
+#if defined(GSTRESS) || defined(LAT) || (defined(WCN) && !defined(WIFI))
     gs_rescue(now, wd.c[o].n ? wd.c[o].ms : now);
     static uint32_t shown;                  /* that the stack words can be read at all */
     if (shown < 2 && wd.c[o].n > 3000u * (shown + 1)) {

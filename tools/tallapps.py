@@ -20,6 +20,8 @@ Settings' wallpaper page too: on a tall screen its preview asks for frame
 images only the iPhone 5 root has (OVERLAYS below) and takes its size from
 them, so without them it was drawn 0x0 (2026-12-22).
 
+Notification Center, the folder and app switcher and Weather too (PICTURES).
+
 Apple's PNGs are "CgBI" (raw deflate, BGRA, premultiplied); this reads those
 and plain PNGs and writes a plain RGBA PNG, which UIKit also loads.
 Files are written with mode 0644; the caller (sd_update.sh, as root) owns
@@ -174,6 +176,55 @@ def overlays(root, dry):
         print("tallapps: %s/%s/%s" % ("would write " if dry else "", PREVIEW, tall))
 
 
+# Pictures iOS asks for by a "-568h" name on a tall screen, that a 4S does not
+# have (2026-12-22/23): Notification Center was see-through, Weather's cards black.
+SB = "System/Library/CoreServices/SpringBoard.app"
+PICTURES = (   # source, its size, the tall name, its size
+    (SB, "BulletinListLinen@2x.png", (960, 960), ("BulletinListLinen-568h@2x.png",), (1136, 1136)),
+    (SB, "FolderSwitcherBG@2x~iphone.png", (640, 720),
+     ("FolderSwitcherBG-568h@2x~iphone.png", "FolderSwitcherBG-568h@2x.png"), (640, 896)),
+    ("Applications/Weather.app", "day-glass@2x.png", (576, 750), ("day-glass-568h@2x.png",), (576, 926)),
+    ("Applications/Weather.app", "night-glass@2x.png", (576, 750), ("night-glass-568h@2x.png",), (576, 926)),
+)
+
+
+def widen(rows, width):
+    """More columns and rows by mirroring the picture at its edge: for cloth."""
+    w = len(rows[0]) // 4
+    rows = [r + b"".join(r[4 * (w - 1 - i):4 * (w - i)] for i in range(width - w)) for r in rows]
+    return rows + rows[-1:-1 - (width - w):-1]
+
+
+def card(rows, height):
+    """Weather's card. The tall layout (BeltCityView) has the hours above the days, which
+    start 236 pixels lower: the space above them grows, one day's row (74) goes."""
+    top, day = 236, 74
+    band = rows[140:top - 4]            # below the shine, above the first line
+    need = 2 * top - 140 - 4
+    grown = [band[i * len(band) // need] for i in range(need)]
+    last = rows[top + 6 * day:]
+    room = height - 2 * top - 5 * day
+    foot = last[:30] + [last[30]] * (room - len(last)) + last[30:]
+    return rows[:140] + grown + rows[top - 4:top + 5 * day] + foot
+
+
+def pictures(root, dry):
+    for d, src, size, names, tall in PICTURES:
+        a = os.path.join(root, d, src)
+        names = [n for n in names if not os.path.exists(os.path.join(root, d, n))]
+        if not names or not os.path.exists(a):
+            continue
+        w, h, rows = read_png(a)
+        if (w, h) != size:
+            print("tallapps: %s is %dx%d, skipped" % (a, w, h))
+            continue
+        rows = widen(rows, tall[0]) if tall[0] != w else card(rows, tall[1]) if "glass" in src else stretch(rows, tall[1])
+        for n in names:
+            if not dry:
+                write_png(os.path.join(root, d, n), tall[0], rows)
+            print("tallapps: %s/%s/%s" % ("would write " if dry else "", d, n))
+
+
 def plan(root):
     for app in sorted(os.listdir(os.path.join(root, "Applications"))):
         d = os.path.join(root, "Applications", app)
@@ -195,6 +246,7 @@ def main(argv):
         return 2
     dry = "--dry-run" in argv
     overlays(argv[1], dry)
+    pictures(argv[1], dry)
     made = 0
     for src, dst in plan(argv[1]):
         try:

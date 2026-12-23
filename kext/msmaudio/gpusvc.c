@@ -36,16 +36,15 @@
 #define LOG(fmt, ...) IOLog("msmgpu: " fmt "\n", ##__VA_ARGS__)
 
 /*
- * iOS runs in the 270 MB from 0xaf100000 up (docs/MILESTONE-2.md: its start
- * code allows no more); 0x8c300000-0xaef00000 is free in the phone's device
- * tree and nobody's. The pool lives there: a game's textures alone want more
+ * iOS runs in the 510 MB from 0xa0000000 up (270 from 0xaf100000 before 2026-12-23);
+ * 0x8c300000-0xa0000000 is free in the phone's device tree and nobody's. The pool lives there: a game's textures alone want more
  * than the 64 MB that could be taken from iOS (2026-12-22). When iOS has
  * the large window (a root in RAM, mem_size 827 MB) that range is its own.
  * The kernel would map it as device memory, 14 to 40 times slower; the hook
  * patches/hooks/poolmap.s makes it write-combined, in here and in programs.
  */
 #define UNUSED_PHYS 0x90000000u
-#define IOS_HIGH_MAX 0x12000000u        /* mem_size of the 270 MB layout, with room */
+#define IOS_HIGH_MAX 0x1fffffffu        /* less than 512 MB below 0xc0000000: iOS starts above the pool */
 extern uint32_t mem_size;
 static const uint32_t UNUSED_MB_TRY[] = { 256, 192, 128, 96 };
 

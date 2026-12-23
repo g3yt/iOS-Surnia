@@ -135,7 +135,9 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
   - Broadcom's commands (group 0x3f) are answered "done" in the kext;
   - BlueTool's start scripts are replaced by files in /etc/bluetool ("hci reset"), so it
     loads no Broadcom firmware (tools/sd_update.sh, which also turns on BTServer's log).
+  First run (2026-12-23): "unavailable". BTServer looks for a service named "bluetooth";
+  the shim hides the 4S's (Apple's BTReset would drive its pins), so BTServer said "No
+  bluetooth on this device" and ended. bt.c now publishes one. Passes WCN=2; not yet tried in iOS.
   `make WCN=2` plays BTServer's part through the same socket from the kernel: reset,
   version, address, a faked command and a search all answered, packets cut in two.
   A 6 s low-energy scan heard 9 reports.
-  Not yet run under iOS.

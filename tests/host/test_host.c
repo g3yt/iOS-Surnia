@@ -873,6 +873,56 @@ static void styx_memmap(struct memmap *m)
     memmap_add_busy(m, 0xBFF00000, 0x100000, "plog");
 }
 
+/* The big window: over tzlog/wdog_cpuctx/memreserve, and only over those. */
+static void test_xnu_plan_hole(void)
+{
+    struct macho_image k;
+    memset(&k, 0, sizeof(k));
+    k.nseg = 1;
+    k.seg[0].vmaddr = 0x80001000;
+    k.seg[0].vmsize = k.seg[0].filesize = 0xDA7000;
+    k.vm_lo = 0x80001000;
+    k.vm_hi = 0x80DA8000;
+    k.entry = 0x800860C8;
+    struct memmap m;
+    struct xnu_plan p;
+    styx_memmap(&m);
+    CHECK_EQ(xnu_plan_hole(&k, &m, 0x132B8, &p), 0);
+    CHECK_EQ(p.phys_base, 0xA0000000u);
+    CHECK_EQ(p.mem_size, 0x1FE00000u);
+    CHECK_EQ(p.pram_phys, 0xBFE00000u);
+    CHECK_EQ(p.pram_phys + p.pram_size, 0xBFF00000u);
+    CHECK_EQ(p.entry_phys, 0xA00860C8u);
+    CHECK_EQ(p.dt_phys, 0xA0DA8000u);
+    CHECK_EQ(p.top, 0xA0DC0000u);
+    CHECK_EQ(p.hole_phys, 0xAEFF1000u);
+    CHECK_EQ(p.hole_phys + p.hole_size, 0xAF080000u);
+    uint32_t sec = p.entry_phys & ~0xFFFFFu;
+    CHECK(!(sec >= p.virt_base && sec < p.virt_base + p.mem_size));
+
+    /* Anything else reserved in the window, below or above the hole: not this way. */
+    memmap_add_busy(&m, 0xA8000000, 0x1000, "x");
+    CHECK_EQ(xnu_plan_hole(&k, &m, 0x132B8, &p), XNU_ENOROOM);
+    styx_memmap(&m);
+    memmap_add_busy(&m, 0xAF080000, 0x1000, "x");
+    CHECK_EQ(xnu_plan_hole(&k, &m, 0x132B8, &p), XNU_ENOROOM);
+    styx_memmap(&m);
+    memmap_add_busy(&m, 0xB8000000, 0x1000, "x");       /* a shorter window, still whole */
+    CHECK_EQ(xnu_plan_hole(&k, &m, 0x132B8, &p), 0);
+    CHECK_EQ(p.pram_phys + p.pram_size, 0xB8000000u);
+
+    /* Only for a kernel that has the hook. */
+    static uint8_t img[0xA0000];
+    uint32_t w[4][2] = { { 0x80077e08u, 0xbe7af00bu }, { 0x80077e40u, 0xbe5ef00bu },
+                         { 0x80083b08u, 0xf2416813u }, { 0x80083b0cu, 0xf6ca0100u } };
+    k.seg[0].filesize = sizeof(img);
+    for (int i = 0; i < 4; i++) {
+        CHECK_EQ(xnu_has_holeskip(img, sizeof(img), &k), 0);
+        memcpy(img + (w[i][0] - k.seg[0].vmaddr), &w[i][1], 4);
+    }
+    CHECK_EQ(xnu_has_holeskip(img, sizeof(img), &k), 1);
+}
+
 static void test_xnu_plan(void)
 {
     /* The real kernel's shape: 0x80001000-0x80da8000, entry 0x800860c8. */
@@ -1143,7 +1193,7 @@ static void test_identity_late(void)
 static void test_xnu_bootargs_and_dt(void)
 {
     struct xnu_plan p = { 0x80000000, 0xAF100000, 0x10E00000, 0xAF1860C8, 0xAFEA8000,
-                          0xAFEA8000, 0x132B8, 0, 0, 0xAFEBC000, 0xAFEC0000, 0xBFF00000, 0x100000 };
+                          0xAFEA8000, 0x132B8, 0, 0, 0xAFEBC000, 0xAFEC0000, 0xBFF00000, 0x100000, 0, 0 };
     struct xnu_video v = { 0x83400000, 1, 2160, 540, 960, 32 };
     static uint8_t ba[XNU_BOOTARGS_SIZE];
     memset(ba, 0xEE, sizeof(ba));
@@ -1950,6 +2000,7 @@ int main(int argc, char **argv)
     test_macho();
     test_adt();
     test_xnu_plan();
+    test_xnu_plan_hole();
     test_xnu_bootargs_and_dt();
     test_xnu_postmortem();
     test_no_effaceable_storage();

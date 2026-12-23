@@ -200,6 +200,39 @@ static void bt_thread(void *arg, int wr)
     }
 }
 
+int IORegistryEntry_init(void *self, void *properties) KSYM("_ZN15IORegistryEntry4initEP12OSDictionary");
+int IORegistryEntry_setPropertyData(void *self, const char *key, const void *bytes, uint32_t len)
+    KSYM("_ZN15IORegistryEntry11setPropertyEPKcPvj");
+void IORegistryEntry_setName(void *self, const char *name, const void *plane)
+    KSYM("_ZN15IORegistryEntry7setNameEPKcPK15IORegistryPlane");
+void *IOService_getResourceService(void) KSYM("_ZN9IOService18getResourceServiceEv");
+
+/* BTServer and BlueTool look for a service named "bluetooth" and read these from
+ * it; without one BTServer says "No bluetooth on this device" and ends (2026-12-22).
+ * The 4S's own entry stays hidden (shim, xnu_disable_iphone_devices): Apple's
+ * BTReset would take it and drive pins this phone does not have. */
+static int bt_publish(void)
+{
+    static const uint8_t addr[6] = { 0x02, 0x53, 0x55, 0x52, 0x4e, 0x02 };     /* as wcnss.c gives the radio */
+    static const uint32_t speed = 2400000, h4 = 1;
+    void **o = (void **)OSObject_new(SIZEOF_IOSERVICE);
+    if (!o)
+        return -1;
+    bzero(o, SIZEOF_IOSERVICE);
+    IOService_ctor(o, IOService_gMetaClass);
+    *o = (void *)VT_SLOTS(IOService_vtable);
+    if (!IORegistryEntry_init(o, 0))
+        return -2;
+    IORegistryEntry_setName(o, "bluetooth", 0);
+    IORegistryEntry_setPropertyData(o, "local-mac-address", addr, 6);
+    IORegistryEntry_setPropertyData(o, "transport-speed", &speed, 4);
+    IORegistryEntry_setPropertyData(o, "transport-encoding", &h4, 4);
+    if (!IOService_attach(o, IOService_getResourceService()))
+        return -3;
+    IOService_registerService(o, 0);
+    return 0;
+}
+
 /* cmd is open already; the data channel, the socket and the name in /dev. */
 static int bt_start(const struct rpm_bus *b, const struct smd_chan *cmd)
 {
@@ -218,7 +251,9 @@ static int bt_start(const struct rpm_bus *b, const struct smd_chan *cmd)
         (rc = ctl_register(&reg, &bt->ref)) || (rc = kernel_thread_start(bt_thread, 0, &th)))
         return rc;
     /* Only has to be there; opened, it is /dev/null. */
-    return devfs_make_node(3 << 24 | 2, 0, 0, 0, 0666, "uart.bluetooth") ? 0 : -2;
+    if (!devfs_make_node(3 << 24 | 2, 0, 0, 0, 0666, "uart.bluetooth"))
+        return -2;
+    return bt_publish();
 }
 
 #ifdef BT_TEST
@@ -244,6 +279,9 @@ static void bt_test(void)
     static struct bt_in in;
     const uint32_t tv[2] = { 9, 0 };
     void *so = 0;
+    struct mach_timespec wait = { 5, 0 };
+    void *me = IOService_waitForService(IOService_nameMatching("bluetooth", 0), &wait);
+    wc_log(me && IORegistryEntry_getProperty(me, "transport-encoding") ? "BT TEST: found by name" : "BT TEST: NOT found by name", 0);
     uint32_t iov[2], msg[7] = { 0, 0, (uint32_t)(uintptr_t)iov, 1, 0, 0, 0 }, n, events = 0, found = 0, le = 0, done = 0;
     const char *name = "com.apple.uart.bluetooth";
     for (int i = 0; name[i]; i++)

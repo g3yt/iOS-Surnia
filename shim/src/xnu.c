@@ -107,7 +107,9 @@ int xnu_stage(struct xnu_stage *st, const uint8_t *kernel, uint32_t ksize, const
         rc = xnu_plan_split(&st->k, split, dsize, rsize, &st->p);
     } else {
         rsize = root ? root->size : 0;
-        rc = xnu_plan(&st->k, m, dsize, rsize, &st->p);
+        rc = rsize || !xnu_has_holeskip(kernel, ksize, &st->k) ? XNU_ENOROOM : xnu_plan_hole(&st->k, m, dsize, &st->p);
+        if (rc)
+            rc = xnu_plan(&st->k, m, dsize, rsize, &st->p);
     }
     if (rc) {
         klog(CON_BAD, "kernel: no room (%d)\n", rc);
@@ -135,7 +137,10 @@ int xnu_stage(struct xnu_stage *st, const uint8_t *kernel, uint32_t ksize, const
          * ends a hang, so the post-mortem's whole-RAM search must only find what
          * this run wrote.
          */
-        fill_phys(p->phys_base, fill, p->mem_size);
+        uint32_t end = p->phys_base + p->mem_size, low = p->hole_size ? p->hole_phys : end;
+        fill_phys(p->phys_base, fill, low - p->phys_base);
+        if (p->hole_size)               /* tzlog, wdog_cpuctx, ramoops: not ours to clear */
+            fill_phys(low + p->hole_size, fill, end - low - p->hole_size);
     }
     if (fill)
         klog(CON_WARN, " filled with %08x in %ums\n", fill, (uint32_t)((timer_us() - tz) / 1000));

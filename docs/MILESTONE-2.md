@@ -60,7 +60,7 @@ Free RAM, read from surnia's stock device trees with `out/dtinfo` (the shim's ow
 
 On hardware, LK reports RAM as two touching 512 MiB banks (0x80000000, 0xA0000000). The shim merges them, so the table above holds. The shim is entered in SVC mode, as the kernel requires (see the M1 results).
 
-The M2 choice is physBase = `0xAF100000`, memSize = `0x10E00000`. This sits below the persistent log at `0xBFF00000`. 270 MiB is more than the iPhone 3GS (256 MiB) ran iOS 6 with. TODO(later): reclaim the 556 MiB hole by patching `_start` to identity-map through a section outside the window.
+The M2 choice is physBase = `0xAF100000`, memSize = `0x10E00000`. This sits below the persistent log at `0xBFF00000`. 270 MiB is more than the iPhone 3GS (256 MiB) ran iOS 6 with. (Since 2026-12-23: 510 MiB from 0xA0000000, docs/FULL-IOS.md "Twice the memory".)
 
 ## Cortex-A9 → Cortex-A53 incompatibilities found so far
 

@@ -104,6 +104,12 @@ static void complete(struct storage_completion *c, IOReturn status, uint64_t byt
 
 /* ---- the worker ---- */
 
+/* For the heartbeat line in ramoops (kext/msmaudio/gpu.c): is a stall the card's? Requests
+ * asked for and done, 512-byte blocks read and written, the time spent on them (256
+ * timer ticks each), and the timer when the one in hand began (0: none). This kext's
+ * slot is full, so the other one does the arithmetic. */
+volatile uint32_t sd_stats[6];
+
 static IOReturn run(struct sdblk *b, struct sd_req *r, int write)
 {
     void *md = r->md;
@@ -182,7 +188,13 @@ static void worker(void *arg, int wait_result)
 
         int write = r->count & 0x80000000u ? 1 : 0;
         r->count &= 0x7FFFFFFFu;
+        uint32_t t0 = (uint32_t)mach_absolute_time() | 1u;
+        sd_stats[5] = t0;
         IOReturn rc = run(b, r, write);
+        sd_stats[5] = 0;
+        sd_stats[4] += ((uint32_t)mach_absolute_time() - t0) >> 8;
+        sd_stats[2 + write] += r->count;
+        sd_stats[1]++;
         struct storage_completion c = r->done;
         uint64_t bytes = rc == kIOReturnSuccess ? (uint64_t)r->count * 512u : 0;
         IOFree(r, sizeof(*r));
@@ -212,6 +224,7 @@ static IOReturn queue(struct sdblk *b, void *md, uint64_t block, uint64_t count,
     r->count = (uint32_t)count | (write ? 0x80000000u : 0);
     r->done = *done;
     lck_mtx_lock(b->s.lock);
+    sd_stats[0]++;
     if (b->s.tail)
         b->s.tail->next = r;
     else

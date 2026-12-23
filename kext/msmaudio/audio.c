@@ -51,12 +51,14 @@ enum {
  * write-combined, for the DMA engine and the HAL's writes to agree without
  * cache maintenance. The kernel clock and the I2S clock come from the same
  * crystal, so the computed timestamps stay locked to the DMA. */
-/* 341 ms. With 8192 frames the HAL, up to 7167 ahead of the DMA, left the eraser
- * 21 ms; its rounds take up to 50, and it wiped sound not yet played (2026-12-22). */
+/* 341 ms: room for a large safety offset and for eraser rounds that come late. */
 #define RING_FRAMES     16384u
 #define RING_BYTES      (RING_FRAMES * BYTES_PER_FRAME)
 #define IO_FRAMES       1024u         /* "io buffer frame size" (512 until H1o: choppy on the slow CPU) */
-#define SAFETY_FRAMES   2048u         /* "output safety offset": 43 ms */
+/* "output safety offset", 128 ms: how late the HAL's thread may run without a gap.
+ * With 2048 (43 ms) sound arrived behind the DMA in 188 pieces of one run
+ * (2026-12-23), its least lead 219 frames; the clock thread here ran up to 59 ms late. */
+#define SAFETY_FRAMES   6144u
 #define STREAM_ID       1u            /* output */
 #define IN_STREAM_ID    2u            /* input: silence. VirtualAudio refuses a "Codec" device
                                        * with no input stream (run A4: "The HAL returned input
@@ -149,7 +151,8 @@ static void scan_ring(struct msmaudio *d)
         return;
     int32_t pos = d->hw ? hw_position() : -1;
     uint32_t peak = 0, written = 0, lead = 0;
-    for (uint32_t i = 0; i < RING_FRAMES * CHANNELS; i++) {
+    /* every 4th frame's left sample: the view is uncached, each read costs 0.1 us and more */
+    for (uint32_t i = 0; i < RING_FRAMES * CHANNELS; i += 4 * CHANNELS) {
         int32_t v = ring[i];
         if (v == RING_MARKER)
             continue;
@@ -266,7 +269,7 @@ static void clock_thread(void *arg, int wait_result)
     uint32_t gen = d->gen;
     struct zero_ts *ts = status_block(d);
     uint64_t n = 0;
-    uint32_t tick = 0;
+    uint32_t tick = 0, slept_us = 0;
     uint32_t lines = 0;
     int dma = d->hw && d->ring_wc;
     int32_t last_pos = dma ? hw_position() : 0;
@@ -284,6 +287,8 @@ static void clock_thread(void *arg, int wait_result)
         tick_t = now;
         if (ns_tick / 1000u > d->tick_max)
             d->tick_max = (uint32_t)(ns_tick / 1000u);
+        if (tick > 1 && ns_tick > 30000000u)
+            watch_late("sound clock", (uint32_t)(ns_tick / 1000u), slept_us);
         if (dma) {
             int32_t pos = hw_position();
             if (pos >= 0 && (uint32_t)pos < RING_BYTES) {
@@ -329,7 +334,10 @@ static void clock_thread(void *arg, int wait_result)
             line_bytes = total;
             line_t = now;
         }
+        uint64_t s0 = mach_absolute_time(), ns_slept;
         IOSleep(20);
+        absolutetime_to_nanoseconds(mach_absolute_time() - s0, &ns_slept);
+        slept_us = (uint32_t)(ns_slept / 1000u);
     }
     os_release(d);
     thread_terminate(current_thread());

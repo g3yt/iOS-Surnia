@@ -418,7 +418,7 @@ static int controller_init(struct sdhc *h)
     hw8(h, SDHCI_HOST_CONTROL, 0);                     /* 1-bit, normal speed, no DMA */
     hw8(h, SDHCI_POWER_CONTROL, PWR_300 | PWR_ON);
     if (!(pwr_ack(h, 100000) & 0x2u))
-        LOG(h, "no bus-on power request seen (PWRCTL %x); going on", cr32(h, CORE_PWRCTL_STATUS));
+        LOG(h, "no bus-on power request (PWRCTL %x)", cr32(h, CORE_PWRCTL_STATUS));
     /* Bus and I/O requests can come one after the other: answer them all. */
     while (pwr_ack(h, 5000))
         ;
@@ -529,7 +529,7 @@ static int sd_init(struct sdhc *h)
         IOSleep(10);
     }
     if (!(ocr & (1u << 31))) {
-        LOG(h, "SD card did not leave busy (ACMD41 OCR %08x, CMD8 %s)", ocr, v2 ? "ok" : "no answer");
+        LOG(h, "SD card stays busy (ACMD41 OCR %08x, CMD8 %s)", ocr, v2 ? "ok" : "no answer");
         return -1;
     }
     h->mmc = 0;
@@ -559,7 +559,7 @@ static int sd_init(struct sdhc *h)
         !cmd(h, 6, 2, SD_RSP_R1, &r, DIR_NONE, 0, 0))
         set_bus_width(h, 4);
     else {
-        LOG(h, "4-bit bus refused; staying 1-bit");
+        LOG(h, "4-bit bus refused");
         set_bus_width(h, 1);
     }
     h->sectors = sd_csd_sectors(h->csd, 0);

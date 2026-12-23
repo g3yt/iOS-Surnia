@@ -717,5 +717,6 @@ nobody emptied it: zeros left there were written over the picture later.
 patches/10B329-n94.kpatch now leaves the limit at 0 (off), so every buffer is cleaned
 by address, which reaches L2. tests/kcache/run.py runs the kernel's own code for it
 (set-up, then the question) and finds the whole cache never chosen; without the patch
-it is, from 512 KB. Safari's picture is still to be judged: in the first run with
-this patch it could not work for another reason (docs/FULL-IOS.md, "Cydia's stash").
+it is, from 512 KB. On the phone (`make LAT=2`, 2026-12-23: 2.9 MB write-combined buffers on
+both cores) 11 million stale lines without the patch, none in 5277 buffers with it, at the
+same speed. Safari "seems to work well" (user, 2026-12-23).

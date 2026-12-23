@@ -52,6 +52,7 @@ struct xnu_plan {
     uint32_t args_phys;
     uint32_t top;                 /* topOfKernelData */
     uint32_t pram_phys, pram_size; /* /pram: panic RAM, just above the kernel's memory */
+    uint32_t hole_phys, hole_size; /* inside its memory, never its own (xnu_plan_hole); 0 size = none */
 };
 
 /*
@@ -75,6 +76,21 @@ struct xnu_plan {
  */
 int xnu_plan(const struct macho_image *k, const struct memmap *m, uint32_t dt_size,
              uint32_t rd_size, struct xnu_plan *p);
+
+/*
+ * The big window: 0xA0000000 to the end of the highest free range (510 MB on
+ * surnia, as much as an iPhone 4S has), over the reserved piece that limits
+ * xnu_plan to 270. The kernel must carry patches/hooks/holeskip.s, which keeps those
+ * pages out of its free memory; the addresses here and there are the same. It starts
+ * at 0x80000000 + memSize or above, so the identity section is outside the window.
+ */
+#define XNU_BIG_BASE 0xA0000000u
+#define XNU_HOLE     0xAEFF1000u
+#define XNU_HOLE_END 0xAF080000u
+/* 1 if the kernel steps over XNU_HOLE (both page functions go to the hook). */
+int xnu_has_holeskip(const uint8_t *kernel, uint32_t ksize, const struct macho_image *k);
+/* XNU_ENOROOM when anything but the hole is reserved in the window. */
+int xnu_plan_hole(const struct macho_image *k, const struct memmap *m, uint32_t dt_size, struct xnu_plan *p);
 
 /*
  * Split layout, for a root filesystem RAM disk too big for one free range

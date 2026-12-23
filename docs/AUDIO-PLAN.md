@@ -780,11 +780,23 @@ under 5, 25 and 100 ms with sound on both sides, the longest, the pieces that ar
 just behind the DMA (iOS late; none with gaps means it skipped its turn), and the
 eraser's own longest round. Not yet run.
 
-## 2026-12-22: the eraser wiped sound that was still to be played
+## 2026-12-23: sound arrives late (and a wrong explanation withdrawn)
 
-The gap counter's first run: up to 10 gaps in a run (longest 18 ms), and 45 to 202 "late
-pieces". The HAL writes up to 7167 frames ahead of the DMA; in a ring of 8192 its sound
-for the next pass then begins 1025 frames (21 ms) behind the DMA, where the eraser cleans.
-The eraser's rounds took up to 50 ms, so it cleaned new sound too. The late pieces were
-that sound, not late writes. The ring is now 16384 frames (341 ms), which leaves 190 ms.
-Not yet heard on the phone.
+The gap counter's first run gave up to 10 gaps and 45 to 202 "late pieces". I took the HAL
+to write up to 7167 frames ahead of the DMA, so that the eraser wiped new sound in a ring
+of 8192, and doubled the ring. **That was wrong:** "7167" was the measurement's own limit
+(ring - 1025), and with 16384 frames it read 15359, again the limit. The sound was no
+better (user: "super choppy").
+
+What the run of 2026-12-23 shows: the HAL's least lead was 219-831 frames, 188 pieces were
+written after the DMA had passed, and this driver's own 20 ms clock thread, real-time
+too, ran up to 48-59 ms late. So threads that must run on time do not.
+
+`make LAT=1` (msmsd=0, no programs running): the same thread is never more than 0.9 ms late,
+alone or beside three spinning kernel threads. The scheduler and the timer are fine; it
+takes real iOS to delay them. The strongest suspect is memory (docs/FULL-IOS.md, "Twice the
+memory"): mediaserverd alone had 1263 pages read back from the card.
+
+Changed, not yet heard on the phone: iOS has 510 MB; the safety offset is 6144 frames
+(128 ms) instead of 2048; the ring scan reads a quarter as much. When the clock thread is
+over 10 ms late, ramoops gets "LATE:" lines: where both cores were in their last ticks.

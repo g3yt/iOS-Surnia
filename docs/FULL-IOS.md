@@ -80,3 +80,32 @@ Cause unknown. The core watch now also writes the kernel calls such a core was i
 
 tools/android/hfsget.py now reads the whole card (tools/android/rdat.c): Android's dd stops
 at 2 GB, and files past that came out empty.
+
+The stash fix worked: on 2026-12-23 Safari and Weather ran.
+
+## Pictures for the tall screen (2026-12-23, not yet tried on the phone)
+
+A 4S root has no "-568h" pictures, and iOS then draws nothing: Notification Center and
+the folder/app switcher were see-through (BulletinListLinen, FolderSwitcherBG), Weather's
+cards black (day-glass, night-glass). tools/tallapps.py makes them from the 4S's own.
+Weather's tall layout has the days 236 pixels lower, so its card is redrawn, not stretched.
+
+## Twice the memory (2026-12-23)
+
+iOS had 270 MB of the phone's 1 GB. An iPhone 4S has 512. iOS's own stack report of the
+run in which Cydia "locked up" the phone lists 1140 free pages (4.5 MB) and 24 012 page-ins
+in its first 140 s: programs thrown out of memory and read again from the card. The lockup came as
+Cydia opened. The kernel, both cores and Wi-Fi went on, touches still drew at 561 s, but from
+about 520 s nothing else did, and surniamon and syslogd stopped writing to the card.
+That fits running out of memory; it is not proven.
+
+- **Why 270:** the kernel needs one unbroken range starting at 0x80000000 + its size or above. Only
+  0xaeff1000-0xaf080000 (tzlog, wdog_cpuctx, memreserve) was in the way of 0xa0000000.
+- **Now:** patches/hooks/holeskip.s makes the kernel step over those 143 pages as it takes
+  its free pages, and the shim gives it 0xa0000000-0xbfe00000 (xnu_plan_hole). The
+  graphics pool stays at 0x90000000-0xa0000000. A kernel without the hook gets the old layout.
+- **Test:** `make LAT=3` with msmsd=0. 355 MB taken at once, 90 880 pages between
+  0xa050b000 and 0xb827d000, none in the hole, each read back with its own mark, 0 bad. 123 631
+  pages (483 MB) free before programs start. Not yet run with the card and iOS's programs.
+- Each heartbeat in ramoops now has a second line: free pages, and the card's
+  requests, amounts and time ("[free ... sd ...]"). A stall shows whose it is.

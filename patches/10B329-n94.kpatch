@@ -917,3 +917,42 @@
 0x8007ddc4 e585e02c e3e00000  str lr, [r5, #44] -> mvn r0, #0
 0x8007ddc8 e5920000 e585002c  ldr r0, [r2] -> str r0, [r5, #44]
 0x8007ddd0 e5850028 e320f000  str r0, [r5, #40] -> nop
+# Checked in the lab 2026-12-23 (LAT=2, 2.9 MB write-combined buffers on both cores):
+# 11 million stale lines without these three words, none in 5277 buffers with them, and
+# as many buffers a second. (Cleaning the L2 by set and way as well would keep the
+# whole-cache way, but A53 r0p0 has errata there and there is nothing to gain.)
+
+# The by-address loops count (length - 1) >> 5 lines down to below 0; for length 0
+# that was 4 GB (the freeze of 2026-12-22 came from such a call of ours). An
+# arithmetic shift makes it one line.
+0x8007c470 e1a012a1 e1a012c1  lsr r1, r1, #5 -> asr
+0x8007c4b0 e1a012a1 e1a012c1  lsr r1, r1, #5 -> asr
+0x8007c530 e1a012a1 e1a012c1  lsr r1, r1, #5 -> asr
+0x8007c55c e1a012a1 e1a012c1  lsr r1, r1, #5 -> asr
+0x8007c5d8 e1a012a1 e1a012c1  lsr r1, r1, #5 -> asr
+
+# --- 510 MB for iOS instead of 270 (2026-12-23) ----------------------------------
+# iOS ran in 270 MB, an iPhone 4S has 512: with a few apps used it had 1140 free
+# pages, threw program pages away and read them again from the card (24000 page-ins
+# in 140 s): late sound, long stalls, Cydia. pmap_next_page and its twin now step over
+# the reserved piece in the way. Source patches/hooks/holeskip.s (words from
+# tools/hookasm.py patches/hooks/holeskip.s 0x80083b00); the shim's xnu_plan_hole
+# picks the window when it finds these.
+0x80077e08 52fcf248 be7af00b  pmap_next_page: movw r2 -> b.w next_page (0x80083b00)
+0x80077e40 52c4f248 be5ef00b  its twin: movw r2 -> b.w next_page
+0x80083b00 00000000 62d8f648
+0x80083b04 00000000 0232f2c8
+0x80083b08 00000000 f2416813
+0x80083b0c 00000000 f6ca0100
+0x80083b10 00000000 1a5961ff
+0x80083b14 00000000 2f0ff5b1
+0x80083b18 00000000 2300d202
+0x80083b1c 00000000 7308f6ca
+0x80083b20 00000000 6190f648
+0x80083b24 00000000 0132f2c8
+0x80083b28 00000000 428b6809
+0x80083b2c 00000000 0b19d206
+0x80083b30 00000000 f5036001
+0x80083b34 00000000 60135380
+0x80083b38 00000000 47702001
+0x80083b3c 00000000 47702000

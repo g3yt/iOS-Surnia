@@ -79,6 +79,76 @@ int xnu_plan(const struct macho_image *k, const struct memmap *m, uint32_t dt_si
     return 0;
 }
 
+static int kernel_word(const uint8_t *kernel, uint32_t ksize, const struct macho_image *k, uint32_t va, uint32_t want)
+{
+    for (uint32_t i = 0; i < k->nseg; i++) {
+        const struct macho_seg *s = &k->seg[i];
+        if (va < s->vmaddr || va - s->vmaddr >= s->filesize || s->filesize - (va - s->vmaddr) < 4)
+            continue;
+        uint32_t o = s->fileoff + (va - s->vmaddr);
+        return o + 4 <= ksize && ld_le32(kernel + o) == want;
+    }
+    return 0;
+}
+
+int xnu_has_holeskip(const uint8_t *kernel, uint32_t ksize, const struct macho_image *k)
+{
+    return kernel_word(kernel, ksize, k, 0x80077e08u, 0xbe7af00bu) &&      /* b.w 0x80083b00 */
+           kernel_word(kernel, ksize, k, 0x80077e40u, 0xbe5ef00bu) &&      /* b.w 0x80083b00 */
+           kernel_word(kernel, ksize, k, 0x80083b08u, 0xf2416813u) &&      /* ldr r3, [r2]; movw r1, #0x1000 */
+           kernel_word(kernel, ksize, k, 0x80083b0cu, 0xf6ca0100u);        /* ...; movt r1, #0xaeff */
+}
+
+struct end_of {
+    uint64_t at, end;
+};
+
+static void find_end(void *ctx, uint64_t base, uint64_t size)
+{
+    struct end_of *e = ctx;
+    if (base <= e->at && e->at < base + size)
+        e->end = base + size;
+}
+
+int xnu_plan_hole(const struct macho_image *k, const struct memmap *m, uint32_t dt_size, struct xnu_plan *p)
+{
+    k_memset(p, 0, sizeof(*p));
+    uint32_t virt_base = k->vm_lo & ~(XNU_SECTION - 1);
+    if (k->entry < k->vm_lo || k->entry >= k->vm_hi)
+        return XNU_EIMAGE;
+    struct end_of e = { XNU_HOLE_END, 0 };
+    memmap_free_ranges(m, XNU_PAGE, find_end, &e);
+    if (e.end > 0x100000000ull)
+        e.end = 0x100000000ull;
+    uint32_t end = (uint32_t)(e.end & ~(uint64_t)(XNU_SECTION - 1));
+    if (e.end < XNU_HOLE_END + (uint64_t)XNU_SECTION || !memmap_in_ram(m, XNU_BIG_BASE, end - XNU_BIG_BASE) ||
+        memmap_overlap(m, XNU_BIG_BASE, XNU_HOLE - XNU_BIG_BASE) >= 0)
+        return XNU_ENOROOM;
+    uint32_t span = align_up(k->vm_hi - virt_base, XNU_PAGE);
+    uint32_t mem = end - XNU_BIG_BASE - XNU_PRAM_SIZE;
+    /* the identity section outside [virtBase, virtBase + memSize), as in consider() */
+    if (((XNU_BIG_BASE + (k->entry - virt_base)) & ~(XNU_SECTION - 1)) - virt_base < mem)
+        return XNU_ENOROOM;
+    p->virt_base = virt_base;
+    p->phys_base = XNU_BIG_BASE;
+    p->mem_size = mem;
+    p->pram_phys = XNU_BIG_BASE + mem;
+    p->pram_size = XNU_PRAM_SIZE;
+    p->entry_phys = xnu_phys(p, k->entry);
+    p->kernel_end = p->phys_base + span;
+    p->dt_phys = p->kernel_end;
+    p->dt_size = dt_size;
+    p->rd_phys = align_up(p->dt_phys + dt_size, XNU_PAGE);
+    p->args_phys = p->rd_phys;
+    p->top = p->args_phys + XNU_PAGE;
+    p->hole_phys = XNU_HOLE;
+    p->hole_size = XNU_HOLE_END - XNU_HOLE;
+    /* everything the kernel takes before it hands out pages one by one stays below the hole */
+    if ((uint64_t)p->top + XNU_TABLES_SIZE + XNU_MIN_FREE > XNU_HOLE)
+        return XNU_ENOROOM;
+    return 0;
+}
+
 /*
  * _start (10B329, 0x80086228): lsr r7, pc, #20; add r5, r4, r7, lsl #2;
  * lsl r7, r7, #20; orr fp, r7, r6; then str fp, [r5] (stock) or a nop
@@ -866,8 +936,12 @@ void xnu_pm_scan(const struct xnu_record *r, const uint8_t *mem, const uint8_t *
     if ((uintptr_t)mem & 3u)
         return;
     const volatile uint32_t *wp = (const volatile uint32_t *)(const void *)mem;
+    /* the hole of xnu_plan_hole is not the kernel's (tzlog is TrustZone's) */
+    uint32_t hole = r->phys_base < XNU_HOLE && XNU_HOLE - r->phys_base < size ? XNU_HOLE - r->phys_base : size;
     for (uint32_t off = size; off >= 4;) {
         off -= 4;
+        if (off >= hole && off < hole + (XNU_HOLE_END - XNU_HOLE))
+            off = hole - 4u;
         if (progress && !(off & 0xFFFFFFu))
             progress(size - off, size);
         uint32_t v = wp[off >> 2];

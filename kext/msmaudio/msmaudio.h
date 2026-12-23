@@ -34,6 +34,7 @@ uint32_t gpu_port_cfg(uint32_t cfg);
 void gpu_port_clocks(uint32_t khz[3]);
 uint32_t gpu_port_gating(uint32_t v);
 void gpu_ramlog(const char *s);
+void watch_late(const char *who, uint32_t us, uint32_t slept);   /* watch.c */
 void gpu_recorder_start(void);
 void gpu_reg_dump(void);
 void gpu_lab_start(void);   /* LAB=1 builds: gpulab.c */

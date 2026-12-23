@@ -859,6 +859,7 @@ void gpu_ramlog(const char *s)
  * kernel was still running.
  */
 int spmi_read(uint8_t sid, uint16_t addr, uint8_t *val);        /* kext/msmfb */
+extern volatile uint32_t sd_stats[6];                           /* the same: sdblk.c */
 #define KMSGBUF ((volatile uint32_t *)0x802e8ef8u)   /* magic, size, write index, read index, buffer */
 #include "watch.c"
 /*
@@ -931,6 +932,12 @@ static void recorder(void *arg, int wr)
                      (uint32_t)(ns / 1000000u), h.seqno, gpu_hw_retired(), h.up ? h.gpu[RBBM_STATUS] : 0,
                      R(BIMC_GPU_RCGR + 4), cx, mx, apc);
             gpu_ramlog(out);
+            /* iOS's free pages, the card's requests (asked/done), KB read and written,
+             * ms spent, and how long the one in hand has taken (kext/msmfb/sdblk.c) */
+            uint32_t t0 = sd_stats[5], now = (uint32_t)mach_absolute_time();     /* 19.2 MHz */
+            snprintf(out, sizeof out, "[free %u sd %u/%u r %u w %u KB busy %u now %u]\n", *(volatile uint32_t *)0x80326304u,
+                     sd_stats[0], sd_stats[1], sd_stats[2] / 2u, sd_stats[3] / 2u, sd_stats[4] / 75u, t0 ? (now - t0) / 19200u : 0);
+            gpu_ramlog(out);
             gpu_hang_check();
 #ifdef REC_REBOOT               /* seconds: a test build that comes back to fastboot by itself */
             if (ns / 1000000000u >= REC_REBOOT) {
@@ -952,6 +959,10 @@ static void recorder(void *arg, int wr)
 #include "stress.c"
 #endif
 
+#ifdef LAT
+#include "lat.c"
+#endif
+
 #ifdef GSTRESS
 #include "gpustress.c"
 #endif
@@ -966,6 +977,9 @@ void gpu_recorder_start(void)
     kernel_thread_start(recorder, 0, &th);
 #ifdef STRESS
     st_start();
+#endif
+#ifdef LAT
+    lat_start();
 #endif
 #ifdef GSTRESS
     gs_start();
