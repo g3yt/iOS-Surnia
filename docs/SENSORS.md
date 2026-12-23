@@ -9,7 +9,10 @@ Second run: the light sensor works (0 to 33000 lux followed the hand and the
 lamp). The microphone records, but 18 dB too low: raised. Proximity was never
 switched on: `Placement` was missing from the service, because the base class's
 handleStart publishes it and ran before the driver knew which sensor it was.
-Fixed, not run yet. The headphones were not tried.
+Fixed, not run yet.
+
+Third run: the speaker's loudness is good; iOS shows the headphones and their
+volume works.
 
 `org.surnia.driver.MSMIO` is the third kext. It takes AppleVXE380's slot
 (0x80c42000, 0x6f000 bytes).
@@ -95,7 +98,7 @@ On this board (Styx, 0x46/0x8300: dt13 of the stock table) the sensor hub
 watches the jack; the FSA8500 switch of other Motorolas is disabled in the
 device tree. While the hub reports a plug, the PM8916 headphone amplifiers play
 (left RX1, right RX2) and the speaker's is off. iOS is
-told since the second build (not run yet): the "Codec" device has a toggle of
+told: the "Codec" device has a toggle of
 class 'jack' (output, element 0) and a volume on element 1, from which
 VirtualAudio makes its headphone port, and `audio_jack` sends CoreAudio the
 message ('cval', control ID, value) at each change. The level then follows the

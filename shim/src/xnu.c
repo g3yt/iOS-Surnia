@@ -547,6 +547,34 @@ static void show_frames(const struct xnu_pm_frame *frames, uint32_t nframe)
     }
 }
 
+/* Where iOS's cores were at their last timer ticks (kext/msmaudio/watch.c leaves them in
+ * its own data). The last entry of a core that hung is at most 10 ms before the end. */
+static void show_ticks(const struct xnu_record *rec, const uint8_t *mem)
+{
+    const uint32_t from = 0x00ae9000u, to = 0x00b01000u;    /* the audio kext, from the kernel's 0x80000000 */
+    for (uint32_t o = from; to <= rec->mem_size && o + 64 + 2 * 16 * 32 <= to; o += 64) {
+        const uint8_t *p = mem + o;
+        if (ld_le32(p) != 0x4b434954u || ld_le32(p + 4) != 0x53574f48u)
+            continue;
+        for (uint32_t c = 0; c < 2; c++) {
+            const uint8_t *t = p + 64 + c * 16 * 32;
+            uint32_t last = 0;
+            for (uint32_t i = 1; i < 16; i++)
+                if (ld_le32(t + 32 * i) >= ld_le32(t + 32 * last) && !(last == 0 && i > 1 && ld_le32(t + 32 * i) == ld_le32(t)))
+                    last = i;
+            for (uint32_t k = 0; k < 16; k++) {             /* oldest first */
+                const uint8_t *e = t + 32 * ((last + 1 + k) & 15u);
+                if (ld_le32(e))
+                    klog(CON_DIM, "tick cpu%u %u ms pc %08x lr %08x cpsr %08x thr %08x pend %x act %x tval %d\n", c,
+                         ld_le32(e), ld_le32(e + 4), ld_le32(e + 16), ld_le32(e + 8), ld_le32(e + 12), ld_le32(e + 20),
+                         ld_le32(e + 24), (int)ld_le32(e + 28));
+            }
+        }
+        return;
+    }
+    klog(CON_DIM, " no tick record\n");
+}
+
 int xnu_postmortem(volatile struct xnu_record *r, const uint8_t *kernel, uint32_t ksize, const uint32_t *peek)
 {
     static char text[4200];
@@ -577,6 +605,7 @@ int xnu_postmortem(volatile struct xnu_record *r, const uint8_t *kernel, uint32_
     if (!pm.msgbuf_found) {
         klog(CON_BAD, " no msgbuf found\n");
         show_pram(&rec);
+    show_ticks(&rec, mem);
         show_peeks(&rec, mem, peek);
         show_procs(&rec, mem, kernel, ksize);
         show_frames(sc->frame, sc->nframe);
@@ -598,6 +627,7 @@ int xnu_postmortem(volatile struct xnu_record *r, const uint8_t *kernel, uint32_
         klog(CON_TITLE, "-- end --\n");
     }
     show_pram(&rec);
+    show_ticks(&rec, mem);
     show_peeks(&rec, mem, peek);
     show_procs(&rec, mem, kernel, ksize);
     show_frames(sc->frame, sc->nframe);

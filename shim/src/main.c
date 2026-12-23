@@ -778,6 +778,59 @@ static void cached_off(void)
     klog(CON_DIM, "mmu off\n");
 }
 
+/* ---------------- the crash record, kept for the Mac ---------------- */
+
+/* What the post-mortem found used to be on the screen only, and starting Android to read
+ * the kernel's log then overwrote it (2026-12-23). It goes to the end of that log now: the
+ * console buffer of Android's ramoops (kext/msmaudio/gpu.c, gpu_ramlog, writes the same). */
+#define RL_PHYS 0xaf020000u
+#define RL_CAP  (0x40000u - 12u)
+static void ramoops_add(const volatile uint8_t *s, uint32_t n)
+{
+    volatile uint32_t *hdr = (volatile uint32_t *)RL_PHYS;
+    volatile uint8_t *d = (volatile uint8_t *)(hdr + 3);
+    uint32_t at = hdr[1], size = hdr[2];
+    if (hdr[0] != 0x43474244u || at >= RL_CAP || size > RL_CAP) {
+        hdr[0] = 0x43474244u;
+        at = size = 0;
+    }
+    while (n--) {
+        d[at] = *s++;
+        at = at + 1u < RL_CAP ? at + 1u : 0;
+        if (size < RL_CAP)
+            size++;
+    }
+    hdr[1] = at;
+    hdr[2] = size;
+}
+
+static void keep_postmortem(uint32_t head)
+{
+    static const char a[] = "\n[shim: post-mortem]\n", b[] = "\n[shim: panic log]\n", z[] = "\n[shim: end]\n";
+    uint32_t cap = plog.cur->capacity, end = plog.cur->head, n;
+    ramoops_add((const volatile uint8_t *)a, sizeof(a) - 1);
+    for (; head < end; head += n) {
+        uint32_t at = head % cap;
+        n = end - head < cap - at ? end - head : cap - at;
+        ramoops_add(plog.cur_data + at, n);
+    }
+    const char *p = xnu_panic_log(&n);
+    if (p) {
+        ramoops_add((const volatile uint8_t *)b, sizeof(b) - 1);
+        ramoops_add((const volatile uint8_t *)p, n);
+    }
+    ramoops_add((const volatile uint8_t *)z, sizeof(z) - 1);
+}
+
+/* Why the PMIC last came on and went off (PM8916 PON): tells a crash from a power cut. */
+static void show_pon(void)
+{
+    uint8_t v[7] = { 0 };
+    for (uint32_t i = 0; i < 7; i++)
+        spmi_read(0, (uint16_t)(0x808u + i), &v[i]);
+    klog(CON_DIM, "pmic: on %02x, warm %02x %02x, off %02x %02x, soft %02x\n", v[0], v[2], v[3], v[4], v[5], v[6]);
+}
+
 /* ---------------- milestone 2: the kernel ---------------- */
 
 static void boot_xnu(void)
@@ -1125,9 +1178,13 @@ void shim_main(const struct boot_entry *be)
     setup_display();
     show_previous_log();
     /* Before anything is loaded over the last kernel's memory. */
+    uint32_t pm_head = plog.cur->head;
+    show_pon();
     cached_on();
     int pm = xnu_postmortem(XREC, have_kernel ? kernel_ent.data : 0, have_kernel ? kernel_ent.size : 0, cfg.peek);
     cached_off();
+    if (pm)
+        keep_postmortem(pm_head);
     int wdt_ok = watchdog_verdict();
     int parked = smp_probe(cfg.cpus);
     if (cfg.cpus > 1)

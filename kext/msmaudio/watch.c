@@ -19,8 +19,13 @@ static struct {
     void *rec;
 } wd;
 
-/* Where each core was at its last 16 ticks (every 10 ms, or an IPI). */
-static struct wd_trace { uint32_t ms, pc, cpsr, thread; } wd_tr[2][16];
+/* Where each core was at its last 16 ticks (every 10 ms, or an IPI). Each entry is
+ * written through to RAM: after a reset the shim finds the block by its first two words
+ * (shim/src/xnu.c, show_ticks) and copies it into ramoops. */
+struct wd_trace { uint32_t ms, pc, cpsr, thread, lr, pend, act, tval; };
+static struct { uint32_t magic[2], pad[14]; struct wd_trace t[2][16]; } wd_keep
+    __attribute__((aligned(64))) = { .magic = { 0x4b434954u, 0x53574f48u } };     /* "TICKHOWS" */
+#define wd_tr wd_keep.t
 
 static uint32_t wd_ms(void)
 {
@@ -146,6 +151,11 @@ static void watch_tick(const uint32_t *state)
     t->pc = wd.c[me].pc;
     t->cpsr = wd.c[me].cpsr;
     t->thread = wd.c[me].thread;
+    t->lr = wd.c[me].lr;
+    t->pend = wd.c[me].pend;
+    t->act = wd.c[me].act;
+    t->tval = wd.c[me].tval;
+    __asm__ volatile("mcr p15, 0, %0, c7, c10, 1\n\tdsb sy" :: "r"(t) : "memory");    /* DCCMVAC */
     wd.c[me].n++;
 #if defined(GSTRESS) || defined(LAT) || (defined(WCN) && !defined(WIFI))
     gs_rescue(now, wd.c[o].n ? wd.c[o].ms : now);

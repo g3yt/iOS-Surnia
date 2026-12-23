@@ -1383,3 +1383,17 @@ core 1 was released to the reset page af100000 and reached
 cpu_machine_init (MPIDR 80000001), and iOS ran on both cores for the
 whole ~2.5 min log without a panic. Cores 2 and 3 stay parked in the pen
 (the N94 kernel is 2-core).
+
+## Reading a crash without a photo (2026-12-23)
+
+`out/postmortem.img` (shim with `payload/config-pm`: no kernel start, back to
+fastboot after 25 s) copies its whole post-mortem into Android's ramoops: PMIC
+on/off reasons, the panic log from /pram, and the last 16 timer ticks of each
+core (kext/msmaudio/watch.c writes them through to RAM). Then boot
+`out/android-debug.img` and read console-ramoops from "[shim: post-mortem]" on.
+Always in this order: Android overwrites the memory all of this comes from.
+Checked with a storage-free image (msmsd=0) that reset itself at 95 s.
+
+Open: Geometry Dash, an online level, 332 s after boot, full iOS: both cores
+stopped within 2 s, no panic text in the kernel log, no WATCH report; 63 MB
+free, GPU idle at the last heartbeat. The record in /pram was lost.
