@@ -52,7 +52,7 @@ static int wl_test_address(void)
         e[12] = 8;
         e[13] = 0;
         uint32_t n = 14 + wlan_dhcp_discover(e + 14, wl_link.self, wl_test_xid, k & 1);
-        if (mbuf_allocpacket(1, 1016, 0, &m))
+        if (mbuf_allocpacket(0, 1016, 0, &m))
             return -31;
         uint8_t *p = (uint8_t *)mbuf_data(m);
         for (uint32_t i = 0; i < n; i++)
