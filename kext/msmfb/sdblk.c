@@ -147,6 +147,64 @@ static void set_strings(struct sdblk *b)
     snprintf(b->s.info, sizeof(b->s.info), "MSM8916 sdhc_%d, mid %02x", b->s.slot, h->id.mid);
 }
 
+#ifdef SDTEST
+/* Reads only (make SDTEST=1): the same 32 MB four times, 25 and 50 MHz, by hand and by
+ * DMA. The sums must agree. */
+static void sd_test(struct sdblk *b)
+{
+    for (int pass = 0; pass < 6; pass++) {
+        struct sdhc *h = &b->s.h;
+        uint32_t phys = h->dma_phys, sum = 0, bad = 0;
+        if (pass & 1)
+            h->dma_phys = 0;                           /* by hand */
+        uint64_t t0 = mach_absolute_time();
+        for (uint32_t at = 0; at < 65536u; at += BOUNCE_BLOCKS) {
+            if (sdhc_read(h, 4096u + at, BOUNCE_BLOCKS, b->s.bounce))
+                bad++;
+            for (uint32_t i = 0; i < BOUNCE_BYTES / 4u; i++)
+                sum = (sum << 1 | sum >> 31) ^ ((uint32_t *)(void *)b->s.bounce)[i];
+        }
+        uint32_t ms = (uint32_t)((mach_absolute_time() - t0) / 19200u);
+        h->dma_phys = phys;
+        LOG(b, "TEST %s %u kHz: 32 MB in %u ms, sum %08x, %u failed", pass & 1 ? "PIO" : "DMA", h->clock / 1000u, ms, sum, bad);
+    }
+    /* Writes, in the gap between the card's MBR and its partition (which begins at
+     * block 2048): blocks 1024-1151, put back at the end. Every length matters little;
+     * the ways of writing and reading must agree. */
+    struct sdhc *h = &b->s.h;
+    uint32_t phys = h->dma_phys, *w = (uint32_t *)(void *)b->s.bounce, bad = 0, err = 0;
+    uint32_t *old = IOMalloc(BOUNCE_BYTES);
+    if (!old || sdhc_read(h, 1024u, BOUNCE_BLOCKS, w))
+        return;
+    for (uint32_t i = 0; i < BOUNCE_BYTES / 4u; i++)
+        old[i] = w[i];
+    uint64_t t0 = mach_absolute_time();
+    for (uint32_t pass = 0; pass < 64u; pass++) {
+        uint32_t n = pass & 4u ? 1u + pass : BOUNCE_BLOCKS;
+        for (uint32_t i = 0; i < n * 128u; i++)
+            w[i] = (i * 2654435761u) ^ (pass * 0x01010101u);
+        h->dma_phys = pass & 1u ? 0 : phys;
+        err += sdhc_write(h, 1024u, n, w) != 0;
+        for (uint32_t i = 0; i < n * 128u; i++)
+            w[i] = 0x55555555u;
+        h->dma_phys = pass & 2u ? 0 : phys;
+        err += sdhc_read(h, 1024u, n, w) != 0;
+        for (uint32_t i = 0; i < n * 128u; i++)
+            bad += w[i] != ((i * 2654435761u) ^ (pass * 0x01010101u));
+    }
+    uint32_t ms = (uint32_t)((mach_absolute_time() - t0) / 19200u);
+    h->dma_phys = phys;
+    for (uint32_t i = 0; i < BOUNCE_BYTES / 4u; i++)
+        w[i] = old[i];
+    err += sdhc_write(h, 1024u, BOUNCE_BLOCKS, w) != 0;
+    err += sdhc_read(h, 1024u, BOUNCE_BLOCKS, w) != 0;
+    uint32_t back = 0;
+    for (uint32_t i = 0; i < BOUNCE_BYTES / 4u; i++)
+        back += w[i] != old[i];
+    LOG(b, "TEST writes: 64 in %u ms, %u errors, %u wrong words; put back with %u wrong", ms, err, bad, back);
+}
+#endif
+
 static void worker(void *arg, int wait_result)
 {
     struct sdblk *b = arg;
@@ -170,6 +228,10 @@ static void worker(void *arg, int wait_result)
         thread_terminate(current_thread());
         return;
     }
+#ifdef SDTEST
+    sd_test(b);                                        /* never published: nothing can be mounted or written */
+    return;
+#endif
     set_strings(b);
     IORegistryEntry_setPropertyNum(b, "msm-sectors", b->s.h.sectors, 64);
     IORegistryEntry_setPropertyNum(b, "msm-bus-width", b->s.h.bus_width, 32);
@@ -337,7 +399,12 @@ static int sd_start(struct sdblk *b, void *provider)
         return 0;
     }
     b->s.lock = IOLockAlloc();
-    b->s.bounce = IOMalloc(BOUNCE_BYTES);
+    b->s.bounce = IOMallocContiguous(BOUNCE_BYTES + 4096u, 4096u, &b->s.h.dma_phys);
+    if (b->s.bounce) {
+        b->s.h.dma_va = b->s.bounce;
+        b->s.h.desc = (uint32_t *)(void *)(b->s.bounce + BOUNCE_BYTES);
+        b->s.h.desc_phys = b->s.h.dma_phys + BOUNCE_BYTES;
+    }
     void *thread = 0;
     if (!b->s.lock || !b->s.bounce || kernel_thread_start(worker, b, &thread) != 0) {
         LOG(b, "cannot start the worker thread");
@@ -373,7 +440,7 @@ static void sd_free(struct sdblk *b)
 {
     /* Reached only when start failed: a started worker holds a reference. */
     if (b->s.bounce)
-        IOFree(b->s.bounce, BOUNCE_BYTES);
+        IOFreeContiguous(b->s.bounce, BOUNCE_BYTES + 4096u);
     if (b->s.lock)
         IOLockFree(b->s.lock);
     IOService_free(b);

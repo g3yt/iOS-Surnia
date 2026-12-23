@@ -53,8 +53,9 @@ int wcnss_stage(uint32_t payload_base, uint32_t payload_size)
     struct payload_entry e;
     struct wcn_plan p;
     writel(0, WCN_STAGED);
+    /* The CRCs were checked by load_payload, with the cache on. */
     if (!payload_size || payload_open(&pl, (const void *)(uintptr_t)payload_base, payload_size) ||
-        payload_find(&pl, "wcnss.mdt", &e))
+        payload_lookup(&pl, "wcnss.mdt", &e))
         return -1;
     int rc = e.size <= sizeof meta ? wcn_plan(e.data, e.size, WCN_MEM_BASE, WCN_MEM_SIZE, &p) : WCN_EROOM;
     if (rc) {
@@ -83,7 +84,7 @@ int wcnss_stage(uint32_t payload_base, uint32_t payload_size)
         char name[] = "wcnss.b00";
         name[7] = (char)('0' + s->index / 10u);
         name[8] = (char)('0' + s->index % 10u);
-        if (s->file && (payload_find(&pl, name, &e) || !e.crc_ok || e.size != s->file)) {
+        if (s->file && (payload_lookup(&pl, name, &e) || e.size != s->file)) {
             klog(CON_BAD, "wcnss: %s missing or damaged\n", name);
             return -12;
         }
@@ -93,12 +94,12 @@ int wcnss_stage(uint32_t payload_base, uint32_t payload_size)
     }
     __asm__ volatile("dsb sy" ::: "memory");
     writel(0, WCN_NV);
-    if (!payload_find(&pl, "wcnss.nv", &e) && e.crc_ok && e.size <= WCN_NV_MAX - 4u) {
+    if (!payload_lookup(&pl, "wcnss.nv", &e) && e.size <= WCN_NV_MAX - 4u) {
         k_memcpy((void *)(uintptr_t)(WCN_NV + 4u), e.data, e.size);
         writel(e.size, WCN_NV);
     }
     writel(0, WCN_NET);
-    if (!payload_find(&pl, "wcnss.net", &e) && e.crc_ok && e.size == WCN_NET_LEN)
+    if (!payload_lookup(&pl, "wcnss.net", &e) && e.size == WCN_NET_LEN)
         k_memcpy((void *)(uintptr_t)WCN_NET, e.data, e.size);
     writel(WCN_STAGED_MAGIC, WCN_STAGED);
     klog(CON_GOOD, "wcnss: %u segments staged, entry %08x\n", p.n, p.entry);

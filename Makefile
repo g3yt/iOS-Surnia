@@ -223,7 +223,7 @@ kext: $(N94)/kernelcache.display
 $(OUT)/kext:
 	mkdir -p $@
 $(OUT)/kext/%.o: $(KEXT_DIR)/%.c $(KEXT_HDRS) Makefile | $(OUT)/kext
-	$(CC) $(KEXT_CFLAGS) $(KEXT_OPT) -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) $(KEXT_OPT) $(if $(SDTEST),-DSDTEST) -c $< -o $@
 $(OUT)/kext/shim_%.o: $(SRC)/%.c $(KEXT_HDRS) Makefile | $(OUT)/kext
 	$(CC) $(KEXT_CFLAGS) $(KEXT_OPT) -DSPMI_LOCKED -c $< -o $@
 $(OUT)/kext/imports.ld: $(KEXT_OBJS) $(N94)/kernelcache.patched tools/kimports.py

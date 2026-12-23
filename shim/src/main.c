@@ -77,6 +77,15 @@ static struct memmap mm;
 static struct shim_config cfg;
 static uint32_t status_y;
 static uint64_t t_boot;
+/* When each step ended, ms on the counter (which the kernel's heartbeat lines
+ * go by too); logged before the jump on a line the kernel copies ("smp"). */
+static uint32_t stamps[10];
+static unsigned stamp_n;
+static void stamp(void)
+{
+    if (stamp_n < sizeof(stamps) / sizeof(stamps[0]))
+        stamps[stamp_n++] = (uint32_t)(timer_us() / 1000u);
+}
 static int viewer_on;                   /* 0 off, VIEW_PANIC or VIEW_PREV */
 static uint32_t viewer_page;
 #define VIEW_PANIC 1
@@ -356,6 +365,8 @@ static int root_gather(void)
     return bad ? -1 : 0;
 }
 
+static int wcnss_bad;       /* a radio file failed its CRC */
+
 static void load_payload(const struct boot_entry *be)
 {
     struct payload pl;
@@ -382,7 +393,8 @@ static void load_payload(const struct boot_entry *be)
         if (payload_get(&pl, i, &e))
             continue;
         klog(e.crc_ok ? CON_DIM : CON_BAD, " %-14s %8u crc %s\n", e.name, e.size, e.crc_ok ? "ok" : "BAD");
-        /* Captured here: payload_find would hash the 14 MB kernel again. */
+        if (!e.crc_ok && !k_strncmp(e.name, "wcnss.", 6))
+            wcnss_bad = 1;
         if (e.crc_ok && !k_strcmp(e.name, "kernel")) {
             kernel_ent = e;
             nk |= 1;
@@ -514,6 +526,33 @@ static void plan_root(void)
          root_split.hi_base, root_split.hi_end);
 }
 
+/*
+ * quiet=1: drawing the log costs seconds (uncached pixels, a redraw per
+ * scroll), so the screen has one line, and the log appears only when the
+ * loader is going to stay: console_show, from run_loop and on a failure.
+ */
+static uint32_t quiet_top;      /* where the console would begin; 0: it is there */
+
+static void quiet_screen(void)
+{
+    fb_fill(&fb, 0, 0, fb.width, fb.height, C_BLACK);
+    fb_text(&fb, fb.width / 2 - 12 * 8 * TEXT_SCALE / 2, fb.height / 2, "starting iOS", TEXT_SCALE, C_WHITE, C_BLACK);
+    display_flush();
+}
+
+static void console_show(void)
+{
+    static char tail[4096];
+    if (!have_fb || !quiet_top)
+        return;
+    fb_draw_calibration(&fb);
+    con_init(&con, &fb, 4, quiet_top, fb.width - 8, fb.height - quiet_top - 4, TEXT_SCALE);
+    quiet_top = 0;
+    con_write(&con, tail, plog_tail(plog.cur, plog.cur_data, tail, sizeof(tail)));
+    log_attach_console(&con, display_flush);
+    display_flush();
+}
+
 static void setup_display(void)
 {
     mdp_read_snapshot(&snap);
@@ -547,11 +586,16 @@ static void setup_display(void)
     memmap_add_busy(&mm, scanout.addr, (uint64_t)scanout.stride * scanout.height, "framebuffer");
     have_fb = 1;
 
-    uint32_t y = fb_draw_calibration(&fb);
+    uint32_t y = cfg.quiet ? fb.height / 12 + fb.height / 40 + 4 : fb_draw_calibration(&fb);
     status_y = y;
     uint32_t top = y + 8 * TEXT_SCALE + 6;
-    con_init(&con, &fb, 4, top, fb.width - 8, fb.height - top - 4, TEXT_SCALE);
-    log_attach_console(&con, display_flush);
+    if (cfg.quiet) {
+        quiet_top = top;
+        quiet_screen();
+    } else {
+        con_init(&con, &fb, 4, top, fb.width - 8, fb.height - top - 4, TEXT_SCALE);
+        log_attach_console(&con, display_flush);
+    }
 
     klog(CON_GOOD, "FB %s @%08x %ux%u\n", mdp_pipe_name(scanout.pipe), scanout.addr, scanout.width,
          scanout.height);
@@ -844,14 +888,12 @@ static void boot_xnu(void)
     klog(CON_DIM, "kernel crc %08x\n", kernel_ent.crc);
     struct xnu_root root = { ramdisk_ent.data, ramdisk_ent.size, 0 };
     const struct xnu_split *split = 0;
-    int mmu = 0;
     if (root_size) {
         /*
          * Decoding 530 MiB needs the D-cache: identity map with RAM cached,
          * the screen and the persistent log uncached, carve-outs unmapped.
          */
         cached_on();
-        mmu = 1;
         uint64_t t0 = timer_us();
         int bad = root_gather();
         klog(CON_DIM, " root LZMA moved to %08x and checked in %ums\n", root_dst,
@@ -865,6 +907,8 @@ static void boot_xnu(void)
         root.size = root_size;
         root.lzma = 1;
         split = &root_split;
+    } else {
+        cached_on();                       /* clearing 510 MB */
     }
     int rc = xnu_stage(&st, kernel_ent.data, kernel_ent.size, devtree_ent.data, devtree_ent.size,
                        root.size ? &root : 0, split, &mm, cfg.bootargs, cfg.fill);
@@ -872,8 +916,7 @@ static void boot_xnu(void)
     st.smp_cpu1 = cfg.smp_kernel && smp_cpu1_parked();
     if (cfg.smp_kernel && !st.smp_cpu1)
         klog(CON_WARN, "smp_kernel: core 1 is not parked (cpus=%u): iOS runs on one core\n", cfg.cpus);
-    if (mmu)
-        cached_off();
+    cached_off();
     if (rc) {
         buzz(3, 400);
         return;
@@ -888,8 +931,12 @@ static void boot_xnu(void)
         if (xnu_setup_video(&st, &dt, &scanout, &fb) == 0) {
             st.video.display = cfg.video_display;
             /* fb now points at the XRGB8888 buffer: repaint it. */
-            fb_draw_calibration(&fb);
-            con_redraw(&con);
+            if (quiet_top) {
+                quiet_screen();
+            } else {
+                fb_draw_calibration(&fb);
+                con_redraw(&con);
+            }
             klog(CON_GOOD, "fb XRGB8888 @%08x display %u\n", st.video.base, st.video.display);
         } else {
             klog(CON_WARN, "no room for a 32bpp fb: kernel gets no screen\n");
@@ -910,7 +957,11 @@ static void boot_xnu(void)
         klog(CON_DIM, "watchdog off\n");
     klog(CON_WARN, "if stuck: hold PWR ~9s (warm reset)\n");
     klog(CON_TITLE, "jumping to %08x\n", st.p.entry_phys);
-    buzz(2, 80);
+    if (!cfg.quiet)
+        buzz(2, 80);
+    stamp();                               /* 7: kernel in place */
+    klog(CON_DIM, "smp times ms: %u %u %u %u %u %u %u %u\n", stamps[0], stamps[1], stamps[2], stamps[3], stamps[4],
+         stamps[5], stamps[6], stamps[7]);
     plog_set_flags(&plog, PLOG_F_XNU, 0);
     xnu_handoff(&st, wdt, XREC);
 }
@@ -976,12 +1027,12 @@ static int xnu_countdown(void)
     uint64_t total = (uint64_t)cfg.xnu_wait_s * 1000000u;
     for (;;) {
         uint64_t now = timer_us();
-        if (now - start >= total)
-            return 1;
-        if (keys_read(NULL)) {
+        if (keys_read(NULL)) {             /* first: xnu_wait=0 still looks once */
             klog(CON_WARN, "cancelled: hold PWR to boot the kernel\n");
             return 0;
         }
+        if (now - start >= total)
+            return 1;
         if (have_fb && now - last >= 250000u) {
             last = now;
             char s[48];
@@ -1007,8 +1058,10 @@ static void xnu_decide(int postmortem_shown)
         klog(CON_TITLE, "hold PWR: boot the kernel again\n");
         return;
     }
-    if (xnu_countdown())
+    if (xnu_countdown()) {
+        stamp();                           /* 6: countdown */
         boot_xnu();
+    }
 }
 
 /* ---------------- main loop ---------------- */
@@ -1055,6 +1108,8 @@ __attribute__((noreturn)) static void run_loop(void)
     uint64_t pressed_at[3] = { 0, 0, 0 };
     int armed[3] = { 0, 0, 0 };
     uint64_t last_status = 0;
+
+    console_show();
 
     for (;;) {
         int pmic_ok = 0;
@@ -1140,6 +1195,7 @@ void shim_main(const struct boot_entry *be)
 {
     timer_init();
     t_boot = timer_us();
+    stamp();                               /* 0: started */
     config_defaults(&cfg);
 
     /* From here on, any reset that keeps IMEM lands in fastboot, not Android. */
@@ -1152,10 +1208,14 @@ void shim_main(const struct boot_entry *be)
     klog(CON_TITLE, "surnia shim %s  boot #%u\n", SHIM_VERSION, plog.cur->boot_count);
     report_cpu(be, wdt_en);
     report_dt(be);
+    cached_on();                           /* 12 MB to hash and expand: seconds without it */
     load_payload(be);
+    stamp();                               /* 1: payload checked */
     build_memmap(be);
     plan_root();
     expand_payload();
+    cached_off();
+    stamp();                               /* 2: kernel expanded */
 
     /*
      * Holding Power must reset the phone *warm* (DRAM kept, so the next boot
@@ -1177,6 +1237,7 @@ void shim_main(const struct boot_entry *be)
 
     setup_display();
     show_previous_log();
+    stamp();                               /* 3: screen */
     /* Before anything is loaded over the last kernel's memory. */
     uint32_t pm_head = plog.cur->head;
     show_pon();
@@ -1185,12 +1246,13 @@ void shim_main(const struct boot_entry *be)
     cached_off();
     if (pm)
         keep_postmortem(pm_head);
+    stamp();                               /* 4: last kernel's traces */
     int wdt_ok = watchdog_verdict();
     int parked = smp_probe(cfg.cpus);
     if (cfg.cpus > 1)
         klog(CON_NORMAL, "smp: %d of %u other cores parked\n", parked, cfg.cpus - 1u);
 
-    wcnss_stage(payload_base, payload_size);
+    wcnss_stage(payload_base, wcnss_bad ? 0 : payload_size);    /* uncached: its memory is not in the map */
     int modem_ok = 0;
     if (appended_modem) {
         cached_on();
@@ -1198,6 +1260,7 @@ void shim_main(const struct boot_entry *be)
         cached_off();
     }
     modem_start(modem_ok ? &appended : 0);
+    stamp();                               /* 5: cores, radio images */
 
     uint64_t xb, xs;
     if (memmap_largest_free(&mm, 0x100000, &xb, &xs))

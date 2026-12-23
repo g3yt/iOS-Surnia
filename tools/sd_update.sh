@@ -82,8 +82,8 @@ stopped() {
     printf '\n*** THE CARD WAS NOT UPDATED (stopped after: %s, code %s). Run this again. ***\n' "${STEP:-start}" "$rc" >&2
 }
 trap stopped EXIT
-# The card's file system has no journal, and runs end in a hard reset: check
-# and repair it first. launchctl asks for a restart when its own check of the
+# Runs end in a hard reset, and cards made before 2026-12-23 have no journal
+# (it is turned on below): check and repair the file system first. launchctl asks for a restart when its own check of the
 # root fails, which the port cannot do: "panic" 30 s later (2026-12-22).
 DEV=$(df "$VOL" | awk 'NR == 2 { print $1 }')
 case "$DEV" in
@@ -114,6 +114,17 @@ case "$DEV" in
 esac
 STEP="mounting the card at $VOL"
 diskutil enableOwnership "$VOL" >/dev/null || true
+# With a journal, as on Apple's own phones, launchctl's quick check (fsck -q)
+# passes after a hard reset. Without one it runs fsck -fy, which reads the
+# whole catalog twice: 34 s of every boot (2026-12-23).
+STEP="turning on the journal"
+if mount | grep "^$DEV on " | grep -q journaled; then
+    echo "journal: already on"
+elif diskutil enableJournal "$VOL" >/dev/null && mount | grep "^$DEV on " | grep -q journaled; then
+    echo "journal: turned on"
+else
+    echo "journal: could not be turned on (iOS then checks the whole card at each start)" >&2
+fi
 mdutil -i off "$VOL" >/dev/null 2>&1 || true
 # Before anything is written: Cydia may have moved /Applications and others to
 # /var/stash and left links, which here would point into the Mac's own folders.

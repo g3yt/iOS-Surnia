@@ -8,8 +8,11 @@ prev_log_lines=12
 # Milestone 2: boot the iOS kernel when the payload carries one
 # (make bootimg ... KERNEL=... DEVTREE=...). 0 = stay in the shim.
 xnu=1
-# Seconds of countdown before the jump; press any key to cancel.
-xnu_wait=2
+# Seconds of countdown before the jump; press any key to cancel. With 0 a
+# key held while the loader starts still stops it.
+xnu_wait=0
+# One line on the screen; the loader's log appears only if it stops.
+quiet=1
 # APSS watchdog after the jump. Leave it 0: on surnia a bite does not reset
 # the phone, it stops the CPU (hardware test, docs/MILESTONE-2.md), which
 # would freeze a kernel that is running fine. If the kernel hangs, hold
@@ -26,11 +29,12 @@ watchdog=0
 # amfi_get_out_of_my_way=1 cs_enforcement_disable=1: as in config-root
 # (surniamon is unsigned).
 # msmrtc=: the date the power chip's clock began to count.
-bootargs=-v msmsd=2 msmrtc=1796740046 amfi_get_out_of_my_way=1 cs_enforcement_disable=1
-# Text-mode console (boot_args Video.v_display = 0): the verbose log and what
-# userland writes to /dev/console appear on screen from the start. With 1
-# (graphics) the kernel drew nothing until a panic (runs 36-41).
-video_display=0
+bootargs=msmsd=2 msmrtc=1796740046 amfi_get_out_of_my_way=1 cs_enforcement_disable=1
+# 1 = graphics: the kernel draws nothing until a panic, the loader's screen
+# stays until iOS's. The log goes to the recorder and the card all the same.
+# To watch the log on screen (each line costs about 10 ms of boot): 0, and
+# -v first in bootargs.
+video_display=1
 # No peeks since run 48: the identity-map fix works (runs 44-47 reached
 # userspace), and the post-mortem's process list needs the screen. The
 # addresses, if needed again (kernel patches, patches/10B329-n94.kpatch):

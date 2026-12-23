@@ -58,12 +58,21 @@ int payload_entry_at(const struct payload *p, uint32_t idx, struct payload_entry
     return 0;
 }
 
-int payload_find(const struct payload *p, const char *name, struct payload_entry *e)
+int payload_lookup(const struct payload *p, const char *name, struct payload_entry *e)
 {
     for (uint32_t i = 0; i < p->count; i++)
-        if (!payload_get(p, i, e) && !k_strcmp(e->name, name))
-            return e->crc_ok ? 0 : PAYLOAD_ECRC;
+        if (!payload_entry_at(p, i, e) && !k_strcmp(e->name, name))
+            return 0;
     return PAYLOAD_EBOUNDS;
+}
+
+int payload_find(const struct payload *p, const char *name, struct payload_entry *e)
+{
+    int rc = payload_lookup(p, name, e);
+    if (rc)
+        return rc;
+    e->crc_ok = crc32(0, e->data, e->size) == e->crc;
+    return e->crc_ok ? 0 : PAYLOAD_ECRC;
 }
 
 void config_defaults(struct shim_config *c)
@@ -182,6 +191,8 @@ int config_parse(struct shim_config *c, const char *text, uint32_t len)
             c->wdt_test_s = val;
         else if (key_is(k, kn, "fill"))
             c->fill = val;
+        else if (key_is(k, kn, "quiet"))
+            c->quiet = val;
         else if (key_is(k, kn, "video_display"))
             c->video_display = val;
         else if (key_is(k, kn, "cpus"))

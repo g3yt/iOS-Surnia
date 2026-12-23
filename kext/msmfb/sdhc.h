@@ -25,6 +25,10 @@ struct sdhc {
     struct sd_ident id;
     unsigned bus_width;
     uint32_t clock;
+    uint32_t short_block;           /* bytes of a single block that is not a sector (CMD6) */
+    uint32_t *desc, desc_phys;      /* ADMA2 descriptors, 16 bytes; kept by sdhc_init */
+    void *dma_va;                   /* the buffer DMA may use, and its physical address (0: PIO) */
+    uint32_t dma_phys;
 };
 
 /* Brings up the controller and the card; 0 on success (logs why not). */

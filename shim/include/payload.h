@@ -87,6 +87,8 @@ int payload_open(struct payload *p, const void *data, uint32_t avail);
 int payload_get(const struct payload *p, uint32_t idx, struct payload_entry *e);
 /* payload_get without hashing the data: crc_ok is -1 (for the 233 MiB root, checked after decoding). */
 int payload_entry_at(const struct payload *p, uint32_t idx, struct payload_entry *e);
+/* By name, without checking the CRC (crc_ok = -1); payload_find checks it. */
+int payload_lookup(const struct payload *p, const char *name, struct payload_entry *e);
 int payload_find(const struct payload *p, const char *name, struct payload_entry *e);
 
 /* ---- shim configuration ("config" entry) ---- */
@@ -100,6 +102,7 @@ struct shim_config {
     uint32_t wdt_test_s;      /* >0: arm the watchdog for this long and wait for it to bite */
     uint32_t peek[4];
     uint32_t fill;            /* word the shim fills kernel RAM with before loading (0 = zero) */
+    uint32_t quiet;             /* one line on the screen unless the loader stays */
     /*
      * boot_args Video.v_display: 1 = graphics (the kernel's console stays silent
      * until a panic, hardware runs 36-41), 0 = text (verbose log and /dev/console

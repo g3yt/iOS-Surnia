@@ -16,12 +16,7 @@
  * to it (sdhc_write refuses slot 1). The only state it changes on the
  * eMMC is the volatile bus width (EXT_CSD 183).
  *
- * TODO, each with its next step:
- *  - ADMA2 instead of PIO: descriptors (attr | len << 16, addr) in an
- *    IOMallocContiguous page, the host's ADMA system address at 0x58,
- *    HOST_CONTROL DMA select 2, and cache maintenance on the bounce buffer.
- *  - High speed (50 MHz): CMD6 function switch (SD) / HS_TIMING (eMMC),
- *    HOST_CONTROL HISPD, then the 50 MHz RCG entry.
+ * TODO:
  *  - Card insertion and removal after boot (GPIO 25 interrupt).
  */
 #include "hw.h"
@@ -44,6 +39,9 @@
 #define  PRES_DAT_INHIBIT     (1u << 1)
 #define SDHCI_HOST_CONTROL    0x28u
 #define  HCTL_4BIT            0x02u
+#define  HCTL_HISPD           0x04u
+#define  HCTL_ADMA32          0x10u
+#define SDHCI_ADMA_ADDRESS    0x58u
 #define  HCTL_8BIT            0x20u
 #define SDHCI_POWER_CONTROL   0x29u
 #define  PWR_ON               0x01u
@@ -293,6 +291,19 @@ static void stalled(struct sdhc *h, unsigned idx)
 static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp, uint32_t *resp,
                     int dir, uint32_t blocks, void *buf)
 {
+    /* Whole transfers go by DMA (ADMA2: two pieces of 32 KB at most, a 16-bit length
+     * cannot say 64), when buf is the block layer's own buffer, whose place in RAM is known. */
+    int dma = dir && h->dma_phys && buf == h->dma_va;
+    uint32_t bytes = blocks * BLOCK, one = dir && blocks == 1 && h->short_block ? h->short_block : BLOCK;
+    if (dma) {
+        uint32_t first = bytes > 0x8000u ? 0x8000u : bytes;
+        h->desc[0] = first << 16 | (first == bytes ? 0x23u : 0x21u);
+        h->desc[1] = h->dma_phys;
+        h->desc[2] = (bytes - first) << 16 | 0x23u;
+        h->desc[3] = h->dma_phys + first;
+        flush_dcache((uint32_t)(uintptr_t)h->desc, 16, 0);
+        flush_dcache((uint32_t)(uintptr_t)buf, bytes, 0);
+    }
     uint32_t inhibit = PRES_CMD_INHIBIT | ((dir || rsp == SD_RSP_R1B) ? PRES_DAT_INHIBIT : 0);
     if (poll32(h->hc + SDHCI_PRESENT_STATE, inhibit, 0, 200000)) {
         stalled(h, idx);
@@ -304,9 +315,11 @@ static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp
         IODelay(50);
     hw32(h, SDHCI_INT_STATUS, 0xFFFFFFFFu);
     if (dir) {
-        hw16(h, SDHCI_BLOCK_SIZE, BLOCK);
+        if (dma)
+            hw32(h, SDHCI_ADMA_ADDRESS, h->desc_phys);
+        hw16(h, SDHCI_BLOCK_SIZE, (uint16_t)(one | (dma ? 0x7000u : 0)));
         hw16(h, SDHCI_BLOCK_COUNT, (uint16_t)blocks);
-        hw16(h, SDHCI_TRANSFER_MODE, sd_xfer_mode(blocks, dir == DIR_READ));
+        hw16(h, SDHCI_TRANSFER_MODE, (uint16_t)(sd_xfer_mode(blocks, dir == DIR_READ) | dma));
     } else {
         hw16(h, SDHCI_TRANSFER_MODE, 0);
     }
@@ -333,7 +346,7 @@ static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp
     }
 
     uint32_t *p = buf;
-    for (uint32_t b = 0; !err && b < blocks && dir; b++) {
+    for (uint32_t b = 0; !err && b < blocks && dir && !dma; b++) {
         uint32_t want = dir == DIR_READ ? INT_DATA_AVAIL : INT_SPACE_AVAIL;
         st = wait_int(h, want, 2000000);
         err = !st ? E_NODATA : (st & INT_ERRORS);
@@ -342,14 +355,18 @@ static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp
         hw32(h, SDHCI_INT_STATUS, want);
         volatile uint32_t *port = h->data_port;
         if (dir == DIR_READ)
-            for (unsigned w = 0; w < BLOCK / 4u; w++)
+            for (unsigned w = 0; w < one / 4u; w++)
                 *p++ = *port;
         else
             for (unsigned w = 0; w < BLOCK / 4u; w++)
                 *port = *p++;
     }
     if (!err && (dir || rsp == SD_RSP_R1B)) {
-        /* Data done (and Auto-CMD12 sent), or the card's busy ended. */
+        /* Data done (and Auto-CMD12 sent), or the card's busy ended. A long
+         * transfer leaves the core to others for its first milliseconds. */
+        uint32_t ms = dma ? bytes / (h->clock / 2000u) : 0;
+        if (ms > 1u)
+            IOSleep(ms - 1u);
         st = wait_int(h, INT_XFER_COMPLETE, 3000000);
         err = !st ? E_NODATA : (st & INT_ERRORS);
     }
@@ -358,6 +375,8 @@ static uint32_t cmd(struct sdhc *h, unsigned idx, uint32_t arg, enum sd_resp rsp
         host_reset(h, RESET_CMD | RESET_DATA);
     } else {
         hw32(h, SDHCI_INT_STATUS, INT_XFER_COMPLETE);
+        if (dma && dir == DIR_READ)                     /* what the core fetched meanwhile */
+            flush_dcache((uint32_t)(uintptr_t)buf, bytes, 0);
     }
     return err;
 }
@@ -415,7 +434,7 @@ static int controller_init(struct sdhc *h)
     hw32(h, SDHCI_INT_ENABLE, INT_ENABLE_MASK);
     hw32(h, SDHCI_SIGNAL_ENABLE, 0);                   /* polled: no interrupts */
     hw8(h, SDHCI_TIMEOUT_CONTROL, 0x0E);
-    hw8(h, SDHCI_HOST_CONTROL, 0);                     /* 1-bit, normal speed, no DMA */
+    hw8(h, SDHCI_HOST_CONTROL, HCTL_ADMA32);           /* 1-bit, normal speed */
     hw8(h, SDHCI_POWER_CONTROL, PWR_300 | PWR_ON);
     if (!(pwr_ack(h, 100000) & 0x2u))
         LOG(h, "no bus-on power request (PWRCTL %x)", cr32(h, CORE_PWRCTL_STATUS));
@@ -438,81 +457,6 @@ static int set_bus_width(struct sdhc *h, unsigned width)
     hw8(h, SDHCI_HOST_CONTROL, ctl);
     h->bus_width = width;
     return 0;
-}
-
-static int same_ext_csd(const uint8_t *a, const uint8_t *b)
-{
-    /* The properties segment [192..511] is read-only; [0..191] has modes. */
-    for (unsigned i = 192; i < 512; i++)
-        if (a[i] != b[i])
-            return 0;
-    return 1;
-}
-
-static int emmc_init(struct sdhc *h)
-{
-    uint32_t r = 0, e;
-    cmd(h, 0, 0, SD_RSP_NONE, 0, DIR_NONE, 0, 0);
-    IOSleep(2);
-    for (int i = 0; i < 100; i++) {
-        e = cmd(h, 1, 0x40FF8080u, SD_RSP_R3, &r, DIR_NONE, 0, 0);
-        if (!e && (r & (1u << 31)))
-            break;
-        IOSleep(10);
-    }
-    if (!(r & (1u << 31))) {
-        LOG(h, "eMMC did not leave busy (CMD1 OCR %08x)", r);
-        return -1;
-    }
-    h->mmc = 1;
-    h->byte_addr = !(r & (1u << 30));
-    h->rca = 2;
-    if ((e = cmd(h, 2, 0, SD_RSP_R2, h->cid, DIR_NONE, 0, 0)) ||
-        (e = cmd(h, 3, h->rca << 16, SD_RSP_R1, &r, DIR_NONE, 0, 0)) ||
-        (e = cmd(h, 9, h->rca << 16, SD_RSP_R2, h->csd, DIR_NONE, 0, 0)) ||
-        (e = cmd(h, 7, h->rca << 16, SD_RSP_R1B, &r, DIR_NONE, 0, 0))) {
-        LOG(h, "eMMC identification failed (%08x)", e);
-        return -1;
-    }
-    if (set_clock(h, 25000000u))
-        return -1;
-
-    uint8_t *ext = IOMalloc(2 * BLOCK);
-    if (!ext)
-        return -1;
-    int rc = -1;
-    if ((e = cmd(h, 8, 0, SD_RSP_R1, &r, DIR_READ, 1, ext))) {
-        LOG(h, "EXT_CSD read failed (%08x)", e);
-        goto out;
-    }
-    if (ext[EXT_CSD_PARTITION_CONFIG] & 7u) {
-        /* Switching back would mean writing PARTITION_CONFIG, whose other
-         * bits choose the boot partition: not done here. */
-        LOG(h, "eMMC is on hardware partition %u, not the user area; leaving it",
-            ext[EXT_CSD_PARTITION_CONFIG] & 7u);
-        goto out;
-    }
-    h->sectors = sd_ext_csd_sectors(ext);
-    if (!h->sectors)
-        h->sectors = sd_csd_sectors(h->csd, 1);
-
-    /* 8-bit bus; checked by reading EXT_CSD again over it. */
-    if (!cmd(h, 6, sd_mmc_switch_arg(EXT_CSD_BUS_WIDTH, 2), SD_RSP_R1B, &r, DIR_NONE, 0, 0) &&
-        !status(h, &r) && !(r & R1_SWITCH_ERROR)) {
-        set_bus_width(h, 8);
-        if (cmd(h, 8, 0, SD_RSP_R1, &r, DIR_READ, 1, ext + BLOCK) || !same_ext_csd(ext, ext + BLOCK)) {
-            LOG(h, "8-bit bus does not read back; staying 1-bit");
-            cmd(h, 6, sd_mmc_switch_arg(EXT_CSD_BUS_WIDTH, 0), SD_RSP_R1B, &r, DIR_NONE, 0, 0);
-            set_bus_width(h, 1);
-        }
-    } else {
-        LOG(h, "bus width switch refused; staying 1-bit");
-        set_bus_width(h, 1);
-    }
-    rc = 0;
-out:
-    IOFree(ext, 2 * BLOCK);
-    return rc;
 }
 
 static int sd_init(struct sdhc *h)
@@ -563,6 +507,21 @@ static int sd_init(struct sdhc *h)
         set_bus_width(h, 1);
     }
     h->sectors = sd_csd_sectors(h->csd, 0);
+    /* High speed, 50 MHz: CMD6 function group 1, function 1. The card says
+     * which function it now has in byte 16 of 64. */
+    uint32_t want = 1, sw[16];
+    PE_parse_boot_argn("msmsd_hs", &want, sizeof(want));
+    h->short_block = 64;
+    e = want ? cmd(h, 6, 0x80FFFFF1u, SD_RSP_R1, &r, DIR_READ, 1, sw) : 1;
+    h->short_block = 0;
+    if (!e && (((uint8_t *)sw)[16] & 0xFu) == 1u) {
+        IODelay(100);
+        hw8(h, SDHCI_HOST_CONTROL, hr8(h, SDHCI_HOST_CONTROL) | HCTL_HISPD);
+        if (set_clock(h, 50000000u))
+            return -1;
+    } else if (want) {
+        LOG(h, "no high speed (%08x)", e);
+    }
     return 0;
 }
 
@@ -594,8 +553,11 @@ static void sd_power_cycle(void)
 
 int sdhc_init(struct sdhc *h, int slot)
 {
+    uint32_t *desc = h->desc, dp = h->desc_phys, bp = h->dma_phys;
+    void *bv = h->dma_va;
     bzero(h, sizeof(*h));
-    if (slot != SDHC_SLOT_EMMC && slot != SDHC_SLOT_SD)
+    h->desc = desc, h->desc_phys = dp, h->dma_phys = bp, h->dma_va = bv;
+    if (slot != SDHC_SLOT_SD)                          /* the eMMC (Android's) is never touched */
         return -1;
     h->slot = slot;
     h->hc = slots[slot - 1].hc;
@@ -613,7 +575,7 @@ int sdhc_init(struct sdhc *h, int slot)
     }
     if (controller_init(h))
         return -1;
-    if (slot == SDHC_SLOT_EMMC ? emmc_init(h) : sd_init(h))
+    if (sd_init(h))
         return -1;
     if (!h->sectors) {
         LOG(h, "card reports no capacity");
