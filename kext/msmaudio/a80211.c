@@ -160,6 +160,14 @@ int a8_get(struct a8 *s, uint32_t type, int32_t *val, uint8_t *out, uint32_t *le
             copy(out + 8, s->ap.bssid, 6);
         }
         return rc;
+    case A8_RSSI_BOUNDS:
+        if ((rc = answer(out, len, 16)))
+            return rc;
+        put(out, 1);
+        put(out + 4, (uint32_t)A8_WEAKEST);
+        put(out + 8, (uint32_t)A8_STRONGEST);
+        put(out + 12, (uint32_t)A8_THRESHOLD);
+        return 0;
     case A8_NOISE:
     case A8_RSSI:
         if (type == A8_RSSI && !s->up)

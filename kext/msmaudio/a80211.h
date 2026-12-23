@@ -20,12 +20,19 @@ enum {                                          /* requests */
     A8_SSID = 1, A8_AUTH_TYPE = 2, A8_CHANNEL = 4, A8_RATE = 8, A8_BSSID = 9, A8_SCAN_REQ = 10, A8_SCAN_RESULT = 11,
     A8_CAPS = 12, A8_STATE = 13, A8_RSSI = 16, A8_NOISE = 17, A8_POWER = 19, A8_ASSOCIATE = 20, A8_ASSOC_RESULT = 21,
     A8_DISASSOCIATE = 22, A8_CHANNELS = 27, A8_DEAUTH = 29,
+    A8_RSSI_BOUNDS = 106,
 };
 enum { A8_EV_POWER = 1, A8_EV_SSID = 2, A8_EV_BSSID = 3, A8_EV_LINK = 4, A8_EV_ASSOC = 9, A8_EV_SCAN = 10 };    /* events */
 enum {                                          /* results of joining */
     A8_PENDING = 0, A8_OK = 1, A8_FAILED = 2, A8_DENIED = 5, A8_TIMEOUT = 9, A8_BAD_CIPHER = 16, A8_BAD_AKM = 17,
     A8_BAD_KEY = 21,
 };
+
+/* dBm. Networks weaker than the threshold are left out of the Wi-Fi page. With no
+ * answer to A8_RSSI_BOUNDS the page uses +10, which leaves out every network. */
+#define A8_WEAKEST    (-95)
+#define A8_STRONGEST  (-40)
+#define A8_THRESHOLD  (-95)
 
 #define A8_NETS       40u
 #define A8_IE_MAX     512u

@@ -42,6 +42,9 @@ int main(void)
     len = 4; CHECK(a8_get(&s, A8_CAPS, &v, out, &len) == 22);
     len = 32; CHECK(a8_get(&s, A8_SSID, &v, out, &len) == 6);
     CHECK(a8_get(&s, 9999, &v, out, &len) == 102 && a8_set(&s, 9999, 0, as, 4) == 102);
+    len = 15; CHECK(a8_get(&s, A8_RSSI_BOUNDS, &v, out, &len) == 22);
+    len = 16; CHECK(!a8_get(&s, A8_RSSI_BOUNDS, &v, out, &len) && len == 16 && out[0] == 1);
+    CHECK((int8_t)out[4] == A8_WEAKEST && (int8_t)out[8] == A8_STRONGEST && (int8_t)out[12] == A8_THRESHOLD && out[15] == 0xff);
     s.up = 1; s.ap = b;
     len = 32; CHECK(!a8_get(&s, A8_SSID, &v, out, &len) && len == 4);
     len = 3; CHECK(a8_get(&s, A8_SSID, &v, out, &len) == 22);

@@ -87,6 +87,9 @@ check("  rates", one["RATES"] == [1, 2, 5, 11, 6, 9, 12, 18, 24, 36, 48, 54], on
 check("  protected with WPA2, by password", one.get("RSN_IE", {}).get("IE_KEY_RSN_AUTHSELS") == [2] and one["AP_MODE"] == 2, one)
 check("  the open one is open", "RSN_IE" not in two and "WPA_IE" not in two, two)
 
+b = getter(106, 0)
+check("signal bounds for the page", isinstance(b, dict) and b["RSSI_MIN"] < b["RSSI_MAX"] < 0, b)
+LIMIT = b["RSSI_THRESHOLD"] if isinstance(b, dict) else 10          # 10: Settings' own, without an answer
 # The same the way Settings really asks: in the background, with its own options,
 # at the phone's date (1969), up to the list wifid hands to its clients.
 Emu.i_CFAbsoluteTimeGetCurrent = lambda s, *_: struct.unpack("<II", struct.pack("<d", -978307160.25))
@@ -95,7 +98,7 @@ Emu.i_pthread_once = Emu.i_CFSetContainsValue = lambda s, *_: 0
 def fn(name, h):                                        # one of ours, for Apple's code to call
     setattr(Emu, "i_" + name, h); e.imp.append("_" + name); return TRAP + 4 * (len(e.imp) - 1)
 done, given = [], []
-opts = e.cf({"SCAN_MERGE": 1, "SCAN_PHY_MODE": 14, "SCAN_NUM_SCANS": 1, "SCAN_TYPE": 1, "SCAN_MAXAGE": 2, "SCAN_RSSI_THRESHOLD": 0,
+opts = e.cf({"SCAN_MERGE": 1, "SCAN_PHY_MODE": 14, "SCAN_NUM_SCANS": 1, "SCAN_TYPE": 1, "SCAN_MAXAGE": 2, "SCAN_RSSI_THRESHOLD": LIMIT,
              "SCAN_CHANNELS": [{"CHANNEL": c, "CHANNEL_FLAGS": 10} for c in range(1, 14)]})
 e.w32(h + 32, fn("scanned", lambda s, *a: done.append(a) or 0))
 rc = e.call(0x4e2b0, h, opts); L.t_scanned()
