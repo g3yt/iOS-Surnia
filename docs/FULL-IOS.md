@@ -83,7 +83,7 @@ at 2 GB, and files past that came out empty.
 
 The stash fix worked: on 2026-12-23 Safari and Weather ran.
 
-## Pictures for the tall screen (2026-12-23, not yet tried on the phone)
+## Pictures for the tall screen (2026-12-23, works)
 
 A 4S root has no "-568h" pictures, and iOS then draws nothing: Notification Center and
 the folder/app switcher were see-through (BulletinListLinen, FolderSwitcherBG), Weather's
@@ -106,6 +106,7 @@ That fits running out of memory; it is not proven.
   graphics pool stays at 0x90000000-0xa0000000. A kernel without the hook gets the old layout.
 - **Test:** `make LAT=3` with msmsd=0. 355 MB taken at once, 90 880 pages between
   0xa050b000 and 0xb827d000, none in the hole, each read back with its own mark, 0 bad. 123 631
-  pages (483 MB) free before programs start. Not yet run with the card and iOS's programs.
+  pages (483 MB) free before programs start. In full iOS (2026-12-23) Cydia opened without a
+  lockup, and about 40 MB were still free at the end.
 - Each heartbeat in ramoops now has a second line: free pages, and the card's
   requests, amounts and time ("[free ... sd ...]"). A stall shows whose it is.

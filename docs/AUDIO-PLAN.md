@@ -780,23 +780,22 @@ under 5, 25 and 100 ms with sound on both sides, the longest, the pieces that ar
 just behind the DMA (iOS late; none with gaps means it skipped its turn), and the
 eraser's own longest round. Not yet run.
 
-## 2026-12-23: sound arrives late (and a wrong explanation withdrawn)
+## 2026-12-23: the ring was never uncached
 
-The gap counter's first run gave up to 10 gaps and 45 to 202 "late pieces". I took the HAL
-to write up to 7167 frames ahead of the DMA, so that the eraser wiped new sound in a ring
-of 8192, and doubled the ring. **That was wrong:** "7167" was the measurement's own limit
-(ring - 1025), and with 16384 frames it read 15359, again the limit. The sound was no
-better (user: "super choppy").
+Two explanations of mine were wrong. "The eraser wipes new sound": its number (7167, then
+15359, 14400 frames ahead) was data behind the DMA. "Threads run up to 59 ms late in iOS": the
+clock thread sleeps 20.0 ms every time; the other 20 ms were its own IOLog lines, every 2 s,
+drawn on the console. With 510 MB for iOS and a 6144-frame safety offset the sound was "still
+just as busted" (user), with 0 gaps counted and up to 203 late pieces of 64 bytes.
 
-What the run of 2026-12-23 shows: the HAL's least lead was 219-831 frames, 188 pieces were
-written after the DMA had passed, and this driver's own 20 ms clock thread, real-time
-too, ran up to 48-59 ms late. So threads that must run on time do not.
+64 bytes is a cache line. This kernel's pmap_enter goes by the page's own attribute for RAM that
+belongs to iOS and ignores the mode the mapping asks for (patches/hooks/poolmap.s describes the
+same rule from the other side). So the HAL's "write-combined" view and ours, which the
+eraser and the gap counter use, were both cached: the DMA read what the cache had let go
+of, and the counter read the cache and saw no gaps. It explains every choppy run since H1m.
 
-`make LAT=1` (msmsd=0, no programs running): the same thread is never more than 0.9 ms late,
-alone or beside three spinning kernel threads. The scheduler and the timer are fine; it
-takes real iOS to delay them. The strongest suspect is memory (docs/FULL-IOS.md, "Twice the
-memory"): mediaserverd alone had 1263 pages read back from the card.
-
-Changed, not yet heard on the phone: iOS has 510 MB; the safety offset is 6144 frames
-(128 ms) instead of 2048; the ring scan reads a quarter as much. When the clock thread is
-over 10 ms late, ramoops gets "LATE:" lines: where both cores were in their last ticks.
+The ring is now the last 64 KB of the graphics pool's RAM (0x9fff0000), where mappings are
+write-combined. At start "SOUND:" in ramoops says how much of what is written through
+the ring's view has not reached RAM, read back through a device mapping. On the
+phone (LAT build): old ring 2112 of 16384 words not in RAM, new ring 0. Not yet heard.
+The clock thread writes its lines straight to ramoops now, not through IOLog.

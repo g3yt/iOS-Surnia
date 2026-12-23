@@ -34,6 +34,11 @@ uint32_t gpu_port_cfg(uint32_t cfg);
 void gpu_port_clocks(uint32_t khz[3]);
 uint32_t gpu_port_gating(uint32_t v);
 void gpu_ramlog(const char *s);
+/* The sound ring: the last 64 KB of the graphics pool's RAM (gpusvc.c keeps off it),
+ * the only RAM this kernel maps uncached when asked (patches/hooks/poolmap.s). */
+#define SOUND_RING_PHYS 0x9fff0000u
+#define IOS_HIGH_MAX 0x1fffffffu        /* mem_size below 512 MB: iOS starts above the pool */
+extern uint32_t mem_size;
 void watch_late(const char *who, uint32_t us, uint32_t slept);   /* watch.c */
 void gpu_recorder_start(void);
 void gpu_reg_dump(void);

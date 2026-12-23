@@ -326,11 +326,14 @@ static void clock_thread(void *arg, int wait_result)
             absolutetime_to_nanoseconds(now - t_start, &ns_all);
             uint32_t hz_line = ns_line ? (uint32_t)((total - line_bytes) / BYTES_PER_FRAME * 1000000000ull / ns_line) : 0;
             uint32_t hz_all = ns_all ? (uint32_t)(total / BYTES_PER_FRAME * 1000000000ull / ns_all) : 0;
-            IOLog("MSMAudio io %ums: %u calls, DMA at %d, %u Hz (%u overall), lead %u..%u frames, peak %u\n",
+            char b[240];
+            snprintf(b, sizeof b, "MSMAudio io %ums: %u calls, DMA at %d, %u Hz (%u overall), lead %u..%u frames, peak %u\n",
                   (uint32_t)(ns_all / 1000000u), d->ncalls, dma ? last_pos : -1, hz_line, hz_all, d->min_lead == ~0u ? 0 : d->min_lead,
                   d->max_lead, d->peak);
-            IOLog("MSMAudio gaps: %u under 5 ms, %u under 25 ms, %u under 100 ms, longest %u frames; late pieces %u; "
+            gpu_ramlog(b);      /* IOLog draws on the console: 20 ms, which looked like late threads */
+            snprintf(b, sizeof b, "MSMAudio gaps: %u under 5 ms, %u under 25 ms, %u under 100 ms, longest %u frames; late pieces %u; "
                   "longest round %u us\n", d->gaps[0], d->gaps[1], d->gaps[2], d->gap_max, d->late, d->tick_max);
+            gpu_ramlog(b);
             line_bytes = total;
             line_t = now;
         }
@@ -784,6 +787,28 @@ static void status_thread(void *arg, int wait_result)
     thread_terminate(current_thread());
 }
 
+/* Does what is written through this view reach RAM at once, where the DMA reads? The
+ * same bytes read back through a device mapping, which no cache answers. */
+static void ring_check(const char *what, int16_t *va, uint32_t phys)
+{
+    volatile uint32_t *w = (volatile uint32_t *)(void *)va;
+    const volatile uint32_t *ram = (const volatile uint32_t *)ml_io_map(phys, RING_BYTES);
+    uint32_t stale = 0;
+    if (!w || !ram)
+        return;
+    for (uint32_t i = 0; i < RING_BYTES / 4; i++)
+        w[i] = ~i;
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (uint32_t i = 0; i < RING_BYTES / 4; i++)
+        stale += ram[i] != ~i;
+    for (uint32_t i = 0; i < RING_BYTES / 4; i++)
+        w[i] = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    char b[120];
+    snprintf(b, sizeof b, "SOUND: %s at %08x: %u of %u words not in RAM yet\n", what, phys, stale, RING_BYTES / 4);
+    gpu_ramlog(b);
+}
+
 /* The speaker, brought up a few seconds after the device starts (the
  * display kext's SPMI driver must be running), with a test tone. */
 static void hw_thread(void *arg, int wait_result)
@@ -791,6 +816,16 @@ static void hw_thread(void *arg, int wait_result)
     struct msmaudio *d = arg;
     IOSleep(3000);
     cpu_probe();
+#ifdef LAT
+    uint32_t old = 0;                   /* the ring as it was: iOS's RAM, "write-combined" */
+    void *mem = IOMallocContiguous(RING_BYTES, 4096, &old);
+    void *md = mem ? IOMemoryDescriptor_withPhysicalAddress(old, RING_BYTES, kIODirectionInOut) : 0;
+    void *map = md ? IOMemoryDescriptor_map(md, 1u | kIOMapWriteCombineCache) : 0;
+    if (map)
+        ring_check("old ring", (int16_t *)IOMemoryMap_getVirtualAddress(map), old);
+#endif
+    if (d->ring_wc)
+        ring_check("ring", d->ring_wc, d->ring_phys);
     if (hw_init(d->ring_va, d->ring_phys, RING_FRAMES) == 0) {
         d->hw = 1;
         apply_gain(d);
@@ -807,9 +842,20 @@ static int ma_start(struct msmaudio *d, void *provider)
      * physical-range descriptor (mapped write-combined). An
      * IOBufferMemoryDescriptor shared with user space is pageable even with
      * a physical mask (run H1b: segment 0+0x1000). */
-    d->ring_va = IOMallocContiguous(RING_BYTES, 4096, &d->ring_phys);
-    if (d->ring_va)
+    int own = mem_size <= IOS_HIGH_MAX && !IORegistryEntry_getProperty(d, "msm-voice");
+    if (own) {
+        /* Not iOS's RAM: there every mapping is cached, whatever is asked for, and
+         * sound reached the DMA when the cache happened to let go of it, 64 bytes at a
+         * time ("choppy", all runs to 2026-12-23). */
+        d->ring_phys = SOUND_RING_PHYS;
         d->ring = IOMemoryDescriptor_withPhysicalAddress(d->ring_phys, RING_BYTES, kIODirectionInOut);
+        d->ring_map = d->ring ? IOMemoryDescriptor_map(d->ring, 1u | kIOMapWriteCombineCache) : 0;
+        d->ring_va = d->ring_map ? (int16_t *)IOMemoryMap_getVirtualAddress(d->ring_map) : 0;
+    } else {
+        d->ring_va = IOMallocContiguous(RING_BYTES, 4096, &d->ring_phys);
+        if (d->ring_va)
+            d->ring = IOMemoryDescriptor_withPhysicalAddress(d->ring_phys, RING_BYTES, kIODirectionInOut);
+    }
     d->ring_len = d->ring ? RING_BYTES : 0;
     if (!d->ring) {   /* no DMA then: a plain buffer, as before */
         d->ring_phys = 0;
@@ -824,7 +870,9 @@ static int ma_start(struct msmaudio *d, void *provider)
     }
     bzero(d->ring_va, RING_BYTES);
     flush_dcache((uint32_t)d->ring_va, RING_BYTES, 0);
-    if (d->ring_phys) {
+    if (own)
+        d->ring_wc = d->ring_va;
+    else if (d->ring_phys) {
         d->ring_map = IOMemoryDescriptor_map(d->ring, 1u /* kIOMapAnywhere */ | kIOMapWriteCombineCache);
         d->ring_wc = d->ring_map ? (int16_t *)IOMemoryMap_getVirtualAddress(d->ring_map) : 0;
     }
@@ -881,7 +929,7 @@ static void ma_free(struct msmaudio *d)
         os_release(d->ring);
     if (d->ring_map)
         os_release(d->ring_map);
-    if (d->ring_phys && d->ring_va)
+    if (d->ring_phys && d->ring_phys != SOUND_RING_PHYS && d->ring_va)
         IOFreeContiguous(d->ring_va, RING_BYTES);
     if (d->inring)
         os_release(d->inring);

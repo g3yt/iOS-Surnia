@@ -44,8 +44,6 @@
  * patches/hooks/poolmap.s makes it write-combined, in here and in programs.
  */
 #define UNUSED_PHYS 0x90000000u
-#define IOS_HIGH_MAX 0x1fffffffu        /* less than 512 MB below 0xc0000000: iOS starts above the pool */
-extern uint32_t mem_size;
 static const uint32_t UNUSED_MB_TRY[] = { 256, 192, 128, 96 };
 
 /* Fallback, RAM taken from iOS for good: 64 MB holds a few full-screen render
@@ -103,6 +101,8 @@ static int pool_set(void *va, uint32_t phys, uint32_t bytes)
         return -1;
     bzero(g.bitmap, bytes / PAGE / 8u);
     g.pages = bytes / PAGE;
+    if (phys < SOUND_RING_PHYS && phys + bytes > SOUND_RING_PHYS)
+        g.pages = (SOUND_RING_PHYS - phys) / PAGE;      /* the rest is the sound ring */
     g.va = va;
     g.phys = phys;
     return 0;
