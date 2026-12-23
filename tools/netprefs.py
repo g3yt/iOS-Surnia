@@ -14,7 +14,7 @@ def apply(d):
     services = d.setdefault("NetworkServices", {})
     services[SERVICE] = {
         "UserDefinedName": "Wi-Fi",
-        "Interface": {"DeviceName": "en0", "Hardware": "Ethernet", "Type": "Ethernet", "UserDefinedName": "Wi-Fi"},
+        "Interface": {"DeviceName": "en0", "Hardware": "AirPort", "Type": "Ethernet", "UserDefinedName": "Wi-Fi"},
         "IPv4": {"ConfigMethod": "DHCP"},
         "DNS": {},
         "Proxies": {},

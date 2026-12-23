@@ -48,6 +48,7 @@ void gpu_hw_report(void);
 
 /* gpusvc.c: the MSMGPU service (and gpuuc.c, its user client) */
 void gpu_meta_init(void);
+void wl_meta_init(void);                /* the Wi-Fi classes (wlanos.c), only with WCN or WIFI */
 void gpu_meta_fini(void);
 void gpu_report(void);
 

@@ -1,14 +1,14 @@
 /*
  * Wi-Fi (docs/WIFI-PLAN.md): the MAC layer's rings, a scan that only listens
- * (each channel for 120 ms), and joining the network the image names (WCN_NET):
- * authentication, association, WPA2's key exchange. iOS's side of it, en0, is
- * wlanif.c. In a test image a DHCP offer is asked for here, before iOS is up.
- * #included by wcnss.c.
+ * (each channel for 120 ms), and joining a network: authentication, association,
+ * WPA2's key exchange. Which one is iOS's to say (wlanos.c, a80211.c); en0, the
+ * way for its packets, is wlanif.c. #included by wcnss.c.
  *
  * The rings are polled; no interrupts yet. The address is a made-up one, not
  * the phone's own.
  */
 #include "wlancore.h"
+#include "a80211.h"
 #include "wpa.h"
 void read_random(void *buf, uint32_t n);
 
@@ -21,8 +21,7 @@ void read_random(void *buf, uint32_t n);
 
 static volatile uint32_t *dxe;
 static volatile uint8_t *rx_mem;         /* uncached: two rings, then their buffers */
-static struct wlan_bss wl_net[40];
-static unsigned wl_nets, wl_frames, wl_beacons, wl_dropped;
+static unsigned wl_frames, wl_beacons, wl_dropped;
 
 /* Memory: a page with the four rings' descriptors (1 KB each: the two receive
  * rings at 0 and 2 KB, the transmit rings behind them), the receive buffers, then
@@ -31,12 +30,14 @@ static unsigned wl_nets, wl_frames, wl_beacons, wl_dropped;
 #define TX_PAGE      (1u + 2u * RX_N)
 static uint32_t wl_phys;
 static struct wlan_link wl_link;
+static void *wl_tx_lock;                 /* the transmit rings and wl_ui */
 
 /* Frames for the one waiting (wl_wait): all but beacons. */
 #define WL_FRAME_MAX 1700u
 struct wl_got { uint32_t len; uint8_t f[WL_FRAME_MAX]; };
 #define WL_QUEUE 8u
 static struct wl_got *wl_q;
+static uint32_t *wl_copy;                /* 4 KB: the frame being looked at */
 static unsigned wl_q_in, wl_q_out, wl_q_lost;
 
 /* Send, then the answer of the type one above; its status, or below 0. */
@@ -67,7 +68,8 @@ static int wl_rings(void)
     uint32_t bytes = 4096u * (TX_PAGE + 2u * TX_N), phys;
     void *mem = IOMallocContiguous(bytes, 4096, &phys);
     wl_q = (struct wl_got *)IOMalloc(WL_QUEUE * sizeof *wl_q);
-    if (!mem || !wl_q)
+    wl_copy = (uint32_t *)IOMalloc(4096);
+    if (!mem || !wl_q || !wl_copy)
         return -1;
     wl_phys = phys;
     for (uint32_t i = 0; i < bytes / 4u; i++)
@@ -121,6 +123,8 @@ static int wl_same(const uint8_t *a, const uint8_t *b)
     return i == 6;
 }
 
+#include "wlanos.c"
+
 static uint32_t wl_ap_ms;                /* the network's last sign of life */
 static unsigned wl_ap_beacons;
 static int wl_deliver(const uint8_t *f, uint32_t len);
@@ -150,21 +154,18 @@ static void wl_heard(const uint8_t *fr, const struct wlan_frame *f, uint8_t tune
     n.rssi = f->rssi;
     if (!n.channel)
         n.channel = f->channel ? f->channel : tuned;
-    for (unsigned i = 0; i < wl_nets; i++)
-        if (wl_same(wl_net[i].bssid, n.bssid)) {
-            if (n.rssi > wl_net[i].rssi)
-                wl_net[i].rssi = n.rssi;
-            return;
-        }
-    if (wl_nets < sizeof wl_net / sizeof wl_net[0])
-        wl_net[wl_nets++] = n;
+    lck_mtx_lock(wl_tx_lock);
+    a8_heard(&wl_ui, &n, fr + 36, f->len - 36u, wd_ms());
+    if (ours)
+        wl_ui.ap.rssi = n.rssi;
+    lck_mtx_unlock(wl_tx_lock);
 }
 
 static void wl_poll(uint8_t tuned)
 {
     static const struct dxe_rx *const ch[2] = { &dxe_rx_low, &dxe_rx_high };
     static uint32_t head[2];
-    static uint32_t copy[1024];
+    uint32_t *copy = wl_copy;
     for (uint32_t r = 0; r < 2; r++) {
         volatile struct dxe_desc *d = (volatile struct dxe_desc *)(void *)(uintptr_t)(rx_mem + r * 2048u);
         unsigned took = 0;
@@ -201,7 +202,6 @@ static void wl_poll(uint8_t tuned)
 }
 
 /* One frame out; the header's fields follow from its kind (wlan_txbd). */
-static void *wl_tx_lock;
 static unsigned wl_tx_full;              /* frames in a row that found no room */
 
 static int wl_send_locked(const uint8_t *f, uint32_t len)
@@ -302,10 +302,6 @@ static const uint8_t *wl_exchange(const uint8_t *f, uint32_t len, uint8_t answer
     return 0;
 }
 
-#ifndef WIFI
-static int wl_way = 1;                          /* the test tries more thorough ones when joining again fails */
-#endif
-
 static int wl_config(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m, int with_sta)
 {
     struct wlan_link *k = &wl_link;
@@ -325,10 +321,6 @@ static int wl_config(const struct rpm_bus *b, const struct smd_chan *c, uint8_t 
     snprintf(l, sizeof l, "WCNSS: network %u, stations %u %u, keys %u %u, signs %u %u\n", k->bss, k->bss_sta, m[12],
              k->bss_dpu, m[14], k->sign, m[17]);
     gpu_ramlog(l);
-#ifndef WIFI
-    if (wl_way == 3)
-        k->sign = 0;
-#endif
     return 0;
 }
 
@@ -370,7 +362,7 @@ static int wl_keys(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
         const struct wl_got *g = wl_wait(8000);
         if (!g) {
             gpu_ramlog("WCNSS: the key exchange stopped\n");
-            return WCN_ETIMEOUT;
+            return -25;
         }
         if (g->f[0] == 0xc0 || g->f[0] == 0xa0) {
             snprintf(l, sizeof l, "WCNSS: turned away, reason %u (15 or 2: most likely the password)\n",
@@ -385,56 +377,6 @@ static int wl_keys(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
             return rc < 0 ? rc : 0;
     }
     return -23;
-}
-
-#ifndef WIFI
-static uint8_t wl_test_ip[4], wl_test_gw[4];
-static int wl_dhcp(void)
-{
-    static const uint8_t all[6] = { 255, 255, 255, 255, 255, 255 };
-    static uint8_t p[WLAN_DHCP_LEN], f[WLAN_DHCP_LEN + 40];
-    char l[128];
-    uint32_t xid, at;
-    uint16_t type;
-    uint8_t ip[4], gw[4];
-    unsigned data = 0;
-    read_random(&xid, 4);
-    for (int k = 0; k < 6; k++) {
-        if (wl_send(f, wlan_data(f, &wl_link, all, 0x0800, p, wlan_dhcp_discover(p, wl_link.self, xid, k & 1))))
-            return -30;
-        const struct wl_got *g;
-        for (int i = 0; i < 100 && (g = wl_wait(1500)); i++) {
-            if (wlan_payload(g->f, g->len, &type, &at))
-                continue;
-            data++;
-            if (type == 0x0800 && !wlan_dhcp_offer(g->f + at, g->len - at, wl_link.self, xid, ip, gw)) {
-                snprintf(l, sizeof l, "WCNSS: ONLINE: offered address %u.%u.%u.%u, router %u.%u.%u.%u (try %d, %s)\n", ip[0],
-                         ip[1], ip[2], ip[3], gw[0], gw[1], gw[2], gw[3], k + 1, g->f[4] & 1u ? "to all" : "to us");
-                gpu_ramlog(l);
-                for (int j = 0; j < 4; j++) {
-                    wl_test_ip[j] = ip[j];
-                    wl_test_gw[j] = gw[j];
-                }
-                return 0;
-            }
-        }
-    }
-    snprintf(l, sizeof l, "WCNSS: no address offered; %u other data frames came in\n", data);
-    gpu_ramlog(l);
-    return -31;
-}
-#endif
-
-/* The network the image names; the copy in memory is wiped. */
-static uint32_t wl_want[WCN_NET_LEN / 4];
-static int wl_read_net(void)
-{
-    volatile uint32_t *from = (volatile uint32_t *)ml_io_map(WCN_NET & ~4095u, 0x1000) + (WCN_NET & 4095u) / 4u;
-    for (uint32_t i = 0; i < WCN_NET_LEN / 4; i++) {
-        wl_want[i] = from[i];
-        from[i] = 0;
-    }
-    return wl_want[0] == WCN_NET_MAGIC && wl_want[1] && wl_want[1] <= 32;
 }
 
 static struct wpa wl_wpa;
@@ -455,7 +397,7 @@ static int wl_self(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
 static void wl_leave(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m)
 {
     struct wlan_link *k = &wl_link;
-    int rc[6] = { 0 };
+    int rc[5] = { 0 };
     char l[96];
     if (k->encrypted) {
         rc[0] = wl_ask(b, c, m, wlan_rmv_key_req(m, k, 1, wl_wpa.gtk_id), "group key out");
@@ -466,13 +408,7 @@ static void wl_leave(const struct rpm_bus *b, const struct smd_chan *c, uint8_t 
     if (k->bss != 0xff)
         rc[3] = wl_ask(b, c, m, wlan_delete_req(m, WLAN_DELETE_BSS, k->bss), "network out");
     rc[4] = wl_ask(b, c, m, wlan_link_req(m, k, WLAN_LINK_IDLE), "link state");
-#ifndef WIFI
-    if (wl_way >= 2) {
-        rc[5] = wl_ask(b, c, m, wlan_del_self_req(m, k->self), "own address out");
-        wl_self(b, c, m);
-    }
-#endif
-    snprintf(l, sizeof l, "WCNSS: left: %d %d %d %d %d %d\n", rc[0], rc[1], rc[2], rc[3], rc[4], rc[5]);
+    snprintf(l, sizeof l, "WCNSS: left: %d %d %d %d %d\n", rc[0], rc[1], rc[2], rc[3], rc[4]);
     gpu_ramlog(l);
     k->bss = 0xff;
     k->bss_sta = k->bss_dpu = k->sign = k->joined = k->encrypted = 0;
@@ -485,28 +421,22 @@ static int wl_join(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
     static uint8_t f[256];
     struct wlan_link *k = &wl_link;
     char l[128];
-    const uint32_t *net = wl_want;
+    const struct a8_join *j = &wl_ui.join;
     uint32_t n;
-    int rc, best = -1;
-    const char *name = (const char *)&net[2];
-    for (unsigned i = 0; i < wl_nets; i++) {
-        const struct wlan_bss *x = &wl_net[i];
-        uint32_t s = 0;
-        while (s < net[1] && s < x->ssid_len && x->ssid[s] == name[s])
-            s++;
-        if (s == net[1] && s == x->ssid_len && (best < 0 || x->rssi > wl_net[best].rssi))
-            best = (int)i;
-    }
-    if (best < 0) {
+    int rc = a8_find(&wl_ui, j);
+    if (rc < 0) {
         gpu_ramlog("WCNSS: the network to join was not heard\n");
         return -10;
     }
-    k->ap = wl_net[best];
+    k->ap = wl_ui.net[rc].b;
+    k->ap.ssid_len = j->ssid_len;                /* as it is; ours is made readable */
+    for (int i = 0; i < 32; i++)
+        k->ap.ssid[i] = (char)j->ssid[i];
     snprintf(l, sizeof l, "WCNSS: joining on channel %u, %d dBm; security %u, group cipher %u, capabilities %04x\n",
              k->ap.channel, k->ap.rssi, k->ap.security, k->ap.group_cipher, k->ap.caps);
     gpu_ramlog(l);
-    if (k->ap.security != WLAN_WPA2 || k->ap.group_cipher != 4) {
-        gpu_ramlog("WCNSS: only WPA2 with AES for now\n");
+    if (j->wpa2 ? k->ap.security != WLAN_WPA2 || k->ap.group_cipher != 4 : k->ap.security != WLAN_OPEN) {
+        gpu_ramlog("WCNSS: only open networks and WPA2 with AES for now\n");
         return -11;
     }
     k->bss = 0xff;
@@ -522,7 +452,7 @@ static int wl_join(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
     wc_log("authentication, status", a[4] | a[5] << 8);
     if (a[4] | a[5])
         return -13;
-    if (!(a = wl_exchange(f, wlan_assoc(f, k, wpa_rsn, WPA_RSN_LEN), 0x10, &n, "association")))
+    if (!(a = wl_exchange(f, wlan_assoc(f, k, wpa_rsn, j->wpa2 ? WPA_RSN_LEN : 0), 0x10, &n, "association")))
         return -14;
     wc_log("association, status", a[2] | a[3] << 8);
     if (a[2] | a[3])
@@ -533,11 +463,13 @@ static int wl_join(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
         wc_log("the processor refused the association", rc);
         return rc;
     }
+    if (!j->wpa2)
+        return 0;
     struct wpa *w = &wl_wpa;
     for (uint32_t i = 0; i < sizeof *w; i++)
         ((uint8_t *)w)[i] = 0;
     for (int i = 0; i < 32; i++)
-        w->pmk[i] = ((const uint8_t *)&net[10])[i];
+        w->pmk[i] = j->pmk[i];
     for (int i = 0; i < 6; i++) {
         w->ap[i] = k->ap.bssid[i];
         w->self[i] = k->self[i];
@@ -550,7 +482,8 @@ static int wl_scan(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
 {
     char l[144];
     int rc;
-    wl_nets = wl_frames = wl_beacons = wl_dropped = 0;
+    wl_frames = wl_beacons = wl_dropped = 0;
+    uint32_t since = wd_ms() - 20000u;
     if ((rc = wl_ask(b, c, m, wlan_init_scan_req(m), "scan start"))) {
         wc_log("scan refused", rc);
         return rc;
@@ -570,7 +503,10 @@ static int wl_scan(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m
     }
     rc = wl_ask(b, c, m, wlan_finish_scan_req(m, 1), "scan end");
     wl_q_out = wl_q_in;
-    snprintf(l, sizeof l, "WCNSS: SCAN: %u networks, %u beacons, %u dropped, status %d\n", wl_nets, wl_beacons, wl_dropped,
+    lck_mtx_lock(wl_tx_lock);
+    a8_forget(&wl_ui, since);                   /* 120 ms may miss a beacon: the last scans' count too */
+    lck_mtx_unlock(wl_tx_lock);
+    snprintf(l, sizeof l, "WCNSS: SCAN: %u networks, %u beacons, %u dropped, status %d\n", wl_ui.nets, wl_beacons, wl_dropped,
              rc);
     gpu_ramlog(l);
     return rc;
@@ -583,7 +519,9 @@ static int wl_run(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m)
     static const uint8_t self[6] = { 0x02, 0x53, 0x55, 0x52, 0x4e, 0x01 };
     int rc;
     wl_tx_lock = IOLockAlloc();
-    if (!wl_tx_lock || wl_rings()) {
+    wl_ui.noise = -92;                          /* a usual figure; the processor tells none */
+    wl_ui.net = (struct a8_net *)IOMalloc(A8_NETS * sizeof *wl_ui.net);
+    if (!wl_tx_lock || !wl_ui.net || wl_rings()) {
         gpu_ramlog("WCNSS: no memory for the rings\n");
         return -1;
     }
@@ -592,9 +530,5 @@ static int wl_run(const struct rpm_bus *b, const struct smd_chan *c, uint8_t *m)
     wl_link.bss = 0xff;
     if ((rc = wl_self(b, c, m)))
         return rc;
-    if (!wl_read_net()) {
-        gpu_ramlog("WCNSS: no network to join in this image\n");
-        return wl_scan(b, c, m);
-    }
     return wl_stay(b, c, m);
 }

@@ -70,9 +70,9 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
      and each join leaks two key slots.
    - Link idle after DELETE_BSS. Run wif2 had it before, and the firmware stopped
      answering (the wrong station was deleted then too, so the cause is not certain).
-10. For iOS: `tools/wifinet.py` (fw/wcnss.net from fw/wifi.conf), then
+10. For iOS: `tools/wifinet.py` (fw/wcnss.net from fw/wifi.conf; test images only since 12), then
    `make fw/n94/kernelcache.display WIFI=1` and `make bootimg ... WCNSS=fw/wcnss
-   WCNNET=fw/wcnss.net CONFIG=payload/config-sd`. `tools/sd_update.sh` puts a DHCP
+   CONFIG=payload/config-sd`. `tools/sd_update.sh` puts a DHCP
    service for en0 in iOS's settings (`tools/netprefs.py`; SURNIA_WIFI=off removes it).
    **First run under iOS: panic "mtx" in ifnet_allocate**, at 103 s. The kernel's
    networking is set up late in bsd_init, 59 s after the kexts start in every run
@@ -84,20 +84,38 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
    (a test image that resets when the root is mounted, watch.c).
    Not handled: restarting the processor when it stops answering.
 
+11. **Second run under iOS: no panic, link up, but no packet left the phone**
+   (configd: "DHCP en0: INIT transmit failed"). en0 had not been registered with
+   the packet filter (bpfattach), which iOS's DHCP client sends through. And
+   incoming packets were dropped now and then: mbuf_allocpacket gives two chained
+   small buffers for about 200 to 400 bytes, the size of DHCP's answers, and the
+   first one of a cold pool fails unless it may wait. Both fixed.
+12. **The Wi-Fi page in Settings** (`a80211.c`, `wlanos.c`). Its service, wifid, looks
+   for an IOKit object of class IO80211Interface with a "BSD Name", whose parent is
+   an IO80211Controller, then uses ioctls 0x802069c8/0xc02069c9 on en0 and kernel
+   events (vendor 1, class 6, subclass 1; en0's name, then data). Apple's IO80211
+   family is only loaded for a Broadcom chip, so two plain IOServices carry those
+   class names; none of the family's code runs. The requests' layouts were read off
+   wifid itself, run in an emulator: `make wifidtest` has Apple's code find en0,
+   scan, list, join and leave against our answers. wifid makes the key (PBKDF2)
+   from the password, so the driver only ever gets the key, and the image has no
+   network in it (WCNNET= is for test images only).
+   Run wmenu1: the whole sequence on the phone, played by the test image: found by
+   its class, 14 networks, a wrong key told apart (result 21), three joins, DHCP
+   through the raw path, 60 of 60 name lookups.
+   Limits: open networks and WPA2 with AES; hidden networks are not found (the scan
+   only listens); while connected the list is the last scan's; other requests are
+   answered EOPNOTSUPP and named once in the log ("iOS asks N").
+
 ## Next
 
-- **The first run under iOS** (out/surnia-wifi.img): does configd ask for an address on
-  en0, and do Safari and others take a link that is not IO80211Family's?
+- **The first run of the Wi-Fi page under iOS** (out/surnia-wifi.img).
 - **Bluetooth into iOS.** BTServer opens /dev/uart.bluetooth (or
   cu.bluetooth) and speaks HCI over a serial line (H4: a type byte, then the
   packet). A character device of that name in our kext can translate: type 1 to
   the CMD channel, 2 to ACL, events back as 4. To find out: what BlueTool wants
   first (it loads Broadcom firmware and drives /dev/btreset, btwake,
   btpoweroff), and the address (Android keeps it in /persist/bluetooth).
-- **Settings' Wi-Fi page:** a driver for
-  Apple's IO80211Family, which is in the kernelcache (IO80211Controller,
-  IO80211Interface); its Broadcom driver shows what wifid expects. By far the
-  biggest part.
 - Not done: SMP2P/SMSM signalling (crash notices, sleep), power saving.
 
 The firmware goes in fw/wcnss/ (not in the repository), from NON-HLOS.bin in

@@ -41,6 +41,9 @@ static void kext_init(void)
 {
     audio_meta_init();
     gpu_meta_init();
+#ifdef WCN
+    wl_meta_init();
+#endif
 }
 
 static void kext_fini(void)
