@@ -16,6 +16,8 @@
 #include "main/hash.h"
 #include "main/mtypes.h"
 #include "main/texobj.h"
+#include "state_tracker/st_atom.h"
+#include "state_tracker/st_context.h"
 #include "pipe/p_context.h"
 #include "pipe/p_state.h"
 
@@ -25,6 +27,7 @@ struct walk {
     struct gl_context *ctx;
     struct gl_renderbuffer *rb;
     int flip;
+    unsigned w, h;              /* with flip: the size the program believes in, 0: the real one */
     struct gl_renderbuffer *depth;
 };
 
@@ -40,9 +43,11 @@ static void each_fb(void *data, void *user)
     const struct gl_renderbuffer_attachment *z = &fb->Attachment[BUFFER_DEPTH];
     if (z->Type == GL_RENDERBUFFER && z->Renderbuffer)
         w->depth = z->Renderbuffer;
-    if (w->flip >= 0 && fb->FlipY != (w->flip != 0)) {
+    if (w->flip >= 0 && (fb->FlipY != (w->flip != 0) || fb->SurniaW != w->w || fb->SurniaH != w->h)) {
         FLUSH_VERTICES(w->ctx, _NEW_BUFFERS, 0);
         fb->FlipY = w->flip != 0;
+        fb->SurniaW = w->w;
+        fb->SurniaH = w->h;
         fb->_Status = 0;
     }
 }
@@ -60,10 +65,28 @@ static int walk(struct walk *w, unsigned name, int flip)
     return 1;
 }
 
-void gli_direct_flip(unsigned rb, int flip)
+/* w x h: what the program is to believe the size is, when the storage is
+ * smaller (its viewport and scissor are scaled); 0: the storage's. */
+void gli_direct_flip(unsigned rb, int flip, unsigned w, unsigned h)
 {
-    struct walk w;
-    walk(&w, rb, flip);
+    struct walk k = { .w = w, .h = h };
+    if (walk(&k, rb, flip)) {
+        k.rb->SurniaW = w;
+        k.rb->SurniaH = h;
+    }
+}
+
+/* The texture bound to GL_TEXTURE_2D is a small picture shown larger: always
+ * filtered (CoreAnimation asks for the nearest pixel at what it takes for 1:1). */
+void gli_direct_smooth(int on)
+{
+    struct gl_context *ctx = _mesa_get_current_context();
+    struct gl_texture_object *t = ctx ? _mesa_get_current_tex_object(ctx, GL_TEXTURE_2D) : NULL;
+    if (t && t->SurniaSmooth != (on != 0)) {
+        FLUSH_VERTICES(ctx, _NEW_TEXTURE_OBJECT, 0);
+        t->SurniaSmooth = on != 0;
+        ctx->NewDriverState |= ST_NEW_SAMPLERS;
+    }
 }
 
 /* Texture name's memory. */
@@ -93,7 +116,7 @@ void gli_direct_forget(struct pipe_resource *res)
 /* The depth buffer beside rb need not be written out to memory. */
 void gli_direct_drop_depth(unsigned rb)
 {
-    struct walk w;
+    struct walk w = { 0 };
     if (walk(&w, rb, -1) && w.depth && w.depth->texture) {
         FLUSH_VERTICES(w.ctx, 0, 0);
         gli_direct_forget(w.depth->texture);

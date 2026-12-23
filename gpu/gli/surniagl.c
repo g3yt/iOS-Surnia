@@ -116,11 +116,13 @@ struct gli_view {
     IOSurfaceRef surf;      /* the begun buffer: begin_iosurface gives one, then
                                nothing until swap takes it back */
     int w, h;
+    int sw, sh;             /* how large the picture is really drawn (small()) */
     unsigned frames;
     struct view_target {    /* the layer's surfaces the GPU draws into (they come round in turn) */
         uint32_t sid;
         GLuint tex, fbo;
         struct pipe_resource *res;
+        int w, h;           /* the picture in it: v->w x v->h, or sw x sh */
     } to[4];
     unsigned to_next;
     struct {                /* surfaces it did not work for: readbacks for those only */
@@ -494,7 +496,7 @@ EXPORT int gliInitializeLibrary(void *services, void *flags, int count, int x, u
 #endif
     gli_log("initialized (pid %d, engine " SURNIAGL_BUILD "); %d OpenGLES pointers into libGFXShared rebound",
             getpid(), n);
-    if (n < 3)
+    if (n < 3 && !getenv("SURNIA_RIG"))     /* gpu/test/glbench.c */
         enabled = 0;
     return enabled ? GLI_OK : GLI_NO_RENDERER;
 }
@@ -785,13 +787,35 @@ static double ms_now(void)
 static void view_detach(struct gli_view *v)
 {
     if (v->direct)
-        gli_direct_flip(v->rb, 0);
+        gli_direct_flip(v->rb, 0, 0, 0);
     v->direct = 0;
     targets_drop(v);
     if (v->win)
         v->win->detach(v->win);
     v->win = NULL;
     v->surf = NULL;
+}
+
+/*
+ * The panel has 540 x 960 pixels, an iPhone 5 app's screen 640 x 1136: the
+ * display makes it smaller anyway. A game that is short of GPU time is drawn at
+ * the panel's size from the start (29 % fewer pixels); it is not told (direct.c,
+ * Mesa patch 0014), and backboardd's texture of the surface has that size
+ * (iosurface.c). /private/var/surnia-gl-full: as before.
+ */
+static void small(struct gli_view *v)
+{
+    const char *me = getprogname(), *e = getenv("SURNIA_SMALL");    /* gpu/test/glbench.c sets it */
+    int on = e ? e[0] == '1' : me && !strcmp(me, "GeometryJump") && access("/private/var/surnia-gl-full", F_OK);
+    v->sw = v->w;
+    v->sh = v->h;
+    if (on && v->w == 1136 && v->h == 640) {
+        v->sw = 960;
+        v->sh = 540;
+    } else if (on && v->w == 640 && v->h == 1136) {
+        v->sw = 540;
+        v->sh = 960;
+    }
 }
 
 /* Binds the current GL_RENDERBUFFER to the layer: storage of the size of
@@ -829,16 +853,17 @@ EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GL
     targets_drop(v);        /* a new size has new surfaces */
     v->w = (int)IOSurfaceGetWidth(s);
     v->h = (int)IOSurfaceGetHeight(s);
+    small(v);
     GLint rb = 0;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_RENDERBUFFER_BINDING_, &rb);
     if (v->rb && v->rb != (GLuint)rb)
-        gli_direct_flip(v->rb, 0);
+        gli_direct_flip(v->rb, 0, 0, 0);
     v->rb = (GLuint)rb;
     v->retained = retained;
     v->direct = 0;
     v->z_clean = 0;
     v->z_drop = 0;
-    gli_direct_flip(v->rb, 0);
+    gli_direct_flip(v->rb, 0, 0, 0);
     ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(
         GL_RENDERBUFFER, GL_RGBA8_OES_, v->w, v->h);
     gli_log("view: renderbuffer %u bound to a %dx%d layer (format %#x, properties %#x, retained %d, %zu bytes a row)",
@@ -862,12 +887,12 @@ static void targets_drop(struct gli_view *v)
     }
 }
 
-static struct pipe_resource *res_of(struct gli_view *v, IOSurfaceRef s)
+static struct view_target *res_of(struct gli_view *v, IOSurfaceRef s)
 {
     uint32_t sid = (uint32_t)IOSurfaceGetID(s);
     for (unsigned i = 0; i < 4; i++)
         if (v->to[i].fbo && v->to[i].sid == sid)
-            return v->to[i].res;
+            return &v->to[i];
     return NULL;
 }
 
@@ -889,13 +914,13 @@ static GLuint target_of(GLIContext c, IOSurfaceRef s)
     for (unsigned i = 0; i < 4; i++)
         if (v->refused[i].sid == sid && v->refused[i].bpr == bpr)
             return 0;
-    struct view_target *t = &v->to[v->to_next++ % 4], n = { .sid = sid };
+    struct view_target *t = &v->to[v->to_next++ % 4], n = { .sid = sid, .w = v->sw, .h = v->sh };
     GLint tex = 0, fb = 0;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_TEXTURE_BINDING_2D, &tex);
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
     ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenTextures"))(1, &n.tex);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, n.tex);
-    int ok = gli_iosurface_target(sid, v->w, v->h, &n.res);
+    int ok = gli_iosurface_target(sid, v->w, v->h, &n.w, &n.h, &n.res);
     if (ok) {
         ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenFramebuffers"))(1, &n.fbo);
         ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, n.fbo);
@@ -904,7 +929,7 @@ static GLuint target_of(GLIContext c, IOSurfaceRef s)
         GLenum st = ((GLenum (GLAPIENTRYP)(GLenum))P("glCheckFramebufferStatus"))(GL_DRAW_FRAMEBUFFER);
         ok = st == GL_FRAMEBUFFER_COMPLETE;
         ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, (GLuint)fb);
-        gli_log("present: surface %u (%dx%d): %s (framebuffer status %#x)", sid, v->w, v->h,
+        gli_log("present: surface %u (%dx%d, drawn %dx%d): %s (framebuffer status %#x)", sid, v->w, v->h, n.w, n.h,
                 ok ? "the GPU draws straight into it" : "cannot be drawn into", st);
     }
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)tex);
@@ -929,7 +954,7 @@ static GLuint target_of(GLIContext c, IOSurfaceRef s)
  * turned over: GL's first row is the bottom one, CoreAnimation takes a surface's
  * first row as the top. (swap's flag 1 does not say otherwise: QuartzCore only
  * marks the surface with it. Geometry Dash was upside down, 2026-12-22.) */
-static void draw_across(struct gli_view *v, GLuint fbo)
+static void draw_across(struct gli_view *v, GLuint fbo, const struct view_target *t)
 {
     GLint fb = 0;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
@@ -938,7 +963,8 @@ static void draw_across(struct gli_view *v, GLuint fbo)
         ((void (GLAPIENTRYP)(GLenum))P("glDisable"))(GL_SCISSOR_TEST);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, fbo);
     ((void (GLAPIENTRYP)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum))P(
-        "glBlitFramebuffer"))(0, 0, v->w, v->h, 0, v->h, v->w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        "glBlitFramebuffer"))(0, 0, v->w, v->h, 0, t->h, t->w, 0, GL_COLOR_BUFFER_BIT,
+                              t->w == v->w ? GL_NEAREST : GL_LINEAR);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, (GLuint)fb);
     if (sc)
         ((void (GLAPIENTRYP)(GLenum))P("glEnable"))(GL_SCISSOR_TEST);
@@ -972,8 +998,11 @@ static void next_target(GLIContext c)
     IOSurfaceRef s = v->win->begin_iosurface(v->win);
     v->surf = s;
     struct pipe_resource *res = NULL;
+    const struct view_target *t = NULL;
     if (s && (int)IOSurfaceGetWidth(s) == v->w && (int)IOSurfaceGetHeight(s) == v->h && target_of(c, s))
-        res = res_of(v, s);
+        t = res_of(v, s);
+    if (t)
+        res = t->res;
     GLint prev = 0;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_RENDERBUFFER_BINDING_, &prev);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindRenderbuffer"))(GL_RENDERBUFFER, v->rb);
@@ -990,7 +1019,8 @@ static void next_target(GLIContext c)
     if (was && !v->direct)
         ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(
             GL_RENDERBUFFER, GL_RGBA8_OES_, v->w, v->h);
-    gli_direct_flip(v->rb, v->direct);
+    int less = v->direct && t->w != v->w;
+    gli_direct_flip(v->rb, v->direct, less ? (unsigned)v->w : 0, less ? (unsigned)v->h : 0);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindRenderbuffer"))(GL_RENDERBUFFER, (GLuint)prev);
     static unsigned said;
     if (was != v->direct && said++ < 20)
@@ -1061,7 +1091,7 @@ EXPORT int gliPresentViewES(GLIContext c)
         GL_READ_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, v->rb);
     GLuint to = target_of(c, s);
     if (to) {
-        draw_across(v, to);
+        draw_across(v, to, res_of(v, s));
     } else {
     IOSurfaceLock(s, 0, NULL);
     size_t bpr = IOSurfaceGetBytesPerRow(s);

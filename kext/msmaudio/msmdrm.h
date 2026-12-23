@@ -76,7 +76,8 @@ struct msmgpu_scanout_sync {
  * the CPU through its cache, and are copied. kIOReturnNotFound otherwise. */
 struct msmgpu_import {
     uint32_t surface_id, write;             /* in */
-    uint32_t handle, pitch, width, height;  /* out */
+    uint32_t handle, pitch, width, height;  /* out; width, height with write: also in, the size of the
+                                             * picture drawn into the surface (0: the surface's). Out: that. */
 };
 
 #ifndef _DRM_H_                 /* Linux's drm.h (Mesa's drm-uapi) has the same struct */

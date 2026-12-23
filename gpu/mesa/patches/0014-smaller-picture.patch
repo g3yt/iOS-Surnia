@@ -1,0 +1,170 @@
+surnia: a framebuffer smaller than the program believes; a texture that is always filtered
+--- a/src/mesa/main/fbobject.c	2026-12-23 15:22:12
++++ b/src/mesa/main/fbobject.c	2026-12-23 15:23:35
+@@ -3130,10 +3130,10 @@
+ 
+    switch (pname) {
+    case GL_RENDERBUFFER_WIDTH_EXT:
+-      *params = rb->Width;
++      *params = rb->SurniaW ? rb->SurniaW : rb->Width;
+       return;
+    case GL_RENDERBUFFER_HEIGHT_EXT:
+-      *params = rb->Height;
++      *params = rb->SurniaH ? rb->SurniaH : rb->Height;
+       return;
+    case GL_RENDERBUFFER_INTERNAL_FORMAT_EXT:
+       *params = rb->InternalFormat;
+--- a/src/mesa/main/framebuffer.c	2026-12-23 15:22:12
++++ b/src/mesa/main/framebuffer.c	2026-12-23 15:23:35
+@@ -368,10 +368,14 @@
+ {
+    bbox[0] = 0;
+    bbox[2] = 0;
+-   bbox[1] = buffer->Width;
+-   bbox[3] = buffer->Height;
++   bbox[1] = buffer->SurniaW ? buffer->SurniaW : buffer->Width;
++   bbox[3] = buffer->SurniaH ? buffer->SurniaH : buffer->Height;
+ 
+    _mesa_intersect_scissor_bounding_box(ctx, idx, bbox);
++   bbox[0] = surnia_scale_x(buffer, bbox[0]);
++   bbox[1] = surnia_scale_x(buffer, bbox[1]);
++   bbox[2] = surnia_scale_y(buffer, bbox[2]);
++   bbox[3] = surnia_scale_y(buffer, bbox[3]);
+ 
+    assert(bbox[0] <= bbox[1]);
+    assert(bbox[2] <= bbox[3]);
+--- a/src/mesa/main/framebuffer.h	2026-12-23 15:22:12
++++ b/src/mesa/main/framebuffer.h	2026-12-23 15:23:35
+@@ -176,4 +176,18 @@
+ void
+ _mesa_draw_buffer_allocate(struct gl_context *ctx);
+ 
++/* surnia: a scissor edge in the program's pixels -> the framebuffer's. The edge at
++ * the program's full size is the edge of the framebuffer. */
++static inline int
++surnia_scale_x(const struct gl_framebuffer *fb, int v)
++{
++   return fb->SurniaW ? (int)(((int64_t)v * fb->Width * 2 + fb->SurniaW) / (2 * (int64_t)fb->SurniaW)) : v;
++}
++
++static inline int
++surnia_scale_y(const struct gl_framebuffer *fb, int v)
++{
++   return fb->SurniaH ? (int)(((int64_t)v * fb->Height * 2 + fb->SurniaH) / (2 * (int64_t)fb->SurniaH)) : v;
++}
++
+ #endif /* FRAMEBUFFER_H */
+--- a/src/mesa/main/mtypes.h	2026-12-23 15:22:12
++++ b/src/mesa/main/mtypes.h	2026-12-23 15:23:35
+@@ -938,6 +938,7 @@
+ 
+    /* This should not be restored by glPopAttrib: */
+    bool StencilSampling;       /**< Should we sample stencil instead of depth? */
++   bool SurniaSmooth;          /**< surnia: a small picture, always filtered */
+ 
+    /** GL_OES_EGL_image_external */
+    GLboolean External;
+@@ -2522,6 +2523,7 @@
+    GLchar *Label;         /**< GL_KHR_debug */
+    GLint RefCount;
+    GLuint Width, Height;
++   GLuint SurniaW, SurniaH;     /* what the program is told instead, or 0 */
+    GLuint Depth;
+    GLboolean AttachedAnytime; /**< TRUE if it was attached to a framebuffer */
+    GLubyte NumSamples;    /**< zero means not multisampled */
+@@ -2735,6 +2737,10 @@
+ 
+    /* GL_MESA_framebuffer_flip_y */
+    bool FlipY;
++
++   /* surnia: the size the program believes this framebuffer has, 0: the real
++    * one. Its viewport and scissor are scaled to Width x Height. */
++   GLuint SurniaW, SurniaH;
+ 
+    /** Delete this framebuffer */
+    void (*Delete)(struct gl_framebuffer *fb);
+--- a/src/mesa/state_tracker/st_atom_sampler.c	2026-12-23 15:22:12
++++ b/src/mesa/state_tracker/st_atom_sampler.c	2026-12-23 15:23:35
+@@ -77,6 +77,11 @@
+       sampler->mag_img_filter = PIPE_TEX_FILTER_NEAREST;
+    }
+ 
++   if (texobj->SurniaSmooth) {
++      sampler->min_img_filter = PIPE_TEX_FILTER_LINEAR;
++      sampler->mag_img_filter = PIPE_TEX_FILTER_LINEAR;
++   }
++
+    if (texobj->Target == GL_TEXTURE_RECTANGLE_ARB && !st->lower_rect_tex)
+       sampler->unnormalized_coords = 1;
+ 
+--- a/src/mesa/state_tracker/st_atom_scissor.c	2026-12-23 15:22:12
++++ b/src/mesa/state_tracker/st_atom_scissor.c	2026-12-23 15:23:35
+@@ -48,8 +48,8 @@
+    struct pipe_scissor_state scissor[PIPE_MAX_VIEWPORTS];
+    const struct gl_context *ctx = st->ctx;
+    const struct gl_framebuffer *fb = ctx->DrawBuffer;
+-   const unsigned int fb_width = _mesa_geometric_width(fb);
+-   const unsigned int fb_height = _mesa_geometric_height(fb);
++   const unsigned int fb_width = fb->SurniaW ? fb->SurniaW : _mesa_geometric_width(fb);
++   const unsigned int fb_height = fb->SurniaH ? fb->SurniaH : _mesa_geometric_height(fb);
+    GLint miny, maxy;
+    unsigned i;
+    bool changed = false;
+@@ -83,6 +83,11 @@
+             scissor[i].minx = scissor[i].miny = scissor[i].maxx = scissor[i].maxy = 0;
+       }
+ 
++      scissor[i].minx = surnia_scale_x(fb, scissor[i].minx);
++      scissor[i].maxx = surnia_scale_x(fb, scissor[i].maxx);
++      scissor[i].miny = surnia_scale_y(fb, scissor[i].miny);
++      scissor[i].maxy = surnia_scale_y(fb, scissor[i].maxy);
++
+       /* Now invert Y if needed.
+        * Gallium drivers use the convention Y=0=top for surfaces.
+        */
+--- a/src/mesa/state_tracker/st_atom_viewport.c	2026-12-23 15:22:12
++++ b/src/mesa/state_tracker/st_atom_viewport.c	2026-12-23 15:23:35
+@@ -60,6 +60,15 @@
+ 
+       _mesa_get_viewport_xform(ctx, i, scale, translate);
+ 
++      const struct gl_framebuffer *fb = ctx->DrawBuffer;
++      if (fb->SurniaW) {
++         float x = (float)fb->Width / fb->SurniaW, y = (float)fb->Height / fb->SurniaH;
++         scale[0] *= x;
++         translate[0] *= x;
++         scale[1] *= y;
++         translate[1] *= y;
++      }
++
+       /* _NEW_BUFFERS */
+       /* Drawing to a window where the coordinate system is upside down. */
+       if (st->state.fb_orientation == Y_0_TOP) {
+--- a/src/mesa/state_tracker/st_cb_clear.c	2026-12-23 15:22:12
++++ b/src/mesa/state_tracker/st_cb_clear.c	2026-12-23 15:23:35
+@@ -337,8 +337,8 @@
+    return (ctx->Scissor.EnableFlags & 1) &&
+           (scissor->X > 0 ||
+            scissor->Y > 0 ||
+-           scissor->X + scissor->Width < (int)rb->Width ||
+-           scissor->Y + scissor->Height < (int)rb->Height);
++           scissor->X + scissor->Width < (int)(rb->SurniaW ? rb->SurniaW : rb->Width) ||
++           scissor->Y + scissor->Height < (int)(rb->SurniaH ? rb->SurniaH : rb->Height));
+ }
+ 
+ /**
+@@ -471,10 +471,10 @@
+    if (clear_buffers) {
+       const struct gl_scissor_rect *scissor = &ctx->Scissor.ScissorArray[0];
+       struct pipe_scissor_state scissor_state = {
+-         .minx = MAX2(scissor->X, 0),
+-         .miny = MAX2(scissor->Y, 0),
+-         .maxx = MAX2(scissor->X + scissor->Width, 0),
+-         .maxy = MAX2(scissor->Y + scissor->Height, 0),
++         .minx = surnia_scale_x(ctx->DrawBuffer, MAX2(scissor->X, 0)),
++         .miny = surnia_scale_y(ctx->DrawBuffer, MAX2(scissor->Y, 0)),
++         .maxx = surnia_scale_x(ctx->DrawBuffer, MAX2(scissor->X + scissor->Width, 0)),
++         .maxy = surnia_scale_y(ctx->DrawBuffer, MAX2(scissor->Y + scissor->Height, 0)),
+ 
+       };
+ 

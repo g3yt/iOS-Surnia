@@ -800,3 +800,34 @@ GPU did. And a frame the GPU finished after a tick waited for the next tick to b
 notification carries the real start and length of the frame; an unfinished frame is looked at about every 2 ms.
 The log says how long pictures stayed: "300 pictures shown for 0/1/2/3/more refreshes". Frame averages do not
 show stutter: look at that line first. The flipping part has not run in iOS yet.
+
+## The game drawn at the panel's size (2026-12-23)
+
+The user on the frame signal fix: less stuttery, still laggy in heavy scenes. The log agrees: 300 of 300 pictures
+shown for one refresh in quiet parts, up to 118 of 300 for two in heavy ones, GPU 19-24 ms a frame (all programs).
+
+**Now** Geometry Dash (surniagl.c, small()) is drawn 960x540, not 1136x640; the panel has 540x960 pixels anyway.
+- Mesa patch 0014: a framebuffer has the size the program believes (SurniaW/H); viewport, scissor, clears and the
+  size query follow. gl_FragCoord, glReadPixels and glCopyTexImage do NOT: only for programs known not to use them.
+- The picture lies in the first rows and columns of the IOSurface. The kernel's import slot remembers its size
+  (import.c), backboardd's texture gets that size and is always filtered (SurniaSmooth).
+- An older kernel answers with the surface's size: the engine then draws 1136x640 (tested).
+  Off switch: /private/var/surnia-gl-full.
+
+**gpu/test/glbench.c**: the whole engine without iOS or the card (`gpu/gli/build.sh glbench`, tools/gpurig.sh): a
+game context draws through gliBindViewES into IOSurfaces, a second one samples them as CoreAnimation does.
+
+| GPU ms a frame | 1136x640 | 960x540 |
+|---|---|---|
+| game, 1 full-screen layer | 3.40 | 2.52 |
+| game, 6 | 8.99 | 6.59 |
+| the screen's copy | 3.63 | 3.64 |
+
+Pictures 0.15 of 255 apart on average, 0.20 % of the pixels by more than 24. Not yet seen in iOS.
+
+**Next: no copy to the screen.** 3.6 ms a frame. Needs: the game's picture upright in memory of its own (one
+piece, GPU pool), which means positions turned in the vertex shader (NIR) and x/y swapped in viewport and scissor;
+backboardd leaving out a frame that is one full-screen layer, and drawing it after all when something lies over it
+later (CoreAnimation redraws only what changed); its texture coordinates turned in that case; msmfb flipping to that
+memory at 540x960 without scaling; and the game kept off the picture on screen.
+That also gives the third buffer: the game's own surfaces come round in threes.

@@ -31,6 +31,7 @@ void gpu_smmu_unmap(uint32_t va, uint32_t n);
 static struct slot {
     void *surf, *md;
     uint32_t sid, refs, pages, off;
+    uint32_t w, h;              /* the picture in it, as whoever draws it said */
 } slots[NSLOT];
 static void *import_lock;       /* one import at a time; taken before gpu_lock */
 static void *root;
@@ -149,6 +150,8 @@ IOReturn gpu_import(struct msmgpu_import *r, struct gbo **out)
         gpu_lock();
         slots[k].refs = 1;
         slots[k].sid = r->surface_id;
+        slots[k].w = r->width && r->width < w ? r->width : w;
+        slots[k].h = r->height && r->height < h ? r->height : h;
         gpu_unlock();
     }
     struct gbo *bo = gpu_bo_wrap(WINDOW + k * SLOT + slots[k].off, bpr * h);
@@ -161,8 +164,8 @@ IOReturn gpu_import(struct msmgpu_import *r, struct gbo **out)
     }
     bo->import = k + 1u;
     r->pitch = bpr;
-    r->width = w;
-    r->height = h;
+    r->width = slots[k].w;
+    r->height = slots[k].h;
     *out = bo;
     rc = kIOReturnSuccess;
 out:

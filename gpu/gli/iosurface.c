@@ -477,7 +477,9 @@ struct msmgpu_import {                  /* kext/msmaudio/msmdrm.h */
     uint32_t handle, pitch, width, height;
 };
 
-static struct pipe_resource *import_surface(uint32_t sid, int w, int h, int write)
+/* Drawing (write): the picture is to be w x h, which every later reader of the
+ * surface is told. Reading: at most w x h; *smaller: less than that. */
+static struct pipe_resource *import_surface(uint32_t sid, int w, int h, int write, int *smaller)
 {
     static int off = -1;
     if (off < 0 && (off = access("/private/var/surnia-gl-noimport", F_OK) == 0))
@@ -485,12 +487,22 @@ static struct pipe_resource *import_surface(uint32_t sid, int w, int h, int writ
     struct pipe_screen *ps = gli_pipe_screen();
     if (off || !ps || gli_drm_fd() < 0)
         return NULL;
-    struct msmgpu_import req = { .surface_id = sid, .write = (uint32_t)write };
+    struct msmgpu_import req = { .surface_id = sid, .write = (uint32_t)write,
+                                .width = write ? (uint32_t)w : 0, .height = write ? (uint32_t)h : 0 };
     int rc = drmCommandWriteRead(gli_drm_fd(), MSMGPU_SEL_GEM_IMPORT, &req, sizeof req);
     if (rc) {
         if (write)
             gli_log("iosurface: surface %u (%dx%d): the GPU cannot draw into it (%d): copies", sid, w, h, rc);
         return NULL;
+    }
+    if (write) {
+        *smaller = req.width == (uint32_t)w && req.height == (uint32_t)h;   /* kept as asked */
+    } else {
+        *smaller = req.width < (uint32_t)w || req.height < (uint32_t)h;
+        if (*smaller) {
+            w = (int)req.width;
+            h = (int)req.height;
+        }
     }
     struct pipe_resource tmpl;
     memset(&tmpl, 0, sizeof tmpl);
@@ -542,10 +554,17 @@ void gli_iosurface_rb(struct pipe_resource *res)
     pthread_mutex_unlock(&lock);
 }
 
-int gli_iosurface_target(uint32_t sid, int w, int h, struct pipe_resource **res)
+int gli_iosurface_target(uint32_t sid, int w, int h, int *sw, int *sh, struct pipe_resource **res)
 {
+    int kept = 0;
     pthread_mutex_lock(&lock);
-    *res = import_surface(sid, w, h, 1);
+    *res = import_surface(sid, *sw, *sh, 1, &kept);
+    if (*res && !kept && (*sw != w || *sh != h)) {      /* readers would take it for w x h */
+        pipe_resource_reference(res, NULL);
+        *sw = w;
+        *sh = h;
+        *res = import_surface(sid, w, h, 1, &kept);
+    }
     int ok = *res && !bind_import(*res);
     if (*res && !ok)
         pipe_resource_reference(res, NULL);
@@ -578,7 +597,7 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
 {
     uint32_t id = (uint32_t)v[0];
     GLenum target = (GLenum)v[1], ifmt = (GLenum)v[2], fmt = (GLenum)v[5], type = (GLenum)v[6];
-    int w = v[3], h = v[4], plane = v[7];
+    int w = v[3], h = v[4], plane = v[7], smaller = 0;
     gli_enter(c);
     if (plane != 0) {
         gli_log("iosurface: surface %u plane %d: planar surfaces not yet", id, plane);
@@ -643,12 +662,13 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
         t->seed = IOSurfaceGetSeed(s);
     } else {
         struct scan *sc = t->fmt == GL_BGRA_EXT_ && t->bpe == 4 ? scan_of(id) : NULL;
-        if (!sc && t->fmt == GL_BGRA_EXT_ && t->bpe == 4 && (t->res = import_surface(id, w, h, 0))) {
+        if (!sc && t->fmt == GL_BGRA_EXT_ && t->bpe == 4 && (t->res = import_surface(id, w, h, 0, &smaller))) {
             if (bind_import(t->res))
                 pipe_resource_reference(&t->res, NULL);
             else
                 t->scanout = t->made = 1;
         }
+        gli_direct_smooth(t->res && smaller);
         if (!t->res && (!sc || bind_scanout(t, sc)))
             upload(t);
     }
@@ -658,7 +678,7 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
             (char)(IOSurfaceGetPixelFormat(s) >> 24), (char)(IOSurfaceGetPixelFormat(s) >> 16),
             (char)(IOSurfaceGetPixelFormat(s) >> 8), (char)IOSurfaceGetPixelFormat(s), w, h,
             IOSurfaceGetBytesPerRow(s), target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", name, ifmt, fmt, type,
-            direct ? ", read in place" : t->from555 ? ", 16 bits widened" : t->blank ? ": LAYOUT NOT KNOWN, left blank" : "");
+            direct ? smaller ? ", read in place (a smaller picture)" : ", read in place" : t->from555 ? ", 16 bits widened" : t->blank ? ": LAYOUT NOT KNOWN, left blank" : "");
     return 0;
 }
 
