@@ -54,7 +54,7 @@ enum {
 /* 341 ms: room for a large safety offset and for eraser rounds that come late. */
 #define RING_FRAMES     16384u
 #define RING_BYTES      (RING_FRAMES * BYTES_PER_FRAME)
-#define IO_FRAMES       1024u         /* "io buffer frame size" (512 until H1o: choppy on the slow CPU) */
+#define IO_FRAMES       1024u         /* the DMA's period; iOS never sees it */
 /* "output safety offset", 128 ms: how late the HAL's thread may run without a gap.
  * With 2048 (43 ms) sound arrived behind the DMA in 188 pieces of one run
  * (2026-12-23), its least lead 219 frames; the clock thread here ran up to 59 ms late. */
@@ -141,6 +141,7 @@ static struct zero_ts *status_block(struct msmaudio *d)
  * samples. */
 #define RING_MARKER 0
 
+#ifndef SNDREC      /* the recorder tells more, and the kext's room is short */
 /* Does the HAL put sound in the output ring? The kernel only reads it
  * (never writes while IO runs), so invalidating its cached view first is
  * safe and shows what is in RAM, which is what the DMA plays. */
@@ -228,6 +229,12 @@ static void count_late(struct msmaudio *d)
     }
 }
 
+#else
+#define scan_ring(d) ((void)0)
+#define count_gaps(d, from, end) ((void)0)
+#define count_late(d) ((void)0)
+#endif
+
 /* The eraser: overwrite (with the inaudible marker) what the DMA has just
  * played. The ring DMA loops forever on its own, so without this, a HAL
  * that stops writing without stopping IO leaves its last ring playing
@@ -263,6 +270,10 @@ static void erase_behind(struct msmaudio *d)
  * hardware really plays (run H1n: computed timestamps, still choppy). With
  * no hardware, the timestamps are computed from the kernel clock.
  */
+#ifdef SNDREC
+static void rec_round(struct msmaudio *d, uint32_t gen);
+static void rec_sums(struct msmaudio *d);
+#endif
 static void clock_thread(void *arg, int wait_result)
 {
     struct msmaudio *d = arg;
@@ -278,8 +289,14 @@ static void clock_thread(void *arg, int wait_result)
     uint64_t line_bytes = total, line_t = last_t, tick_t = last_t;
     while (ts && d->gen == gen) {
         ++tick;
+#ifdef SNDREC
+        rec_round(d, gen);
+#endif
         if (d->hw)
             erase_behind(d);
+#ifdef SNDREC
+        rec_sums(d);
+#endif
         if (tick % 5 == 0)      /* every 100 ms, after the eraser */
             scan_ring(d);
         uint64_t now = mach_absolute_time(), ns_tick;
@@ -331,9 +348,11 @@ static void clock_thread(void *arg, int wait_result)
                   (uint32_t)(ns_all / 1000000u), d->ncalls, dma ? last_pos : -1, hz_line, hz_all, d->min_lead == ~0u ? 0 : d->min_lead,
                   d->max_lead, d->peak);
             gpu_ramlog(b);      /* IOLog draws on the console: 20 ms, which looked like late threads */
+#ifndef SNDREC
             snprintf(b, sizeof b, "MSMAudio gaps: %u under 5 ms, %u under 25 ms, %u under 100 ms, longest %u frames; late pieces %u; "
                   "longest round %u us\n", d->gaps[0], d->gaps[1], d->gaps[2], d->gap_max, d->late, d->tick_max);
             gpu_ramlog(b);
+#endif
             line_bytes = total;
             line_t = now;
         }
@@ -698,7 +717,10 @@ static int publish(struct msmaudio *d)
     IORegistryEntry_setPropertyStr(d, "device UID", d->uid);
     set_num(d, "transport type", TRANSPORT_BUILTIN);
     set_num(d, "clock domain", 0);
-    set_num(d, "io buffer frame size", IO_FRAMES);
+    /* The whole ring, not one write: HAL_IOA2PhysicalDevice::_WriteToStream puts sound
+     * at (sample time % this). It said 1024 until 2026-12-23, so iOS wrote only the
+     * ring's first 1/16 and the rest played as silence, in every run. */
+    set_num(d, "io buffer frame size", RING_FRAMES);
     /* How far ahead of the hardware the HAL writes, frames (H1n: 2048) */
     set_num(d, "output safety offset", SAFETY_FRAMES);
     set_num(d, "input safety offset", SAFETY_FRAMES);
@@ -787,6 +809,9 @@ static void status_thread(void *arg, int wait_result)
     thread_terminate(current_thread());
 }
 
+#include "sndrec.c"
+
+#ifndef SNDREC
 /* Does what is written through this view reach RAM at once, where the DMA reads? The
  * same bytes read back through a device mapping, which no cache answers. */
 static void ring_check(const char *what, int16_t *va, uint32_t phys)
@@ -809,6 +834,8 @@ static void ring_check(const char *what, int16_t *va, uint32_t phys)
     gpu_ramlog(b);
 }
 
+#endif
+
 /* The speaker, brought up a few seconds after the device starts (the
  * display kext's SPMI driver must be running), with a test tone. */
 static void hw_thread(void *arg, int wait_result)
@@ -824,10 +851,15 @@ static void hw_thread(void *arg, int wait_result)
     if (map)
         ring_check("old ring", (int16_t *)IOMemoryMap_getVirtualAddress(map), old);
 #endif
+#ifndef SNDREC
     if (d->ring_wc)
         ring_check("ring", d->ring_wc, d->ring_phys);
+#endif
     if (hw_init(d->ring_va, d->ring_phys, RING_FRAMES) == 0) {
         d->hw = 1;
+#if LAT == 4
+        snd_lab(d);
+#endif
         apply_gain(d);
     }
     IOLog("MSMAudio %s: speaker %s, uncached ring view %08x\n", d->uid, d->hw ? "ready" : "not available (silent device)",

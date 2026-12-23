@@ -77,7 +77,7 @@ __attribute__((unused)) static void lat_thread(void *arg, int wr)
 static volatile uint32_t ram_busy = LAT == 3;
 static volatile uint32_t big_n[2], big_bad[2], big_lines[2], big_fail[2], big_stop;
 
-static void big_thread(void *arg, int wr)
+__attribute__((unused)) static void big_thread(void *arg, int wr)
 {
     (void)wr;
     int me = (int)(uintptr_t)arg;
@@ -118,7 +118,7 @@ static void big_thread(void *arg, int wr)
     IOSleep(60000);
 }
 
-static void big_watch(void *arg, int wr)
+__attribute__((unused)) static void big_watch(void *arg, int wr)
 {
     (void)arg;
     (void)wr;
@@ -228,9 +228,11 @@ __attribute__((unused)) static void lat_start(void)
     imem[0x65c / 4] = 0x77665500u;
     gs_deadline = 220000u;
     gs_hold = (volatile uint32_t *)ml_io_map(0x004ab000u, 0x1000);
+#if LAT != 4                            /* 4: sndrec.c's tune, undisturbed */
     kernel_thread_start(big_thread, (void *)0, &th);
     kernel_thread_start(big_thread, (void *)1, &th);
     kernel_thread_start(big_watch, 0, &th);
+#endif
     return;
 #endif
     for (int i = 0; i < 3; i++)

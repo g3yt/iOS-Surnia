@@ -792,10 +792,33 @@ just as busted" (user), with 0 gaps counted and up to 203 late pieces of 64 byte
 belongs to iOS and ignores the mode the mapping asks for (patches/hooks/poolmap.s describes the
 same rule from the other side). So the HAL's "write-combined" view and ours, which the
 eraser and the gap counter use, were both cached: the DMA read what the cache had let go
-of, and the counter read the cache and saw no gaps. It explains every choppy run since H1m.
+of, and the counter read the cache and saw no gaps. (A real defect, but not what the user
+heard: with it fixed the sound was the same. The next section has the cause.)
 
 The ring is now the last 64 KB of the graphics pool's RAM (0x9fff0000), where mappings are
 write-combined. At start "SOUND:" in ramoops says how much of what is written through
 the ring's view has not reached RAM, read back through a device mapping. On the
 phone (LAT build): old ring 2112 of 16384 words not in RAM, new ring 0. Not yet heard.
 The clock thread writes its lines straight to ramoops now, not through IOLog.
+
+## 2026-12-23: the cause of the choppy sound: "io buffer frame size" is the ring's size
+
+Measured instead of guessed, in two halves:
+
+- **Hardware.** Stock Android's registers, read while it played a ringtone, against ours:
+  the clocks were the same; the amplifier's boost was off in ours, and RX1 + RX2 fed the
+  speaker instead of RX1 alone. hw_style(1) now sets Android's values. No difference to the
+  user's ear. (`make LAT=4`, msmsd=0: a known tune through the ring without iOS.)
+- **iOS.** `make SNDREC=1` records what the DMA is given and where in the ring iOS wrote each
+  20 ms; tools/sndrec.py makes a WAV and a list of it. The recording had 1280 frames of
+  sound, then 15104 of silence, again and again: iOS wrote only frames 0..1407 of 16384.
+
+CoreAudio: HAL_IOA2PhysicalDevice::_WriteToStream (0x30e9d920) copies to
+`ring + (sample time % this[0x94]) * bytes per frame`, and the constructor (0x30e82436) loads
+this[0x94] from the device key "io buffer frame size". So the key is the length of the whole
+ring. We published 1024 (512 before H1o) as if it were one write. One write is chosen by the
+HAL: at most min(4096, 3/8 of that key): 384 frames then, as in the recording, 4096 now.
+
+Fixed: the key is RING_FRAMES. The 6144-frame safety offset was chosen from the wrong
+evidence and can probably go down (less delay) once a recording shows the real margin.
+Not yet heard.

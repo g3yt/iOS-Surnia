@@ -221,6 +221,53 @@ static int analog_on(void)
     return spmi_errors ? -1 : 0;
 }
 
+/*
+ * Stock Android's settings on this phone while it plays through the speaker (read
+ * 2026-12-23, docs/AUDIO-PLAN.md), where they differ from mainline's above: the
+ * amplifier's boost supply and its clock on, bias and current limit, and the speaker
+ * fed from RX1 (left) alone: RX1 + RX2 overflows on loud sound before the volume.
+ */
+static uint32_t i2s_more, rdma_more;
+void hw_style(int android)
+{
+    if (!ready)
+        return;
+    R32(cdc, 0x198) = android ? 3u : 3u | (4u << 3);
+    abits(0xf04a, 0x20, android ? 0x20 : 0);        /* DIG_CLK_CTL: boost clock */
+    if (android) {
+        aw(0xf1b1, 0x91);
+        aw(0xf1b3, 0x4d);
+        aw(0xf19e, 0x13);                           /* RX_EAR_CTL */
+        aw(0xf1c1, 0x14);
+    }
+    aw(0xf1c3, android ? 0xdf : 0x5f);              /* BOOST_EN_CTL: 0x80 = on */
+    i2s_more = android ? 0xf0000u : 0;
+    rdma_more = android ? 1u << 12 : 0;
+    IOSleep(5);
+}
+
+#ifdef LAT
+/* What is set now, for a comparison with Android's (non-zero registers only). */
+void hw_dump(const char *what)
+{
+    char b[120];
+    snprintf(b, sizeof b, "REG %s i2s %08x rdma %08x pin %08x\n", what, R32(lpaif, 0x1000), R32(lpaif, 0x8400), tlmm[0]);
+    gpu_ramlog(b);
+    for (uint32_t a = 0; a < 0x200; a += 4)
+        if (R32(cdc, a)) {
+            snprintf(b, sizeof b, "REG %s c%03x %02x\n", what, a, R32(cdc, a));
+            gpu_ramlog(b);
+        }
+    for (uint32_t a = 0xf000; a < 0xf200; a++) {
+        uint8_t v = ar((uint16_t)a);
+        if (v) {
+            snprintf(b, sizeof b, "REG %s %04x %02x\n", what, a, v);
+            gpu_ramlog(b);
+        }
+    }
+}
+#endif
+
 /* ---- LPAIF (lpass-cpu.c, lpass-platform.c; apq8016 variant) ---- */
 #define I2SCTL_PRI   0x1000u
 #define I2S_SPKEN    (1u << 14)
@@ -237,17 +284,17 @@ void hw_play(uint32_t phys, uint32_t bytes, uint32_t period_bytes)
     R32(lpaif, RDMA0 + 0x4) = phys;
     R32(lpaif, RDMA0 + 0x8) = bytes / 4 - 1;
     R32(lpaif, RDMA0 + 0x10) = period_bytes / 4 - 1;
-    R32(lpaif, RDMA0) = RDMA_CFG;
-    R32(lpaif, RDMA0) = RDMA_CFG | RDMA_ON;
-    R32(lpaif, I2SCTL_PRI) = I2S_SD0 | I2S_SPKEN;
+    R32(lpaif, RDMA0) = RDMA_CFG | rdma_more;
+    R32(lpaif, RDMA0) = RDMA_CFG | rdma_more | RDMA_ON;
+    R32(lpaif, I2SCTL_PRI) = I2S_SD0 | I2S_SPKEN | i2s_more;
 }
 
 void hw_stop(void)
 {
     if (!ready)
         return;
-    R32(lpaif, I2SCTL_PRI) = I2S_SD0;
-    R32(lpaif, RDMA0) = RDMA_CFG;
+    R32(lpaif, I2SCTL_PRI) = I2S_SD0 | i2s_more;
+    R32(lpaif, RDMA0) = RDMA_CFG | rdma_more;
 }
 
 /* Bytes into the ring the DMA has read, or -1 without hardware. */
@@ -317,6 +364,7 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
     }
     rep.stage = ST_READY;
     ready = 1;
+    hw_style(1);
     /* The 0.5 s test tone (runs H1d-H1p) is off: iOS's own sounds reach the
      * speaker now. Build with -DMSMAUDIO_TEST_TONE to bring it back. */
 #ifndef MSMAUDIO_TEST_TONE
