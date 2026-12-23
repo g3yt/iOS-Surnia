@@ -281,7 +281,7 @@ static void clock_thread(void *arg, int wait_result)
     struct zero_ts *ts = status_block(d);
     uint64_t n = 0;
     uint32_t tick = 0, slept_us = 0;
-    uint32_t lines = 0;
+    uint32_t lines = 0, dry = 0;
     int dma = d->hw && d->ring_wc;
     int32_t last_pos = dma ? hw_position() : 0;
     uint64_t last_t = mach_absolute_time(), t_start = last_t;
@@ -289,6 +289,7 @@ static void clock_thread(void *arg, int wait_result)
     uint64_t line_bytes = total, line_t = last_t, tick_t = last_t;
     while (ts && d->gen == gen) {
         ++tick;
+        dry += d->hw && hw_dry();
 #ifdef SNDREC
         rec_round(d, gen);
 #endif
@@ -344,9 +345,9 @@ static void clock_thread(void *arg, int wait_result)
             uint32_t hz_line = ns_line ? (uint32_t)((total - line_bytes) / BYTES_PER_FRAME * 1000000000ull / ns_line) : 0;
             uint32_t hz_all = ns_all ? (uint32_t)(total / BYTES_PER_FRAME * 1000000000ull / ns_all) : 0;
             char b[240];
-            snprintf(b, sizeof b, "MSMAudio io %ums: %u calls, DMA at %d, %u Hz (%u overall), lead %u..%u frames, peak %u\n",
+            snprintf(b, sizeof b, "MSMAudio io %ums: %u calls, DMA at %d, %u Hz (%u overall), lead %u..%u frames, peak %u, DMA dry %u\n",
                   (uint32_t)(ns_all / 1000000u), d->ncalls, dma ? last_pos : -1, hz_line, hz_all, d->min_lead == ~0u ? 0 : d->min_lead,
-                  d->max_lead, d->peak);
+                  d->max_lead, d->peak, dry);
             gpu_ramlog(b);      /* IOLog draws on the console: 20 ms, which looked like late threads */
 #ifndef SNDREC
             snprintf(b, sizeof b, "MSMAudio gaps: %u under 5 ms, %u under 25 ms, %u under 100 ms, longest %u frames; late pieces %u; "

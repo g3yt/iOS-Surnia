@@ -14,7 +14,8 @@ void hw_stop(void);
 int32_t hw_position(void);
 void hw_report(uint32_t ring_phys, uint32_t ring_len);
 void hw_gain(int db, int mute);
-void hw_style(int android);     /* 1: stock Android's settings (the default), 0: mainline's */
+int hw_dry(void);               /* the DMA ran dry since the last call */
+void hw_routing(int android);
 void hw_dump(const char *what); /* LAT builds */
 
 /* cpu.c: the CPU clock, read and measured */

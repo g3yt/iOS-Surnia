@@ -31,11 +31,12 @@ int spmi_write(uint8_t sid, uint16_t addr, uint8_t val);
 #define GCC_UA_PHYS   (GCC_BASE + 0x1c000u)   /* ultaudio and codec clocks */
 #define LPAIF_PHYS    0x07708000u
 #define LPAIF_SIZE    0x10000u
+#define LPASS_MUX_PHYS 0x07702000u
 #define CDC_DIG_PHYS  0x0771c000u
 #define PDM_GPIO0     63u                     /* .. 68 */
 #define PDM_NGPIO     6u
 
-static volatile uint32_t *gcc, *lpaif, *cdc, *tlmm;
+static volatile uint32_t *gcc, *lpaif, *cdc, *tlmm, *mux;
 static int ready;
 static uint32_t spmi_errors;
 
@@ -53,10 +54,11 @@ enum { ST_NONE, ST_STARTED, ST_MAPPED, ST_CLOCKS, ST_DIGITAL, ST_ANALOG, ST_READ
 
 static int gain_db = 0, gain_mute = 0;   /* the output level set (hw_gain) */
 
+static uint32_t mux_was[2];
 void hw_report(uint32_t ring_phys, uint32_t ring_len)
 {
-    IOLog("MSMAudio hw: ring %08x+%x, stage %u, GCC %x=%08x, codec %04x, SPMI errors %u, spk %06x, tone DMA %d -> %d, "
-          "gain %d dB%s\n", ring_phys, ring_len, rep.stage, rep.bad_reg, rep.bad_val, rep.rev, spmi_errors, rep.spk,
+    IOLog("MSMAudio hw: routing was %08x %08x, ring %08x+%x, stage %u, GCC %x=%08x, codec %04x, SPMI errors %u, spk %06x, tone DMA %d -> %d, "
+          "gain %d dB%s\n", mux_was[0], mux_was[1], ring_phys, ring_len, rep.stage, rep.bad_reg, rep.bad_val, rep.rev, spmi_errors, rep.spk,
           rep.pos0, rep.pos1, gain_db, gain_mute ? " muted" : "");
 }
 
@@ -132,11 +134,11 @@ static int clocks_on(void)
     return bad;
 }
 
-/* ---- PDM pins: function 1, 8 mA, no pull ---- */
+/* ---- PDM pins: function 1, 8 mA, pull down, as Android has them ---- */
 static void pins_on(void)
 {
     for (uint32_t i = 0; i < PDM_NGPIO; i++)
-        tlmm[i * 0x1000u / 4] = (1u << 2) | (3u << 6);
+        tlmm[i * 0x1000u / 4] = 1u | (1u << 2) | (3u << 6);
 }
 
 /* ---- digital codec (msm8916-wcd-digital.c) ---- */
@@ -154,7 +156,7 @@ static void digital_on(void)
     cdc_bits(0x00c, 0x10u, 0x10u);      /*   and its clock */
     cdc_bits(0x01c, 4u, 4u);            /* CLK_OTHR_CTL: connection clock */
     cdc_bits(0x028, 1u, 1u);            /* CLK_PDM_CTL: PDM enable */
-    R32(cdc, 0x198) = 3u | (4u << 3);   /* CONN_RX3_B1: RX3 MIX1 = RX1 + RX2 (left + right) */
+    R32(cdc, 0x198) = 3u;               /* CONN_RX3_B1: RX3 = RX1 (left); adding RX2 overflows on loud sound */
     cdc_bits(0x020, 4u, 4u);            /* CLK_RX_B1_CTL: RX3 interpolator */
     IOSleep(10);
     R32(cdc, 0x09c) = R32(cdc, 0x09c);  /* RX3 gain applied after the interpolator starts (0 dB) */
@@ -185,8 +187,10 @@ static void abits(uint16_t addr, uint8_t mask, uint8_t val) { aw(addr, (ar(addr)
 static const struct { uint16_t reg; uint8_t val; } analog_defaults[] = {   /* wcd_reg_defaults_2_0 */
     { 0xf191, 0xd1 }, { 0xf192, 0xff }, { 0xf0d0, 0xa5 }, { 0xf0da, 0x0f },
     { 0xf165, 0x4f }, { 0xf183, 0x28 }, { 0xf1b2, 0x69 }, { 0xf1b7, 0x01 },
-    { 0xf1c3, 0x5f }, { 0xf1c4, 0x88 }, { 0xf1d0, 0xa5 }, { 0xf1da, 0x0f },
+    { 0xf1c3, 0xdf }, { 0xf1c4, 0x88 }, { 0xf1d0, 0xa5 }, { 0xf1da, 0x0f },
     { 0xf1c0, 0x82 }, { 0xf1b0, 0x03 }, { 0xf1b4, 0xe1 }, { 0xf146, 0x30 },
+    /* stock Android's, over mainline's: bias, current limit, boost (0xf1c3 bit 7) */
+    { 0xf1b1, 0x91 }, { 0xf1b3, 0x4d }, { 0xf1c1, 0x14 },
 };
 
 static int analog_on(void)
@@ -205,14 +209,14 @@ static int analog_on(void)
     /* the speaker path's supplies, as DAPM powers them */
     abits(0xf048, 0x04, 0x04);                      /* TOP_CLK_CTL: A_MCLK */
     abits(0xf048, 0x08, 0x08);                      /*   A_MCLK2 */
-    abits(0xf04a, 0x80 | 0x04, 0x80 | 0x04);        /* DIG_CLK_CTL: RXD PDM clock, RXD3 */
+    abits(0xf04a, 0xa4, 0xa4);                      /* DIG_CLK_CTL: RXD PDM clock, boost clock, RXD3 */
     abits(0xf193, 0x01, 0x01);                      /* RX_COM_BIAS_DAC: DAC reference */
     abits(0xf193, 0x80, 0x80);                      /*   RX bias */
     abits(0xf049, 0x10, 0x10);                      /* ANA_CLK_CTL: speaker clock */
     abits(0xf1b0, 0x80, 0x80);                      /* SPKR_DAC_CTL: "SPK DAC Switch" */
     /* SPK PA: pre-power-up, power-up (CAL_EN, the widget's bit), post-power-up */
     abits(0xf1b5, 0xe1, 0xe1);                      /* SPKR_PWRSTG_CTL: DAC, BBM, H-bridge, clamp */
-    abits(0xf19e, 0x01, 0x01);                      /* RX_EAR_CTL: speaker VBAT LDO */
+    abits(0xf19e, 0x13, 0x13);                      /* RX_EAR_CTL: speaker VBAT LDO */
     abits(0xf1b2, 0x40, 0x40);
     abits(0xf1b2, 0xef, 0xef);                      /* SPKR_DRV_CTL: the driver's defaults */
     abits(0xf1b2, 0x80, 0x80);                      /*   class-D PA on */
@@ -222,36 +226,24 @@ static int analog_on(void)
 }
 
 /*
- * Stock Android's settings on this phone while it plays through the speaker (read
- * 2026-12-23, docs/AUDIO-PLAN.md), where they differ from mainline's above: the
- * amplifier's boost supply and its clock on, bias and current limit, and the speaker
- * fed from RX1 (left) alone: RX1 + RX2 overflows on loud sound before the volume.
+ * LPASS's own pin and clock routing ("mic-iomux", "spkr-iomux" in apq8016_sbc.c): bits
+ * 17:16 of the second pick where the codec's frame sync (left/right clock) for primary
+ * MI2S comes from. Both are stock Android's values while it plays (2026-12-23). Never
+ * set before that day: the codec then may cut the bit stream into samples wrongly.
  */
-static uint32_t i2s_more, rdma_more;
-void hw_style(int android)
+void hw_routing(int android)            /* 0: as we found it (the LAT=4 tune compares) */
 {
-    if (!ready)
-        return;
-    R32(cdc, 0x198) = android ? 3u : 3u | (4u << 3);
-    abits(0xf04a, 0x20, android ? 0x20 : 0);        /* DIG_CLK_CTL: boost clock */
-    if (android) {
-        aw(0xf1b1, 0x91);
-        aw(0xf1b3, 0x4d);
-        aw(0xf19e, 0x13);                           /* RX_EAR_CTL */
-        aw(0xf1c1, 0x14);
-    }
-    aw(0xf1c3, android ? 0xdf : 0x5f);              /* BOOST_EN_CTL: 0x80 = on */
-    i2s_more = android ? 0xf0000u : 0;
-    rdma_more = android ? 1u << 12 : 0;
-    IOSleep(5);
+    R32(mux, 0) = android ? 0x00220002u : mux_was[0];
+    R32(mux, 4) = android ? 0x00010002u : mux_was[1];
 }
 
 #ifdef LAT
 /* What is set now, for a comparison with Android's (non-zero registers only). */
 void hw_dump(const char *what)
 {
-    char b[120];
-    snprintf(b, sizeof b, "REG %s i2s %08x rdma %08x pin %08x\n", what, R32(lpaif, 0x1000), R32(lpaif, 0x8400), tlmm[0]);
+    char b[160];
+    snprintf(b, sizeof b, "REG %s i2s %08x rdma %08x pin %08x mux %08x %08x (was %08x %08x)\n", what, R32(lpaif, 0x1000),
+             R32(lpaif, 0x8400), tlmm[0], R32(mux, 0), R32(mux, 4), mux_was[0], mux_was[1]);
     gpu_ramlog(b);
     for (uint32_t a = 0; a < 0x200; a += 4)
         if (R32(cdc, a)) {
@@ -272,8 +264,10 @@ void hw_dump(const char *what)
 #define I2SCTL_PRI   0x1000u
 #define I2S_SPKEN    (1u << 14)
 #define I2S_SD0      (1u << 10)          /* SPKMODE SD0; stereo, 16-bit, internal WS: 0 */
+#define I2S_ALL      (I2S_SD0 | 0xf0000u) /* bits 19:16 as Android sets them */
+#define IRQ_EN       0x6000u             /* STAT +4, CLEAR +0xc; channel 0: period 1, underrun 2, error 4 */
 #define RDMA0        0x8400u             /* CTL, BASE +4, BUFF +8, CURR +0xc, PER +0x10 */
-#define RDMA_CFG     ((1u << 11) | (1u << 4) | (7u << 1))   /* INCR4 bursts, interface 1 (pri MI2S), FIFO wm 8 */
+#define RDMA_CFG     ((1u << 12) | (1u << 11) | (1u << 4) | (7u << 1))   /* dynamic clock, INCR4 bursts, interface 1 (pri MI2S), FIFO wm 8 */
 #define RDMA_ON      1u
 
 void hw_play(uint32_t phys, uint32_t bytes, uint32_t period_bytes)
@@ -284,17 +278,19 @@ void hw_play(uint32_t phys, uint32_t bytes, uint32_t period_bytes)
     R32(lpaif, RDMA0 + 0x4) = phys;
     R32(lpaif, RDMA0 + 0x8) = bytes / 4 - 1;
     R32(lpaif, RDMA0 + 0x10) = period_bytes / 4 - 1;
-    R32(lpaif, RDMA0) = RDMA_CFG | rdma_more;
-    R32(lpaif, RDMA0) = RDMA_CFG | rdma_more | RDMA_ON;
-    R32(lpaif, I2SCTL_PRI) = I2S_SD0 | I2S_SPKEN | i2s_more;
+    R32(lpaif, RDMA0) = RDMA_CFG;
+    R32(lpaif, IRQ_EN + 0xc) = 7u;
+    R32(lpaif, IRQ_EN) = 6u;            /* only read by hw_dry(): the GIC has this line off */
+    R32(lpaif, RDMA0) = RDMA_CFG | RDMA_ON;
+    R32(lpaif, I2SCTL_PRI) = I2S_ALL | I2S_SPKEN;
 }
 
 void hw_stop(void)
 {
     if (!ready)
         return;
-    R32(lpaif, I2SCTL_PRI) = I2S_SD0 | i2s_more;
-    R32(lpaif, RDMA0) = RDMA_CFG | rdma_more;
+    R32(lpaif, I2SCTL_PRI) = I2S_ALL;
+    R32(lpaif, RDMA0) = RDMA_CFG;
 }
 
 /* Bytes into the ring the DMA has read, or -1 without hardware. */
@@ -303,6 +299,15 @@ int32_t hw_position(void)
     if (!ready)
         return -1;
     return (int32_t)(R32(lpaif, RDMA0 + 0xc) - R32(lpaif, RDMA0 + 0x4));
+}
+
+/* Did the DMA run dry (or fail to read) since the last call? */
+int hw_dry(void)
+{
+    uint32_t v = ready ? R32(lpaif, IRQ_EN + 4) & 6u : 0;
+    if (v)
+        R32(lpaif, IRQ_EN + 0xc) = v;
+    return (int)v;
 }
 
 int hw_ready(void) { return ready; }
@@ -340,8 +345,9 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
     gcc = (volatile uint32_t *)ml_io_map(GCC_UA_PHYS, 0x1000);
     lpaif = (volatile uint32_t *)ml_io_map(LPAIF_PHYS, LPAIF_SIZE);
     cdc = (volatile uint32_t *)ml_io_map(CDC_DIG_PHYS, 0x1000);
+    mux = (volatile uint32_t *)ml_io_map(LPASS_MUX_PHYS, 0x1000);
     tlmm = (volatile uint32_t *)ml_io_map(TLMM_GPIO_CFG(PDM_GPIO0), PDM_NGPIO * 0x1000u);
-    if (!gcc || !lpaif || !cdc || !tlmm) {
+    if (!gcc || !lpaif || !cdc || !tlmm || !mux) {
         IOLog("MSMAudio hw: no mappings\n");
         return -1;
     }
@@ -351,6 +357,9 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
         return -1;
     }
     rep.stage = ST_CLOCKS;
+    mux_was[0] = R32(mux, 0);
+    mux_was[1] = R32(mux, 4);
+    hw_routing(1);
     pins_on();
     digital_on();
     rep.stage = ST_DIGITAL;
@@ -364,7 +373,6 @@ int hw_init(int16_t *ring, uint32_t phys, uint32_t frames)
     }
     rep.stage = ST_READY;
     ready = 1;
-    hw_style(1);
     /* The 0.5 s test tone (runs H1d-H1p) is off: iOS's own sounds reach the
      * speaker now. Build with -DMSMAUDIO_TEST_TONE to bring it back. */
 #ifndef MSMAUDIO_TEST_TONE

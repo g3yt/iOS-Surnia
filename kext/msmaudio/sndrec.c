@@ -7,7 +7,8 @@
  * tools/sndrec.py turns it into a WAV file and a list.
  *
  * `make LAT=4`, with msmsd=0 (no iOS programs): a known tune through the same ring and
- * DMA, written ahead as iOS does; with the settings of before, then Android's.
+ * DMA, written ahead as iOS does; with the codec's frame-sync routing
+ * as it was, then Android's, in turn.
  */
 #ifdef SNDREC
 #define REC_FRAMES (20u * RATE)
@@ -168,15 +169,15 @@ static void snd_lab(struct msmaudio *d)
     volatile int16_t *ring = d->ring_wc;
     if (!ring)
         return;
-    hw_dump("mine");
     for (int go = 0; go < 6; go++) {
         int android = go & 1;
         for (uint32_t i = 0; i < RING_FRAMES * 2; i++)
             ring[i] = 0;
-        hw_style(android);
+        hw_routing(android);
+        uint32_t dry = 0;
         hw_gain(GAIN_CAP_DB, 0);
-        if (go == 1)
-            hw_dump("android");
+        if (go < 2)
+            hw_dump(android ? "android" : "mine");
         hw_play(d->ring_phys, RING_BYTES, IO_FRAMES * BYTES_PER_FRAME);
         uint32_t f = 0, last = 0, played = 0, total = RATE * 4;
         while (played < total + 2048u) {
@@ -188,15 +189,16 @@ static void snd_lab(struct msmaudio *d)
                 ring[f % RING_FRAMES * 2] = v;
                 ring[f % RING_FRAMES * 2 + 1] = v;
             }
+            dry += hw_dry() != 0;
             IOSleep(20);
         }
         hw_stop();
         char b[100];
-        snprintf(b, sizeof b, "TUNE: %d of 6 played with %s settings\n", go + 1, android ? "Android's" : "the old");
+        snprintf(b, sizeof b, "TUNE: %d of 6 played with %s routing, DMA dry %u times\n", go + 1, android ? "Android's" : "the old", dry);
         gpu_ramlog(b);
         IOSleep(android ? 3000 : 1200);
     }
-    hw_style(1);
+    hw_routing(1);
     gpu_ramlog("TUNE: DONE\n");
 }
 #endif

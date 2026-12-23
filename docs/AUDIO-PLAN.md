@@ -822,3 +822,17 @@ HAL: at most min(4096, 3/8 of that key): 384 frames then, as in the recording, 4
 Fixed: the key is RING_FRAMES. The 6144-frame safety offset was chosen from the wrong
 evidence and can probably go down (less delay) once a recording shows the real margin.
 Not yet heard.
+
+### The run after that: not choppy any more, still distorted
+
+The user's verdict on out/surnia-rec3.img: "no longer choppy but it is still distorted". The
+first recording's pieces are clean waveforms, broken only at their edges, so what iOS mixes
+is good, and the rest is on the speaker's side.
+
+What the register comparison had left out: LPASS's own routing at 0x07702000 ("mic-iomux") and
+0x07702004 ("spkr-iomux"). Bits 17:16 of the second select the codec's frame sync for primary
+MI2S; Linux (apq8016_sbc.c) sets them for this port, stock Android has 00220002 / 00010002, and
+hw.c had never touched them. Now it sets Android's values, and the codec's other values from
+Android are part of the bring-up. The IO lines count how often the DMA ran dry.
+Untested. `make LAT=4` plays the tune with the old routing (plays 1, 3, 5) and Android's
+(2, 4, 6), so one listen tells whether this is it.
