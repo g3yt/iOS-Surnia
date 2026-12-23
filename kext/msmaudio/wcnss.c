@@ -137,16 +137,26 @@ static int wc_bluetooth(const struct rpm_bus *b, uint8_t *m)
     return 0;
 }
 
-/* Wi-Fi: the firmware's MAC layer started (Linux's wcn36xx_smd_start, without
- * its table of settings); it answers with its versions. */
-static int wc_wlan(const struct rpm_bus *b, uint8_t *m)
+#include "wlan.c"
+
+/* Wi-Fi: the calibration file again on this channel, as Linux does, and the
+ * firmware's MAC layer started (it answers with its versions); then a scan. */
+static int wc_wlan(const struct rpm_bus *b, uint8_t *m, const uint8_t *nv, uint32_t nv_len)
 {
-    static const uint8_t start[16] = { 0, 0, 0, 0, 16 };    /* START_REQ, version 0, length; production, no settings */
     struct smd_chan c;
     char l[200];
     int rc = wcn_find(b, "WLAN_CTRL", &c);
-    if (rc || (rc = smd_open(b, &c, 3000)) || (rc = wcn_send(b, &c, start, sizeof start, 100))) {
+    if (rc || (rc = smd_open(b, &c, 3000))) {
         wc_log("WLAN_CTRL did not open", rc);
+        return rc;
+    }
+    for (uint32_t q = 0, n; (n = wlan_nv_req(m, nv, nv_len, q)); q++)
+        if ((rc = wl_ask(b, &c, m, n, "calibration"))) {
+            wc_log("Wi-Fi calibration, status", rc);
+            break;
+        }
+    if ((rc = wcn_send(b, &c, m, wlan_start_req(m), 1000))) {
+        wc_log("Wi-Fi start not taken", rc);
         return rc;
     }
     for (int k = 0; k < 8; k++) {
@@ -165,7 +175,8 @@ static int wc_wlan(const struct rpm_bus *b, uint8_t *m)
                  (uint32_t)m[8] | (uint32_t)m[9] << 8, m[10], m[11], m[15], m[14], m[13], m[12], (char *)m + 16 + 64,
                  (char *)m + 16);
         gpu_ramlog(l);
-        return m[8] | m[9];
+        rc = m[8] | m[9];
+        return rc ? rc : wl_scan(b, &c, m);
     }
     return WCN_ETIMEOUT;
 }
@@ -268,7 +279,7 @@ static int wc_go(void)
     wc_channels(&b);
     rc = wc_bluetooth(&b, m);
     wc_channels(&b);
-    int rw = wc_wlan(&b, m);
+    int rw = wc_wlan(&b, m, copy + 4, len - 4u);
     return rc ? rc : rw;
 }
 

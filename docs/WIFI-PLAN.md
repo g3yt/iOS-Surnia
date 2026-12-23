@@ -1,7 +1,7 @@
 # Wi-Fi and Bluetooth: plan (started 2026-12-22)
 
-**State: the processor runs under iOS and both halves answer (2026-12-22, run
-wcn3); nothing of iOS uses it yet.** Facts are from the stock device tree
+**State: a Wi-Fi scan works (2026-12-22, run wscan1: 34 beacons, 14 networks on
+channels 1-13); nothing of iOS uses it yet.** Facts are from the stock device tree
 (board 0x46/0x8300), the stock firmware package and mainline Linux v6.6.
 
 ## The hardware
@@ -41,7 +41,21 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
 6. WLAN_CTRL: START_REQ without settings -> status 0, "WCN v2.0 RadioPhy
    vRhea_GF_1.12 with 19.2MHz XO", "CNSS-PR-2-0-1-1-c1-00011-1".
 
+7. Scan (`wlan.c`, `wlancore.c`, host-tested): calibration again on WLAN_CTRL, START
+   with Linux's 45 settings, the two DXE receive rings (16 buffers of 4 KB each,
+   polled, seen through an uncached view), ADD_STA_SELF with a made-up address,
+   INIT_SCAN, 120 ms of listening a channel, FINISH_SCAN. All status 0, no frame
+   dropped. Beacons arrive on the high ring (channel 3, queue 4). DXE is at
+   0x0a202000, CCU at 0x0a204000.
+
 ## Next
+
+- **Joining a WPA2 network** (test image first): the transmit rings, open
+  authentication and association, CONFIG_BSS/CONFIG_STA, the 4-way handshake,
+  SET_STAKEY/SET_BSSKEY. The PMK can be worked out on the Mac.
+- **Then an ordinary network interface**: the kernelcache has ifnet_allocate,
+  ifnet_attach, ifnet_input and ether_ioctl, so an Ethernet-like en0 with DHCP may do
+  before (or instead of) IO80211Family. Not tried. Settings' Wi-Fi page needs the latter.
 
 - **Bluetooth into iOS.** BTServer opens /dev/uart.bluetooth (or
   cu.bluetooth) and speaks HCI over a serial line (H4: a type byte, then the
@@ -51,7 +65,7 @@ Linux wcn36xx), APPS_RIVA_BT_CMD and APPS_RIVA_BT_ACL (Bluetooth HCI).
   btpoweroff), and the address (Android keeps it in /persist/bluetooth).
 - **Into the normal image:** start it after the root mount, not blocking boot;
   the firmware adds about 4 MB to the image.
-- **Wi-Fi:** the data rings (DXE), a scan, joining (WPA2), then a driver for
+- **Settings' Wi-Fi page:** a driver for
   Apple's IO80211Family, which is in the kernelcache (IO80211Controller,
   IO80211Interface); its Broadcom driver shows what wifid expects. By far the
   biggest part.

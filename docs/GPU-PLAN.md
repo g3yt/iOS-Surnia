@@ -698,3 +698,10 @@ gpu/gli/nodepth.c leaves the test out for GeometryJump, after timing the GPU wit
 without in turn, 30 frames each (960 frames from frame 120); the faster stays.
 /private/var/surnia-gl-depth keeps it on. Not yet run. sd_update.sh now keeps tiles on
 once the speed test passed (SURNIA_TILES=off resets).
+
+Eighth run (a14c5e9): depth left out, 42 -> 24 tiles, picture unharmed (user: "everything
+visually looks fine but laggy"). Measured in the game, 480 frames each: **13.30 ms with,
+12.81 without**: only 4%; tiles were not the big cost. Fingerdash now 13.5-15.6 ms mostly
+(55-58 fps), 17-19.2 ms in the heavy stretches (42-49 fps). A frame takes 17.6 ms even
+where the GPU needs 13.7 on average, so single frames miss the display's beat: next time
+log the slowest frames, not averages. Paused here; the user moved on to Wi-Fi.
