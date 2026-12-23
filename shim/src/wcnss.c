@@ -20,7 +20,8 @@
 #define CRYPTO_CFG       (GCC_BASE + 0x16008u)
 #define CRYPTO_VOTE      (GCC_BASE + 0x45004u)   /* bits 0-2: ahb, axi, core */
 
-static uint32_t pil(uint32_t cmd, uint32_t arginfo, uint32_t a, uint32_t b, uint32_t c)
+/* Also the modem's reset (modem.c). */
+uint32_t pil_call(uint32_t cmd, uint32_t arginfo, uint32_t a, uint32_t b, uint32_t c)
 {
     register uint32_t r0 __asm__("r0") = 0, r1 __asm__("r1") = 0, r2 __asm__("r2"), r3 __asm__("r3");
     register uint32_t r4 __asm__("r4"), r5 __asm__("r5"), r6 __asm__("r6") = 0;
@@ -69,11 +70,11 @@ int wcnss_stage(uint32_t payload_base, uint32_t payload_size)
     writel(readl(CRYPTO_VOTE) | 7u, CRYPTO_VOTE);
     udelay(50);
 
-    uint32_t r = pil(1, 0x82u, WCN_PAS_ID, (uint32_t)(uintptr_t)meta, 0);   /* (value, read-write buffer) */
+    uint32_t r = pil_call(1, 0x82u, WCN_PAS_ID, (uint32_t)(uintptr_t)meta, 0);   /* (value, read-write buffer) */
     klog(r ? CON_BAD : CON_NORMAL, "wcnss: TZ init_image %x\n", r);
     if (r)
         return -10;
-    r = pil(2, 3u, WCN_PAS_ID, WCN_MEM_BASE, p.size);
+    r = pil_call(2, 3u, WCN_PAS_ID, WCN_MEM_BASE, p.size);
     klog(r ? CON_BAD : CON_NORMAL, "wcnss: TZ mem_setup %x\n", r);
     if (r)
         return -11;

@@ -169,6 +169,17 @@ os.chmod(path, 0o600)
 PY
 mkdir -p "$VOL/private/var/mobile/Library/Logs"
 chown 501:501 "$VOL/private/var/mobile/Library/Logs"
+# The modem's settings (tools/android/modemst.py), private to this phone. Once only:
+# from then on the modem keeps its own changes in the card's copies.
+for t in modemst1 modemst2 fsc fsg; do
+    if [ -f "$HERE/fw/modem/settings/$t" ] && [ ! -f "$VOL/private/var/surnia-modem/$t" ]; then
+        mkdir -p "$VOL/private/var/surnia-modem"
+        chown 0:0 "$VOL/private/var/surnia-modem"
+        chmod 700 "$VOL/private/var/surnia-modem"
+        install -o 0 -g 0 -m 600 "$HERE/fw/modem/settings/$t" "$VOL/private/var/surnia-modem/$t"
+        echo "modem settings: $t copied to the card"
+    fi
+done
 # Weather's folder put back after Cydia rebuilds the list of apps, and a check of
 # whether tweaks can change loaded code (jb/; `make jb`).
 for t in apps codeprobe; do

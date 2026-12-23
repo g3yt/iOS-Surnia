@@ -39,7 +39,7 @@ LIBGCC := $(shell $(CC) $(ARCHFLAGS) -print-libgcc-file-name)
 
 SHIM_C := main.c smp.c lib.c libc_mem.c fdt.c memmap.c fb.c font8x8.c console.c \
           plog.c log.c mdp.c mdp_pick.c spmi.c pmic.c timer.c payload.c \
-          macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c wcnss.c wcnsscore.c
+          macho.c adt.c xnu_prep.c xnu.c lzss.c lzma.c mmu.c wcnss.c wcnsscore.c modem.c
 SHIM_OBJS := $(OUT)/obj/start.o $(addprefix $(OUT)/obj/,$(SHIM_C:.c=.o))
 
 .PHONY: all test check lint payload bootimg clean dtinfo xnuplan xnu-inputs xnu-patch mon keybag hidd gputest gputri gli glestest gldemo iosurftest FORCE gpufw
@@ -66,7 +66,10 @@ $(OUT)/obj/%.o: $(SRC)/%.c $(wildcard $(INC)/*.h) Makefile | $(OUT)/obj
 $(OUT)/obj/wcnsscore.o: kext/msmaudio/wcnsscore.c kext/msmaudio/wcnsscore.h | $(OUT)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
 $(OUT)/obj/wcnss.o $(OUT)/obj/wcnsscore.o: CFLAGS += -Ikext/msmaudio -DWCN_NO_SMD
-$(OUT)/obj/wcnss.o: kext/msmaudio/wcnsscore.h
+$(OUT)/obj/wcnss.o $(OUT)/obj/modem.o: kext/msmaudio/wcnsscore.h
+$(OUT)/obj/modem.o: CFLAGS += -Ikext/msmaudio -Ikext/msmio
+$(OUT)/obj/main.o: CFLAGS += -Ikext/msmio
+$(OUT)/obj/modem.o $(OUT)/obj/main.o: kext/msmio/modem.h
 
 $(OUT)/obj/%.o: $(SRC)/%.S | $(OUT)/obj
 	$(CC) $(ASFLAGS) -c $< -o $@
@@ -288,17 +291,22 @@ $(OUT)/msmaudio.kext: $(OUT)/msmaudio.elf tools/mkkext.py
 # IOHIDFamily's, which has no symbol table (kext/msmio/sens.c says from where).
 IO_BASE := 0x80c42000
 IO_DIR  := kext/msmio
-IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c mic.c jack.c cam.c
+IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c mic.c jack.c cam.c ipccore.c modem.c wcnsscore.c
 IO_OBJS := $(addprefix $(OUT)/io/,$(IO_C:.c=.o))
 IO_EXTRA := AppleEmbeddedHIDEventService_gMetaClass=0x8050ab90 AppleEmbeddedHIDEventService_vtable=0x80508660 \
             AppleEmbeddedHIDEventService_ctor=0x80501fa5 IOHIDEvent_light=0x805003f5 IOHIDEvent_prox=0x8050047d
-IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel rpm_ldo
+IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel rpm_ldo smd_get smd_set smd_open
 # and from the audio kext
 IO_AUDIO_SYMS := mic_hook hw_ready
 $(OUT)/io:
 	mkdir -p $@
 $(OUT)/io/%.o: $(IO_DIR)/%.c $(wildcard $(IO_DIR)/*.h) $(AUDIO_DIR)/msmaudio.h $(KEXT_DIR)/kern.h $(INC)/soc.h Makefile | $(OUT)/io
 	$(CC) $(KEXT_CFLAGS) -Os -I$(IO_DIR) -c $< -o $@
+# The shared-memory channels again (wcnsscore.c), for the modem's end: edge 0, host 1.
+$(OUT)/io/wcnsscore.o $(OUT)/io/modem.o: KEXT_CFLAGS += -DWCN_SMD_EDGE=0u -DWCN_SMEM_HOST=1u -I$(AUDIO_DIR) -I$(KEXT_DIR)
+$(OUT)/io/wcnsscore.o: $(AUDIO_DIR)/wcnsscore.c $(AUDIO_DIR)/wcnsscore.h $(KEXT_DIR)/rpmcore.h Makefile | $(OUT)/io
+	$(CC) $(KEXT_CFLAGS) -Os -c $< -o $@
+$(OUT)/io/modem.o: $(AUDIO_DIR)/wcnsscore.h
 $(OUT)/io/imports.ld: $(IO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf $(OUT)/msmaudio.elf tools/fbsyms.py
 	$(NM) -u $(IO_OBJS) > $(OUT)/io/undefined.txt
 	$(NM) --defined-only $(IO_OBJS) > $(OUT)/io/defined.txt
@@ -379,6 +387,11 @@ $(OUT)/host/test_vibcore: tests/host/test_vibcore.c kext/msmio/vibcore.c kext/ms
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -Ikext/msmio tests/host/test_vibcore.c kext/msmio/vibcore.c -o $@
 
+$(OUT)/host/test_ipccore: tests/host/test_ipccore.c kext/msmio/ipccore.c kext/msmio/ipccore.h
+	mkdir -p $(OUT)/host
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ikext/msmio tests/host/test_ipccore.c kext/msmio/ipccore.c -o $@
+
 $(OUT)/host/test_wlancore: tests/host/test_wlancore.c kext/msmaudio/wlancore.c kext/msmaudio/wlancore.h
 	mkdir -p $(OUT)/host
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-sign-compare -fsanitize=address,undefined \
@@ -406,7 +419,7 @@ $(OUT)/host/test_aes: tests/host/test_aes.c $(KEXT_DIR)/aes.c $(KEXT_DIR)/aes.h
 test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/host/test_fbcore $(OUT)/host/test_sdcore \
       $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore \
       $(OUT)/host/test_wcnsscore $(OUT)/host/test_wlancore $(OUT)/host/test_a80211 $(OUT)/host/test_wpa $(OUT)/host/test_pixconv \
-      $(OUT)/host/test_btcore $(OUT)/host/test_hubcore $(OUT)/host/test_vibcore
+      $(OUT)/host/test_btcore $(OUT)/host/test_hubcore $(OUT)/host/test_vibcore $(OUT)/host/test_ipccore
 	$(PYTHON) -I tests/make_fixtures.py $(OUT)/host
 	$(OUT)/host/test_host $(OUT)/host
 	$(OUT)/host/test_mon
@@ -424,6 +437,7 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
 	$(OUT)/host/test_btcore
 	$(OUT)/host/test_hubcore
 	$(OUT)/host/test_vibcore
+	$(OUT)/host/test_ipccore
 	$(OUT)/host/test_wpa
 	$(PYTHON) -I tests/test_tools.py
 
@@ -525,7 +539,7 @@ bootimg: $(OUT)/shim.bin $(OUT)/payload.bin $(if $(ROOTFS),$(OUT)/rootfs.pk)
 	@test -n "$(STOCK)" || { echo "usage: make bootimg STOCK=path/to/stock-boot.img"; exit 2; }
 	@test -z "$(ROOTFS)" -o -z "$(RAMDISK)" || { echo "ROOTFS and RAMDISK are alternatives"; exit 2; }
 	$(PYTHON) -I tools/surnia_bootimg.py pack --stock "$(STOCK)" --kernel $(OUT)/shim.bin \
-	    --ramdisk $(OUT)/payload.bin --kernel-addr $(SHIM_BASE) $(if $(ROOTFS),--rootfs $(OUT)/rootfs.pk) -o $(IMG)
+	    --ramdisk $(OUT)/payload.bin --kernel-addr $(SHIM_BASE) $(if $(ROOTFS),--rootfs $(OUT)/rootfs.pk) $(if $(MODEM),--modem $(MODEM)) -o $(IMG)
 
 clean:
 	rm -rf $(OUT)

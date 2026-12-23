@@ -15,7 +15,10 @@
 #define WCN_MEM_BASE    0x8bd00000u   /* peripheral_mem */
 #define WCN_MEM_SIZE    0x00600000u
 #define WCN_PAS_ID      6u            /* qcom,pas-id */
+#ifndef WCN_SMD_EDGE          /* the modem's build has its own (kext/msmio) */
 #define WCN_SMD_EDGE    6u
+#define WCN_SMEM_HOST   4u
+#endif
 #define WCN_IPC_SMD     (1u << 17)    /* APCS IPC bit (qcom,smd-irq-bitmask) */
 #define WCN_PMU_BASE    0x0a21b000u
 #define WCN_PMU_CFG     (WCN_PMU_BASE + 0x1004u)
@@ -42,7 +45,7 @@
 #define WCN_EMANY    (-4)
 #define WCN_ETIMEOUT (-5)
 
-#define WCN_MAX_SEGS 16u
+#define WCN_MAX_SEGS 32u        /* the modem has 24 (shim/src/modem.c) */
 struct wcn_seg {
     unsigned index;          /* file wcnss.b<index> */
     uint32_t phys;           /* where it goes */

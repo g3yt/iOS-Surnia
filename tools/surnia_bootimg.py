@@ -17,6 +17,7 @@ The result is for `fastboot boot` only. Never flash it.
 import argparse
 import hashlib
 import os
+import re
 import struct
 import sys
 import zlib
@@ -364,6 +365,21 @@ def cmd_pack(args):
             raise SystemExit(f"image is {len(out):#x} bytes; fastboot's download buffer holds "
                              f"{FASTBOOT_BUF_SIZE:#x}")
         where += f", root filesystem appended ({len(cont):#x} bytes)"
+    if args.modem:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import mkpayload
+        if args.rootfs:
+            raise SystemExit("--rootfs and --modem share the appended container: one of them")
+        names = sorted(n for n in os.listdir(args.modem) if re.fullmatch(r"mba\.mbn|modem\.(mdt|b\d\d)", n))
+        if "mba.mbn" not in names or "modem.mdt" not in names:
+            raise SystemExit(f"{args.modem}: no mba.mbn and modem.mdt (tools/modemfw.py)")
+        boot_id = out[BOOT_ID_OFF:BOOT_ID_OFF + 32]
+        pad = -len(out) % ROOTFS_ALIGN
+        cont = mkpayload.build([(n, read(os.path.join(args.modem, n)), 0) for n in names] + [("boot-id", boot_id, 0)])
+        out = out + bytes(pad) + cont
+        if len(out) > LK_HOLES[0][0]:
+            raise SystemExit(f"image is {len(out):#x} bytes; LK writes at {LK_HOLES[0][0]:#x}")
+        where += f", modem firmware appended ({len(cont):#x} bytes)"
     with open(args.output, "wb") as f:
         f.write(out)
     print(f"{args.output}: {len(out)} bytes; shim @ {kernel_addr:#x}, {where}, "
@@ -384,6 +400,7 @@ def main(argv=None):
     p.add_argument("--ramdisk", required=True)
     p.add_argument("--kernel-addr", default="0x80008000")
     p.add_argument("--cmdline", help="replace the stock command line")
+    p.add_argument("--modem", help="folder with the modem's firmware to append (tools/modemfw.py)")
     p.add_argument("--rootfs", help="LZMA root filesystem entry to append (read from fastboot's buffer)")
     p.add_argument("-o", "--output", required=True)
     args = ap.parse_args(argv)

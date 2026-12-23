@@ -11,6 +11,9 @@ uint64_t timer_us(void);
 void udelay(uint32_t us);
 void mdelay(uint32_t ms);
 
+/* ---- TrustZone's firmware loader service (wcnss.c) ---- */
+uint32_t pil_call(uint32_t cmd, uint32_t arginfo, uint32_t a, uint32_t b, uint32_t c);
+
 /* ---- SPMI PMIC arbiter v2 ---- */
 #define SPMI_OK            0
 #define SPMI_ENOAPID      (-1)   /* peripheral not mapped to any channel */

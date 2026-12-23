@@ -38,6 +38,9 @@ extern volatile uint32_t jack_hub;          /* the sensor hub's headset state (h
 /* ---- cam.c: asks both camera sensors for their IDs, once ---- */
 void cam_start(void);
 
+/* ---- modem.c: talks to the modem, if the shim started it ---- */
+void modem_go(void);
+
 /* ---- vib.c: the vibrator (MSMVibrator) ---- */
 void vib_meta_init(void);
 void vib_meta_fini(void);

@@ -140,8 +140,6 @@ int wcn_parse(const uint8_t *pkt, uint32_t len, struct wcn_event *e)
 #include "rpmcore.h"
 #define SMD_HDR 20u
 
-#define APPS_AND_WCNSS 0x00040000u       /* host0 0, host1 4 */
-
 static int partition(const struct rpm_bus *b, uint32_t *at, uint32_t *size)
 {
     uint32_t toc = b->smem + b->smem_size - 4096u;
@@ -150,7 +148,7 @@ static int partition(const struct rpm_bus *b, uint32_t *at, uint32_t *size)
     uint32_t n = b->rd(toc + 8u);
     for (uint32_t i = 0; i < n && i < 84u; i++) {
         uint32_t e = toc + 32u + 48u * i, off = b->rd(e), sz = b->rd(e + 4u);
-        if (b->rd(e + 12u) != APPS_AND_WCNSS && b->rd(e + 12u) != 4u)
+        if (b->rd(e + 12u) != WCN_SMEM_HOST << 16 && b->rd(e + 12u) != WCN_SMEM_HOST)    /* us and it */
             continue;
         if ((off & 3u) || off > b->smem_size || sz > b->smem_size - off || sz < 32u)
             return WCN_EFORMAT;

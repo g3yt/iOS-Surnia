@@ -214,16 +214,19 @@ static uint32_t round_to(uint32_t v, uint32_t a)
 }
 
 /*
- * The root container appended to the boot image that `fastboot boot` left at
+ * The container appended to the boot image that `fastboot boot` left at
  * the start of LK's download buffer. RAM keeps what an earlier download left
  * past a shorter image, so the container must carry this image's id (the
  * header's SHA-1 field) in its "boot-id" entry.
  */
-static void find_root(void)
+static struct payload appended;
+static int have_appended;
+
+static void find_appended(void)
 {
     const uint8_t *b = (const uint8_t *)(uintptr_t)FASTBOOT_BUF_BASE;
     if (k_strncmp((const char *)b, "ANDROID!", 8)) {
-        klog(CON_DIM, "no boot image at %08x: no root\n", FASTBOOT_BUF_BASE);
+        klog(CON_DIM, "no boot image at %08x: nothing appended\n", FASTBOOT_BUF_BASE);
         return;
     }
     uint32_t ps = ld_le32(b + 36), off;
@@ -241,7 +244,7 @@ static void find_root(void)
     struct payload pl;
     if (off >= FASTBOOT_BUF_SIZE - PAYLOAD_HDR_SIZE ||
         payload_open(&pl, b + off, FASTBOOT_BUF_SIZE - off)) {
-        klog(CON_DIM, "no root container at %08x\n", FASTBOOT_BUF_BASE + off);
+        klog(CON_DIM, "no appended container at %08x\n", FASTBOOT_BUF_BASE + off);
         return;
     }
     /* payload_entry_at, not payload_find: that would hash the 233 MiB entry, uncached. */
@@ -252,9 +255,28 @@ static void find_root(void)
             crc32(0, e.data, 32) == e.crc && !k_memcmp(e.data, b + 576, 32))
             id_ok = 1;
     if (!id_ok) {
-        klog(CON_WARN, "root container at %08x is from another image\n", FASTBOOT_BUF_BASE + off);
+        klog(CON_WARN, "container at %08x is from another image\n", FASTBOOT_BUF_BASE + off);
         return;
     }
+    appended = pl;
+    have_appended = 1;
+}
+
+/* The root filesystem in it, or the modem's firmware (modem.c). */
+static int appended_modem;
+
+static void find_root(void)
+{
+    find_appended();
+    if (!have_appended)
+        return;
+    struct payload pl = appended;
+    struct payload_entry e;
+    for (uint32_t i = 0; i < pl.count; i++)
+        if (!payload_entry_at(&pl, i, &e) && !k_strcmp(e.name, "modem.mdt"))
+            appended_modem = 1;
+    if (appended_modem)
+        return;
     for (uint32_t k = 0; k < ROOT_PARTS; k++) {
         char want[16] = "ramdisk";
         if (k) {
@@ -1059,6 +1081,7 @@ void fault_entry(uint32_t kind, const struct fault_frame *f)
 /* ---------------- entry ---------------- */
 
 int wcnss_stage(uint32_t payload_base, uint32_t payload_size);   /* wcnss.c */
+#include "modem.h"
 
 void shim_main(const struct boot_entry *be)
 {
@@ -1111,6 +1134,13 @@ void shim_main(const struct boot_entry *be)
         klog(CON_NORMAL, "smp: %d of %u other cores parked\n", parked, cfg.cpus - 1u);
 
     wcnss_stage(payload_base, payload_size);
+    int modem_ok = 0;
+    if (appended_modem) {
+        cached_on();
+        modem_ok = !modem_check(&appended);
+        cached_off();
+    }
+    modem_start(modem_ok ? &appended : 0);
 
     uint64_t xb, xs;
     if (memmap_largest_free(&mm, 0x100000, &xb, &xs))
