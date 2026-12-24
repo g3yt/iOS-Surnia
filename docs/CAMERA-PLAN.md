@@ -111,4 +111,23 @@ Focus, exposure mode and white balance are asked for first and need nothing. Not
   photos of the front are turned upside down by the plug-in.
 - Log: brightness and the number of pictures nobody took, at pictures 1, 30 and 100.
 
-Not yet run. Photos: the software JPEG encoder and VideoToolbox's own 420f -> BGRA are there; not tried.
+Run: both previews show (fourth run, below).
+
+## 2026-12-23: fourth run in iOS: both previews work; no photos, the back blurrier than Android
+
+- **Photos.** The shutter's sound played, no photo was asked of the plug-in (Celestial takes the newest preview
+  picture, _livesource_CaptureStillImageNow, 33e02716) and nothing was saved. _FigAspenCreateJPEGFromCVPixelBuffer
+  opens AppleJPEGDriver; without one it gives up (33dec138). Only a chip that fails (33dec1cc) leads to
+  _softwareJPEGEncode; "falls back without the driver", written here before, was wrong. tools/cache_patch.py
+  `photo` sends the branch to 33dec1cc: one byte, at 0x3dec138 of the cache; sd_update.sh does it, SURNIA_CAMERA=off
+  takes it back. Memory for the JPEG: PurpleEDRAM, then PurpleGfxMem, which the shim provides. Folders on the card
+  are there and belong to mobile. A photo is 1280 x 960 for now, a preview picture; Android's has 5 MP.
+- **Blur, 1: focus.** The measure of detail was too coarse: simulated with sensor noise, the search ended 76 of
+  1023 steps from the right place on average at 20 % contrast, 376 at worst. Squares of 10-bit differences over all
+  rows: 6 and 16. Subjects of 10 % contrast in the dark still miss (106 on average).
+- **Blur, 2: no sharpening.** Of bars 4 pixels apart the conversion kept 56 % of the contrast; now 94 %
+  (test_convert). Less of it at higher gain. A picture now takes 24 ms of the 33 there are (18 before), still 30 a
+  second in the test without iOS.
+- Tapping to focus is not there: the presets offer no focus point, and offering one moves Celestial to its
+  autofocus processor. The search starts again when the detail in view changes by a third.
+- New in the log: "focus N at P of 1023, detail ..." after each search, "photo taken: error E, JPEG in N bytes".

@@ -32,8 +32,9 @@ int tone_next(struct tone *t, struct expo *e);
 /* Focus by contrast: the lens is moved through its range, then to where the detail
  * was greatest; again when the picture changes for good. `sharp`: detail relative to
  * brightness. 1 when the motor is to go to *pos (0 far to 1023 near). */
-struct focus { int state, pos, best, step, to, wait, off; uint32_t top, ref; unsigned scans; };
+enum { F_START, F_COARSE, F_FINE, F_HOLD };
+struct focus { int state, pos, best, step, to, wait, off; uint32_t top, low, ref; unsigned scans; };   /* low: least detail of the search */
 int focus_next(struct focus *f, uint32_t sharp, int steady, uint32_t *pos);
-/* How much fine detail the middle has (for the focus motor). */
-uint32_t rear_sharpness(const uint8_t *raw, unsigned line, unsigned w, unsigned h);
+/* How much fine detail the middle has, relative to the brightness (tone.mean). */
+uint32_t rear_sharpness(const uint8_t *raw, unsigned line, unsigned w, unsigned h, uint32_t mean);
 #endif

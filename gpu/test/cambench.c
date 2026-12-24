@@ -131,7 +131,7 @@ static void cam_run(int which, int mode, const char *tag, unsigned pictures)
             usleep(200000);
             for (int i = 0; i < 3 && !call(CAM_WAIT, seq, 1500, 0, 2, o); i++)
                 seq = o[1];
-            say("CB focus %u: %#x, sharpness %u", p, kr, rear_sharpness((const uint8_t *)at + o[0] * step, line, w, h));
+            say("CB focus %u: %#x, sharpness %u", p, kr, rear_sharpness((const uint8_t *)at + o[0] * step, line, w, h, tone.mean));
         }
     kr = call(CAM_STOP, 0, 0, 0, 0, o);
     say("CB %s: stop %#x", tag, kr);

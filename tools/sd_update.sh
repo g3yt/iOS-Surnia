@@ -204,11 +204,13 @@ done
 # for. The original list of sizes stays beside ours. `sudo SURNIA_CAMERA=off
 # tools/sd_update.sh` puts iOS back as it was without a camera.
 STEP="cameras"
+DSC="$VOL/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7"
 CAMSET="$VOL/System/Library/Frameworks/MediaToolbox.framework/N94/AVCaptureSession.plist"
 CAMPLUG="$VOL/System/Library/MediaCapture/H2ISP.mediacapture"
 if [ "${SURNIA_CAMERA:-on}" = off ]; then
     rm -f "$CAMPLUG"
     [ ! -f "$CAMSET.apple" ] || cp -p "$CAMSET.apple" "$CAMSET"
+    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" revert photo
     echo "cameras: off"
 elif [ -f "$HERE/out/H2ISP.mediacapture" ] && [ -f "$CAMSET" ]; then
     [ -f "$CAMSET.apple" ] || cp -p "$CAMSET" "$CAMSET.apple"
@@ -217,6 +219,7 @@ elif [ -f "$HERE/out/H2ISP.mediacapture" ] && [ -f "$CAMSET" ]; then
     mkdir -p "$(dirname "$CAMPLUG")"
     install -o 0 -g 0 -m 755 "$HERE/out/H2ISP.mediacapture" "$CAMPLUG"
     cmp -s "$HERE/out/H2ISP.mediacapture" "$CAMPLUG" || { echo "camera plug-in copy did not verify" >&2; exit 1; }
+    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" apply photo
     echo "cameras: installed"
 fi
 STEP="programs"
@@ -224,7 +227,6 @@ STEP="programs"
 # OpenGLES looks once tools/cache_patch.py has pointed it there. It serves only
 # processes with SURNIA_GL=1 (glestest); the rest still get no EAGLContext.
 # `sudo SURNIA_GL_ENGINE=off tools/sd_update.sh` puts Apple's back (sudo drops the caller's environment).
-DSC="$VOL/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7"
 ENGINE_DIR="$VOL/System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle"
 if [ "${SURNIA_GL_ENGINE:-on}" = off ]; then
     /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" revert

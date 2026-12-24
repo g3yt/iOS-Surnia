@@ -1,5 +1,6 @@
 /* user/h2isp/convert.c on the Mac (arm64 has the same NEON intrinsics): flat colours,
  * an edge, exposure control against a pretend sensor. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,7 +77,42 @@ int main(void)
     }
     memset(fy, 77, sizeof fy);
     CHECK(brightness(fy, 640, 640, 480) == 77);
-    CHECK(rear_sharpness(raw, L, W, H) == 0);
+    CHECK(rear_sharpness(raw, L, W, H, 100) == 0);
+    /* detail: grey bars 4 and 64 pixels apart must keep nearly the same contrast; flat stays flat */
+    double kept[2];
+    for (int k = 0; k < 2; k++) {
+        double period = k ? 4 : 64, a = 0, b = 0;
+        tone_start(&t, 0);
+        for (int j = 0; j < H; j++)
+            for (int i = 0; i < W; i += 4) {
+                unsigned low = 0;
+                for (int q = 0; q < 4; q++) {
+                    int red = !(j & 1) && (q & 1), blue = (j & 1) && !(q & 1);
+                    double v = 150 + 40 * sin(2 * M_PI * (i + q) / period);
+                    unsigned x = 64 + (unsigned)(v * 256 / (red ? t.wr : blue ? t.wb : 256) + .5);
+                    raw[j * L + i / 4 * 5 + q] = (uint8_t)(x >> 2);
+                    low |= (x & 3) << 2 * q;
+                }
+                raw[j * L + i / 4 * 5 + 4] = (uint8_t)low;
+            }
+        rear_picture(&t, raw, L, W, H, y, W, uv, W);
+        for (int i = 128; i < W - 128; i++) {
+            a += y[H / 2 * W + i] * sin(2 * M_PI * i / period);
+            b += y[H / 2 * W + i] * cos(2 * M_PI * i / period);
+        }
+        kept[k] = sqrt(a * a + b * b);
+        int off = 0;                    /* the first and last rows have no neighbour on one side: nearly the same */
+        for (int i = 0; i < W; i++) {
+            int d0 = abs(y[i] - y[2 * W + i]), d1 = abs(y[(H - 1) * W + i] - y[(H - 3) * W + i]);
+            off = d0 > off ? d0 : off;
+            off = d1 > off ? d1 : off;
+        }
+        printf("edge rows: at most %d of 255 off\n", off);
+        CHECK(off <= 4);
+    }
+    printf("detail: bars 4 pixels apart keep %.0f %% of their contrast\n", 100 * kept[1] / kept[0]);
+    CHECK(kept[1] > 0.85 * kept[0] && kept[1] < 1.15 * kept[0]);
+    CHECK(rear_sharpness(raw, L, W, H, 150) > 50);
     /* focus: a lens whose detail peaks at `peak`; the scene changes once */
     struct focus fo = { 0 };
     int lens = 0, peak = 410, moves = 0;

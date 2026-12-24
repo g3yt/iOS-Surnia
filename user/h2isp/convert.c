@@ -107,11 +107,41 @@ static void sample(struct tone *t, const uint8_t *raw, unsigned line, unsigned w
 #define SAT_U ((int16_t)(0.564 * 1.30 * 128))
 #define SAT_V ((int16_t)(0.713 * 1.30 * 128))
 
+/* Row c with the detail given back that the Bayer pattern's averaging takes: of bars 4 pixels
+ * apart 56 % of the contrast was left (tests/host/test_convert.c measures it). Added is the
+ * difference from a 3 x 3 average, less `less` so that noise is not raised, at most MOST, times
+ * 15/8, 9/8 or 5/8 (`k` 2, 1, 0). Bytes only: 9 ms a picture went into it with 16 bits. */
+#define MOST 48
+static inline uint8x16_t times(uint8x16_t m, int k)
+{
+    uint8x16_t e = vshrq_n_u8(m, 3);
+    return k == 2 ? vsubq_u8(vaddq_u8(m, m), e) : vaddq_u8(e, k ? m : vshrq_n_u8(m, 1));
+}
+
+static void sharpen(const uint8_t *p, const uint8_t *c, const uint8_t *n, unsigned w, int k, unsigned less, uint8_t *o)
+{
+    static uint8_t avg[2560 + 32] __attribute__((aligned(16)));
+    uint8_t *v = avg + 16;
+    for (unsigned i = 0; i < w; i += 16)
+        vst1q_u8(v + i, vrhaddq_u8(vhaddq_u8(vld1q_u8(p + i), vld1q_u8(n + i)), vld1q_u8(c + i)));
+    v[-1] = v[0];
+    v[w] = v[w - 1];
+    const uint8x16_t core = vdupq_n_u8((uint8_t)less), most = vdupq_n_u8(MOST);
+    for (unsigned i = 0; i < w; i += 16) {
+        uint8x16_t x = vld1q_u8(c + i), b = vrhaddq_u8(vhaddq_u8(vld1q_u8(v + i - 1), vld1q_u8(v + i + 1)), vld1q_u8(v + i)),
+                   up = vminq_u8(vqsubq_u8(vqsubq_u8(x, b), core), most), down = vminq_u8(vqsubq_u8(vqsubq_u8(b, x), core), most);
+        vst1q_u8(o + i, vqsubq_u8(vqaddq_u8(x, times(up, k)), times(down, k)));
+    }
+}
+
 void rear_picture(struct tone *t, const uint8_t *raw, unsigned line, unsigned w, unsigned h, uint8_t *y, unsigned ystep,
                   uint8_t *uv, unsigned uvstep)
 {
     static uint8_t rows[3][2560 + 64] __attribute__((aligned(16)));
+    static uint8_t lum[3][2560] __attribute__((aligned(16)));       /* Y before sharpening, the last three rows */
     uint8_t *r[3] = { rows[0] + 16, rows[1] + 16, rows[2] + 16 };
+    const int k = t->now.gain <= 64 ? 2 : t->now.gain <= 128 ? 1 : 0;   /* dark: more noise than detail */
+    const unsigned less = t->now.gain <= 64 ? 1 : t->now.gain <= 128 ? 2 : 4;
     const uint8x16_t even = vreinterpretq_u8_u16(vdupq_n_u16(0x00ff));
     sample(t, raw, line, w, h);
     unpack(t, raw, w, 0, r[1]);
@@ -119,7 +149,7 @@ void rear_picture(struct tone *t, const uint8_t *raw, unsigned line, unsigned w,
     memcpy(r[0] - 1, r[2] - 1, w + 2);          /* above the first row: like the one below it */
     for (unsigned j = 0; j < h; j++) {
         const uint8_t *p = r[0], *c = r[1], *n = r[2];
-        uint8_t *yo = y + j * ystep, *co = uv + j / 2 * uvstep;
+        uint8_t *yo = lum[j % 3], *co = uv + j / 2 * uvstep;
         for (unsigned i = 0; i < w; i += 16) {
             uint8x16_t m = vld1q_u8(c + i), H = vrhaddq_u8(vld1q_u8(c + i - 1), vld1q_u8(c + i + 1)),
                        V = vrhaddq_u8(vld1q_u8(p + i), vld1q_u8(n + i)),
@@ -152,6 +182,10 @@ void rear_picture(struct tone *t, const uint8_t *raw, unsigned line, unsigned w,
                 vst2_u8(co + i, o);
             }
         }
+        if (j)
+            sharpen(lum[(j < 2 ? 0 : j - 2) % 3], lum[(j - 1) % 3], lum[j % 3], w, k, less, y + (j - 1) * ystep);
+        if (j + 1 == h)
+            sharpen(lum[(j - 1) % 3], lum[j % 3], lum[j % 3], w, k, less, y + j * ystep);
         uint8_t *old = r[0];
         r[0] = r[1];
         r[1] = r[2];
@@ -228,18 +262,26 @@ int tone_next(struct tone *t, struct expo *e)
     return 1;
 }
 
-uint32_t rear_sharpness(const uint8_t *raw, unsigned line, unsigned w, unsigned h)
+uint32_t rear_sharpness(const uint8_t *raw, unsigned line, unsigned w, unsigned h, uint32_t mean)
 {
-    uint32_t s = 0, n = 0;
-    for (unsigned j = h / 3 & ~1u; j < h * 2 / 3; j += 4) {
+    /* Squares: edges count, noise hardly. With plain differences of the upper 8 bits the search
+     * ended 59 of 1023 steps off on average with everyday contrast (2026-12-23, simulated). */
+    uint64_t s = 0;
+    uint32_t n = 0;
+    for (unsigned j = h / 3 & ~1u; j < h * 2 / 3; j++) {
         const uint8_t *p = raw + j * line + w / 12 * 5;
-        for (unsigned g = 0; g < w / 12; g++, p += 5, n++)
-            s += (uint32_t)(p[0] > p[2] ? p[0] - p[2] : p[2] - p[0]);
+        for (unsigned g = 0; g < w / 12; g++, p += 5, n += 2) {
+            uint32_t l = p[4];
+            int d = (int)((uint32_t)p[0] << 2 | (l & 3)) - (int)((uint32_t)p[2] << 2 | (l >> 4 & 3)),
+                e = (int)((uint32_t)p[1] << 2 | (l >> 2 & 3)) - (int)((uint32_t)p[3] << 2 | l >> 6);
+            s += (uint32_t)(d * d) + (uint32_t)(e * e);
+        }
     }
-    return n ? s * 100 / n : 0;
+    uint64_t m = mean + 8;
+    s = n ? s * 65536 / (n * m * m) : 0;
+    return s > 0x3fffffff ? 0x3fffffff : (uint32_t)s;
 }
 
-enum { F_START, F_COARSE, F_FINE, F_HOLD };
 #define F_FIRST 0
 #define F_LAST  720             /* nearer than a hand's breadth is not searched */
 #define F_STEP  90
@@ -268,6 +310,7 @@ int focus_next(struct focus *f, uint32_t sharp, int steady, uint32_t *pos)
         f->step = F_STEP;
         f->to = F_LAST;
         f->top = 0;
+        f->low = ~0u;
         f->best = F_FIRST;
         f->scans++;
         return focus_go(f, F_FIRST, pos);
@@ -277,6 +320,7 @@ int focus_next(struct focus *f, uint32_t sharp, int steady, uint32_t *pos)
             f->top = sharp;
             f->best = f->pos;
         }
+        f->low = sharp < f->low ? sharp : f->low;
         if (f->pos + f->step <= f->to)
             return focus_go(f, f->pos + f->step, pos);
         if (f->state == F_COARSE) {

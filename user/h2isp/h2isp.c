@@ -8,6 +8,7 @@
  *
  * Off: the file /private/var/surnia-camera-off. Log lines: "h2isp:" in the syslog.
  */
+#include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -211,7 +212,7 @@ static void *stream_thread(void *arg)
     uint64_t in[3], o[4] = { 0 }, seq = 0, t0 = mach_absolute_time();
     uint32_t n = 4;
     unsigned got = 0, failed = 0, late = 0;
-    int motor = 1;
+    int motor = 1, focusing = 0;
     vm_address_t at = 0;
     vm_size_t size = 0;
     mach_port_t c = cam_open();
@@ -276,10 +277,18 @@ static void *stream_thread(void *arg)
         }
         uint32_t pos;
         if (s->cam == CAM_REAR && motor &&
-            focus_next(&focus, rear_sharpness(raw, line, (unsigned)s->w, (unsigned)s->h) * 16 / (tone->mean + 8), tone->steady > 0, &pos)) {
+            focus_next(&focus, rear_sharpness(raw, line, (unsigned)s->w, (unsigned)s->h, tone->mean), tone->steady > 0, &pos)) {
             in[0] = pos;
             n = 0;
             motor = !IOConnectCallScalarMethod(c, CAM_FOCUS, in, 1, NULL, &n);
+        }
+        if (focus.state != F_HOLD) {
+            focusing = 1;
+        } else if (focusing) {
+            focusing = 0;
+            if (focus.scans <= 20)
+                LOG("camera %d: focus %u at %d of 1023, detail %u (least %u), gain %u/32, motor %s", s->cam, focus.scans, focus.best,
+                    focus.top, focus.low, (unsigned)tone->now.gain, motor ? "ok" : "DOES NOT ANSWER");
         }
         int rc = deliver(s, image, when, tone, still, &late);
         CFRelease(image);
@@ -523,6 +532,31 @@ static OSStatus stream_set(CMBaseObjectRef obj, CFStringRef key, CFTypeRef v)
 
 struct device { CFArrayRef streams; int dead; };
 
+/* What became of a photo: Celestial tells only the app, and the app tells nobody. */
+static void photo_result(CFTypeRef center, void *me, CFStringRef name, CFTypeRef recorder, CFDictionaryRef info)
+{
+    const char *const keys[] = { "kFigRecorderNotificationInfoKey_PhotoError", "kFigRecorderNotificationInfoKey_JpegSurfaceSize",
+                                 "kFigRecorderNotificationInfoKey_PreviewImageSurfaceSize" };
+    int v[3] = { 0 };
+    for (int i = 0; info && i < 3; i++) {
+        const CFStringRef *k = dlsym(RTLD_DEFAULT, keys[i]);
+        CFTypeRef n = k ? CFDictionaryGetValue(info, *k) : NULL;
+        if (n && CFGetTypeID(n) == CFNumberGetTypeID())
+            CFNumberGetValue(n, kCFNumberIntType, &v[i]);
+    }
+    LOG("photo taken: error %d, JPEG in %d bytes, thumbnail in %d", v[0], v[1], v[2]);
+}
+
+static void watch_photos(void)
+{
+    static int me;
+    CFTypeRef (*center)(void) = dlsym(RTLD_DEFAULT, "CMNotificationCenterGetDefaultLocalCenter");
+    OSStatus (*add)(CFTypeRef, void *, void *, CFStringRef, CFTypeRef, uint32_t) = dlsym(RTLD_DEFAULT, "CMNotificationCenterAddListener");
+    const CFStringRef *name = dlsym(RTLD_DEFAULT, "kFigRecorderNotification_PhotoTaken");
+    if (center && add && name && !__sync_fetch_and_add(&me, 1))
+        add(center(), &me, photo_result, *name, NULL, 0);
+}
+
 static OSStatus device_invalidate(CMBaseObjectRef obj)
 {
     struct device *d = CMBaseObjectGetDerivedStorage(obj);
@@ -658,6 +692,7 @@ OSStatus H2ISPCaptureDeviceCreate(CFAllocatorRef alloc, uint32_t zero, CMBaseObj
     d->streams = list;
     d->dead = 0;
     *out = obj;
+    watch_photos();
     if (say)
         LOG("device made with %d cameras", (int)CFArrayGetCount(list));
     return 0;
