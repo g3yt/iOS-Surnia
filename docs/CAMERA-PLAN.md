@@ -71,3 +71,12 @@ service voted L17 off after asking the rear sensor for its ID. L17 is the panel'
 `vdd` and `vci_disp` of mdss_dsi, always on). Checked in the PMIC's status register on the phone: on with the
 service as it is now, off after that vote. L10 is the cameras' alone. The log says "msmcam: supplies: L17 ...".
 Before switching any supply: look up all its users in tree 13. Runs without anybody at the screen do not see this.
+
+## 2026-12-23: first run in iOS, shutter stays closed
+
+The plug-in was loaded, found both cameras and was torn down and made again 960 times without ever being
+started. Celestial's _livesource_configureVideoProcessingChain (33e0cb82) needs ColorPrimaries,
+TransferFunction and YCbCrMatrix of a stream; without one of them it fails and tries again. H3ISP answers
+709, 709 and 601 (its small pictures); ours does now too. Read on to the end of that function: nothing else
+of what it takes from the stream is missing, noise reduction and face detection are only made when asked for.
+Everything asked or set that the plug-in does not know is logged (150 lines). Not yet run.

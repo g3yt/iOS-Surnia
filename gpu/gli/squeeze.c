@@ -17,6 +17,7 @@
 
 #include "bc3.h"
 #include "gli_priv.h"
+#include "widen.h"
 
 #define DXT5 0x83F3
 enum { LEAST = 64 * 64, BIG = 256 * 256 };
@@ -26,17 +27,30 @@ enum { LEAST = 64 * 64, BIG = 256 * 256 };
 static void (*o_compressed)(GLIContext, GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void *);
 int gli_squeeze_on = -1;
 
-struct part { uint8_t *out; const uint8_t *px; size_t stride; unsigned w, h, r0, r1; uint64_t err; };
+struct part { uint8_t *out; const uint8_t *px; size_t stride; unsigned w, h, r0, r1, fmt, type; uint64_t err; int bad; };
 
 static void *work(void *arg)
 {
     struct part *p = arg;
-    p->err = bc3_rows(p->out, p->px, p->stride, p->w, p->h, p->r0, p->r1);
+    if (p->fmt == GL_RGBA && p->type == GL_UNSIGNED_BYTE) {
+        p->err = bc3_rows(p->out, p->px, p->stride, p->w, p->h, p->r0, p->r1);
+        return NULL;
+    }
+    uint8_t *four = malloc((size_t)p->w * 16);          /* a row of blocks, widened */
+    p->bad = !four;
+    for (unsigned r = p->r0; r < p->r1 && !p->bad; r++) {
+        unsigned y0 = r * 4, n = p->h - y0 < 4 ? p->h - y0 : 4;
+        for (unsigned y = 0; y < n; y++)
+            p->bad |= !widen_row(four + (size_t)y * p->w * 4, p->px + (y0 + y) * p->stride, p->w, p->fmt, p->type);
+        p->err += bc3_rows(p->out + (size_t)r * ((p->w + 3) / 4) * 16, four, (size_t)p->w * 4, p->w, n, 0, 1);
+    }
+    free(four);
     return NULL;
 }
 
-/* RGBA8 pixels for level 0 of the bound 2D texture; 1 when it has them, compressed. */
-int gli_squeeze(GLIContext c, GLsizei w, GLsizei h, size_t stride, const void *px)
+/* Pixels for level 0 of the bound 2D texture; 1 when it has them, compressed. The game's big
+ * sheets are 16 bits a pixel (4444), which Mesa made plain 32 bit rows of (2026-12-23). */
+int gli_squeeze(GLIContext c, GLsizei w, GLsizei h, size_t stride, GLenum fmt, GLenum type, const void *px)
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     if (gli_squeeze_on < 0) {
@@ -52,7 +66,7 @@ int gli_squeeze(GLIContext c, GLsizei w, GLsizei h, size_t stride, const void *p
         return 0;
     uint64_t t0 = mach_absolute_time();
     unsigned rows = ((unsigned)h + 3) / 4;
-    struct part p[2] = { { out, px, stride, (unsigned)w, (unsigned)h, 0, rows, 0 } };
+    struct part p[2] = { { out, px, stride, (unsigned)w, (unsigned)h, 0, rows, fmt, type, 0, 0 } };
     pthread_t th;
     int two = 0;
     if (w * h >= BIG) {
@@ -66,7 +80,7 @@ int gli_squeeze(GLIContext c, GLsizei w, GLsizei h, size_t stride, const void *p
     if (two)
         pthread_join(th, NULL);
     unsigned err = (unsigned)((p[0].err + p[1].err) / ((uint64_t)w * (uint64_t)h * 4));
-    int good = err <= MOST_ERROR;
+    int good = err <= MOST_ERROR && !p[0].bad && !p[1].bad;
     if (good)
         o_compressed(c, GL_TEXTURE_2D, 0, DXT5, w, h, 0, (GLsizei)n, out);
     free(out);
@@ -74,8 +88,8 @@ int gli_squeeze(GLIContext c, GLsizei w, GLsizei h, size_t stride, const void *p
     unsigned ms = (unsigned)((mach_absolute_time() - t0) / 19200u);
     ms_all += ms;
     if (said++ < 60)
-        gli_log("squeeze: %dx%d in %u ms (%u in all), mean square error %u%s", w, h, ms, ms_all, err,
-                good ? "" : ": too much, left as it is");
+        gli_log("squeeze: %dx%d (%x/%x) in %u ms (%u in all), mean square error %u%s", w, h, fmt, type, ms, ms_all, err,
+                good ? "" : ": left as it is");
     return good;
 }
 

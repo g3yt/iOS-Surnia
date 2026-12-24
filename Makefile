@@ -434,7 +434,7 @@ $(OUT)/host/test_h2isp: tests/host/test_h2isp.c user/h2isp/h2isp.c user/h2isp/co
 	    -framework CoreFoundation -framework CoreMedia -framework CoreVideo
 
 # Texture compression (gpu/gli/squeeze.c)
-$(OUT)/host/test_bc3: tests/host/test_bc3.c gpu/gli/bc3.c gpu/gli/bc3.h
+$(OUT)/host/test_bc3: tests/host/test_bc3.c gpu/gli/bc3.c gpu/gli/bc3.h gpu/gli/widen.h
 	@mkdir -p $(@D)
 	cc -O2 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^) -lm
 

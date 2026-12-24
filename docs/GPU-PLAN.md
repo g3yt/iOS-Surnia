@@ -882,3 +882,10 @@ GeometryJump, which never changes a texture after loading and uses no mipmaps. 2
 Quality on its own sheets 31-47 dB; one under 28 dB stays as it is ("squeeze:" lines). Pictures in the test
 differ by 0.5 of 255 on average. Off: `sudo SURNIA_GL_SWITCHES=plaintex tools/sd_update.sh`.
 Not yet run in the game.
+
+First run in the game (2026-12-23, user: "much better, but not perfect"): the display showed every
+game frame itself (300 of 300 refreshes), GPU 7.7-11 ms a frame where it was 11.5-15, 12.8 at 79 draws.
+But only four small textures were compressed: the big sheets come in another format than RGBA8 (probably
+4444, which Mesa makes plain 32 bit rows of; not seen directly). squeeze.c now takes 4444, 5551, 565, RGB8 and
+BGRA8 as well ("squeeze: WxH (format/type)" says which). On the rig a 4444 sheet: 173 ms to compress,
+turned sprites 3.66 -> 1.79 ms.

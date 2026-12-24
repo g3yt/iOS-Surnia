@@ -570,7 +570,7 @@ void gli_tiles_use(int on);
 float sinf(float), cosf(float);
 static void sprites(void)
 {
-    enum { S = 2048, W = 544, H = 960, N = 100, T = 4 };
+    enum { S = 2048, W = 544, H = 960, N = 100, T = 5 };
     enum { K = 1, ROUNDS = 3 };
     static struct gl g;
     if (gliCreateContext(&g.c, NULL, g.d, NULL, 8)) {
@@ -594,6 +594,18 @@ static void sprites(void)
         G(&g, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         G(&g, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         gli_squeeze_on = i == 3;
+        if (i == 4) {           /* 16 bits a pixel, as the game has it */
+            uint16_t *q = (uint16_t *)(void *)px;
+            for (unsigned k = 0; k < S * S; k++) {
+                uint32_t v = px[k];
+                q[k] = (uint16_t)((v >> 4 & 15) << 12 | (v >> 12 & 15) << 8 | (v >> 20 & 15) << 4 | v >> 28);
+            }
+            gli_squeeze_on = 1;
+            G(&g, glTexImage2D, (C, GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *), GL_TEXTURE_2D, 0,
+              GL_RGBA, S, S, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, px);
+            gli_squeeze_on = 0;
+            continue;
+        }
         G(&g, glTexImage2D, (C, GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *), GL_TEXTURE_2D, 0,
           GL_RGBA, i == 2 ? W : S, i == 2 ? H : S, 0, GL_RGBA, GL_UNSIGNED_BYTE, i == 2 ? NULL : px);
         gli_squeeze_on = 0;
@@ -631,7 +643,7 @@ static void sprites(void)
         for (int k = 0; k < 6; k++)
             memcpy(v[i * 6 + (unsigned)k], q[o[k]], 16);
     }
-    for (int ti = 0; ti < 3; ti++) {
+    for (int ti = 0; ti < 4; ti++) {
         int tiled = ti < 2 ? ti : ti + 1;
         double ms[K][ROUNDS];
         uint32_t sum[K];
@@ -666,7 +678,7 @@ static void sprites(void)
             worst = (unsigned)d > worst ? (unsigned)d : worst;
             off += (unsigned)d;
         }
-        static const char *const kind[] = { "rows", "tiled", "small" };
+        static const char *const kind[] = { "rows", "tiled", "small", "4444s" };
         say("GB sprites %.2f texels, %s, %-5s %.2f ms, off the first by %u.%02u on average, %u at most", (double)per[cs / 2], angle ? "turned" : "level ", kind[ti],
             ms[0][1], off / (W * H * 4), (unsigned)(off * 25ull / (W * H) % 100), worst);
     }

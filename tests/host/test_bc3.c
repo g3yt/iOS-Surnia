@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 #include "../../gpu/gli/bc3.h"
+#include "../../gpu/gli/widen.h"
 
 static void block(const uint8_t *b, uint8_t (*o)[4])
 {
@@ -105,6 +106,18 @@ int main(int n, char **v)
             }
         }
         free(p);
+    }
+    static const struct { unsigned fmt, type; uint8_t in[4], out[4]; } wide[] = {
+        { 0x1908, 0x1401, { 1, 2, 3, 4 }, { 1, 2, 3, 4 } }, { 0x80E1, 0x1401, { 1, 2, 3, 4 }, { 3, 2, 1, 4 } },
+        { 0x1907, 0x1401, { 1, 2, 3 }, { 1, 2, 3, 255 } }, { 0x1908, 0x8033, { 0x2F, 0x81 }, { 0x88, 0x11, 0x22, 0xFF } },
+        { 0x1908, 0x8034, { 0x01, 0xF8 }, { 255, 0, 0, 255 } }, { 0x1907, 0x8363, { 0xE0, 0x07 }, { 0, 255, 0, 255 } },
+    };
+    for (unsigned k = 0; k < sizeof wide / sizeof wide[0]; k++) {
+        uint8_t o[4];
+        if (!widen_row(o, wide[k].in, 1, wide[k].fmt, wide[k].type) || memcmp(o, wide[k].out, 4)) {
+            printf("widen %x/%x: wrong\n", wide[k].fmt, wide[k].type);
+            bad = 1;
+        }
     }
     printf("bc3: %s\n", bad ? "BAD" : "ok");
     return bad;

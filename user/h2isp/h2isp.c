@@ -52,7 +52,8 @@ extern int32_t CVPixelBufferLockBaseAddress(CFTypeRef, uint64_t), CVPixelBufferU
 extern void *CVPixelBufferGetBaseAddressOfPlane(CFTypeRef, size_t);
 extern size_t CVPixelBufferGetBytesPerRowOfPlane(CFTypeRef, size_t);
 extern const CFStringRef kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelBufferHeightKey,
-    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferBytesPerRowAlignmentKey, kCVPixelBufferPoolMinimumBufferCountKey;
+    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferBytesPerRowAlignmentKey, kCVPixelBufferPoolMinimumBufferCountKey,
+    kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_601_4;
 
 #define K extern const CFStringRef
 K kFigCaptureProperty_SupportedPropertiesDictionary, kFigCaptureDeviceProperty_Clock, kFigCaptureDeviceProperty_StreamArray;
@@ -409,7 +410,22 @@ static void unknown(const char *what, CFStringRef key)
 {
     char b[100] = "?";
     CFStringGetCString(key, b, sizeof b, kCFStringEncodingUTF8);
-    LOG("%s %s: not supported", what, b);
+    static int said;
+    if (__sync_fetch_and_add(&said, 1) < 150)
+        LOG("%s %s: not supported", what, b);
+}
+
+/* What the colours mean. Celestial tears the camera down and starts over, for ever, unless it
+ * gets all three (_livesource_configureVideoProcessingChain, 33e0cb82; first run, 2026-12-23).
+ * Named by their text: the constants are in another framework than the rest. */
+static CFTypeRef colours(CFStringRef key)
+{
+    char b[40];
+    if (!CFStringGetCString(key, b, sizeof b, kCFStringEncodingUTF8))
+        return NULL;
+    return !strcmp(b, "ColorPrimaries") ? kCVImageBufferColorPrimaries_ITU_R_709_2
+         : !strcmp(b, "TransferFunction") ? kCVImageBufferTransferFunction_ITU_R_709_2
+         : !strcmp(b, "YCbCrMatrix") ? kCVImageBufferYCbCrMatrix_ITU_R_601_4 : NULL;
 }
 
 static OSStatus stream_copy(CMBaseObjectRef obj, CFStringRef key, CFAllocatorRef a, void *out)
@@ -448,6 +464,10 @@ static OSStatus stream_copy(CMBaseObjectRef obj, CFStringRef key, CFAllocatorRef
         put(m, kFigCapturePropertyValue_SensorID, num(s->cam == CAM_REAR ? 0x5e20 : 0x2280));
         put(m, kFigCapturePropertyValue_ModuleIntegratorInfo, num(0));
         v = m;
+    } else if (IS(kFigCaptureStreamProperty_AdditionalPTSOffset)) {
+        v = num(0);
+    } else if ((v = colours(key))) {
+        CFRetain(v);
     } else {
         unknown("get", key);
         return ERR_NOTFOUND;
@@ -485,6 +505,8 @@ static OSStatus stream_set(CMBaseObjectRef obj, CFStringRef key, CFTypeRef v)
     } else if (IS(kFigCaptureStreamProperty_AdditionalPTSOffset)) {
         s->pts_offset = 0;
     }
+    else
+        unknown("set", key);
     return 0;                   /* the rest asks for things this camera does by itself or not at all */
 }
 

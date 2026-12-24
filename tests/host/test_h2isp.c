@@ -154,6 +154,7 @@ typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch
 typedef struct { int32_t w, h; } CMDims;
 extern CFTypeRef CMBufferQueueDequeueAndRetain(CFTypeRef), CMSampleBufferGetImageBuffer(CFTypeRef), CMGetAttachment(CFTypeRef, CFStringRef, uint32_t *);
 extern CMTime CMSampleBufferGetPresentationTimeStamp(CFTypeRef);
+extern CFTypeID CFStringGetTypeID(void);
 extern CMDims CMVideoFormatDescriptionGetDimensions(CFTypeRef);
 extern uint32_t CMFormatDescriptionGetMediaSubType(CFTypeRef), CVPixelBufferGetPixelFormatType(CFTypeRef);
 extern size_t CVPixelBufferGetWidth(CFTypeRef);
@@ -182,6 +183,14 @@ static void camera_test(CFTypeRef s, int w)
     CHECK(v->base->set(s, kFigCaptureStreamProperty_FormatIndex, n) == 0);
     CHECK(v->base->set(s, kFigCaptureStreamProperty_StillImageCaptureNow, kCFBooleanTrue) != 0);  /* not running */
     CHECK(v->base->copy(s, CFSTR("Nonsense"), NULL, &fd) == -12784);
+    /* Celestial gives the camera up without these */
+    const CFStringRef must[] = { CFSTR("ColorPrimaries"), CFSTR("TransferFunction"), CFSTR("YCbCrMatrix") };
+    for (int i = 0; i < 3; i++) {
+        CFTypeRef c = NULL;
+        CHECK(v->base->copy(s, must[i], NULL, &c) == 0 && c && CFGetTypeID(c) == CFStringGetTypeID());
+        if (c)
+            CFRelease(c);
+    }
     CHECK(v->cls->start(s) == 0 && v->cls->start(s) == 0);
     int pictures = 0, stills = 0;
     int64_t last = -1;

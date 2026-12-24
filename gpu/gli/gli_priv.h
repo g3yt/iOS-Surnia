@@ -107,7 +107,7 @@ void gli_timing_fill(void **dispatch);
 
 /* squeeze.c: a game's textures compressed as they are loaded. */
 extern int gli_squeeze_on;              /* -1: by the program's name */
-int gli_squeeze(GLIContext c, GLsizei w, GLsizei h, size_t stride, const void *px);
+int gli_squeeze(GLIContext c, GLsizei w, GLsizei h, size_t stride, GLenum fmt, GLenum type, const void *px);
 void gli_squeeze_fill(void **dispatch);
 
 /* nodepth.c: a depth test that decides nothing, left out. */

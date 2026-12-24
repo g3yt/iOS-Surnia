@@ -103,11 +103,15 @@ static void h_get_integer(GLIContext c, GLenum name, GLint *v)
 static void h_teximage(GLIContext c, GLenum tg, GLint l, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum f,
                        GLenum ty, const void *p)
 {
-    if (p && !l && !b && tg == GL_TEXTURE_2D && f == GL_RGBA && ifmt == GL_RGBA && ty == GL_UNSIGNED_BYTE) {
-        GLint n = *gli_row_bytes_of(c), len = 0;
-        if (!n)
+    GLint px = pixel_bytes(f, ty);
+    if (p && !l && !b && tg == GL_TEXTURE_2D && px) {
+        GLint n = *gli_row_bytes_of(c), len = 0, al = 4;
+        if (!n) {
             o_get_integer(c, UNPACK_ROW_LENGTH, &len);
-        if (n >= 0 && !(n & 3) && gli_squeeze(c, w, h, (size_t)(n ? n : (len ? len : w) * 4), p))
+            o_get_integer(c, UNPACK_ALIGNMENT, &al);
+            n = ((len ? len : w) * px + al - 1) / al * al;
+        }
+        if (n >= w * px && gli_squeeze(c, w, h, (size_t)n, f, ty, p))
             return;
     }
     struct unpack u = begin(c, f, ty, p);
