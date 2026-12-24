@@ -79,6 +79,8 @@ static const struct { uint8_t in, out; } shape[MSMGPU_SEL_COUNT] = {
     [MSMGPU_SEL_GEM_IMPORT] = { sizeof(struct msmgpu_import), 1 },
 };
 
+IOReturn (*show_hook)(uint32_t index, uint32_t op);     /* kext/msmio/show.c */
+
 static struct gbo *lookup(struct guc *u, uint32_t h)
 {
     return (h && h <= u->cap) ? u->tab[h - 1] : 0;
@@ -468,6 +470,10 @@ static IOReturn guc_externalMethod(struct guc *u, uint32_t sel, struct gargs *a,
         break;
     }
     case MSMGPU_SEL_SCANOUT_SYNC:
+        if (r.ssync.op > 1u) {
+            rc = show_hook ? show_hook(r.ssync.index, r.ssync.op) : kIOReturnUnsupported;
+            break;
+        }
         if (!u->scanout || r.ssync.index > 1u) {
             rc = kIOReturnBadArgument;
             break;

@@ -89,6 +89,7 @@ struct stex {
     uint32_t sid;               /* the IOSurface id */
     int scanout;                /* lives in a display flip buffer: never uploaded or read back */
     struct pipe_resource *res;  /* the surface's own memory (imported; scanout is set too) */
+    int turned;                 /* the picture lies turned, where the display can show it by itself */
 };
 
 #define MAXSTEX 256
@@ -148,8 +149,10 @@ static struct stex *find(void *share, GLenum target, GLuint name)
     return NULL;
 }
 
+static void settle_before_drop(struct stex *t);
 static void drop(struct stex *t)
 {
+    settle_before_drop(t);
     if (t->res)
         pipe_resource_reference(&t->res, NULL);
     if (t->s)
@@ -478,7 +481,9 @@ struct msmgpu_import {                  /* kext/msmaudio/msmdrm.h */
 };
 
 /* Drawing (write): the picture is to be w x h, which every later reader of the
- * surface is told. Reading: at most w x h; *smaller: less than that. */
+ * surface is told; write 2: in memory of its own that the display can show
+ * (then *smaller says whether it is). Reading: at most w x h; *smaller: less
+ * than that, 2: and it lies turned. */
 static struct pipe_resource *import_surface(uint32_t sid, int w, int h, int write, int *smaller)
 {
     static int off = -1;
@@ -491,14 +496,14 @@ static struct pipe_resource *import_surface(uint32_t sid, int w, int h, int writ
                                 .width = write ? (uint32_t)w : 0, .height = write ? (uint32_t)h : 0 };
     int rc = drmCommandWriteRead(gli_drm_fd(), MSMGPU_SEL_GEM_IMPORT, &req, sizeof req);
     if (rc) {
-        if (write)
+        if (write == 1)
             gli_log("iosurface: surface %u (%dx%d): the GPU cannot draw into it (%d): copies", sid, w, h, rc);
         return NULL;
     }
     if (write) {
-        *smaller = req.width == (uint32_t)w && req.height == (uint32_t)h;   /* kept as asked */
+        *smaller = req.width == (uint32_t)w && req.height == (uint32_t)h && req.write == (uint32_t)write;
     } else {
-        *smaller = req.width < (uint32_t)w || req.height < (uint32_t)h;
+        *smaller = req.write == 2 ? 2 : req.width < (uint32_t)w || req.height < (uint32_t)h;
         if (*smaller) {
             w = (int)req.width;
             h = (int)req.height;
@@ -519,7 +524,7 @@ static struct pipe_resource *import_surface(uint32_t sid, int w, int h, int writ
     wh.handle = req.handle;
     wh.stride = req.pitch;
     struct pipe_resource *res = NULL;
-    if ((uint32_t)w <= req.width && (uint32_t)h <= req.height)
+    if ((uint32_t)w <= req.width && (uint32_t)h <= req.height && (write != 2 || *smaller))
         res = ps->resource_from_handle(ps, &tmpl, &wh, PIPE_HANDLE_USAGE_FRAMEBUFFER_WRITE);
     if (!res) {
         struct drm_gem_close cl = { .handle = req.handle };
@@ -554,11 +559,14 @@ void gli_iosurface_rb(struct pipe_resource *res)
     pthread_mutex_unlock(&lock);
 }
 
-int gli_iosurface_target(uint32_t sid, int w, int h, int *sw, int *sh, struct pipe_resource **res)
+int gli_iosurface_target(uint32_t sid, int w, int h, int *sw, int *sh, int *turn, struct pipe_resource **res)
 {
     int kept = 0;
     pthread_mutex_lock(&lock);
-    *res = import_surface(sid, *sw, *sh, 1, &kept);
+    *res = *turn ? import_surface(sid, *sh, *sw, 2, &kept) : NULL;
+    *turn = *res != NULL;
+    if (!*res)
+        *res = import_surface(sid, *sw, *sh, 1, &kept);
     if (*res && !kept && (*sw != w || *sh != h)) {      /* readers would take it for w x h */
         pipe_resource_reference(res, NULL);
         *sw = w;
@@ -668,7 +676,8 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
             else
                 t->scanout = t->made = 1;
         }
-        gli_direct_smooth(t->res && smaller);
+        gli_direct_smooth(t->res && smaller, t->res && smaller == 2);
+        t->turned = t->res && smaller == 2;
         if (!t->res && (!sc || bind_scanout(t, sc)))
             upload(t);
     }
@@ -678,7 +687,7 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
             (char)(IOSurfaceGetPixelFormat(s) >> 24), (char)(IOSurfaceGetPixelFormat(s) >> 16),
             (char)(IOSurfaceGetPixelFormat(s) >> 8), (char)IOSurfaceGetPixelFormat(s), w, h,
             IOSurfaceGetBytesPerRow(s), target == GL_RENDERBUFFER_ ? "renderbuffer" : "texture", name, ifmt, fmt, type,
-            direct ? smaller ? ", read in place (a smaller picture)" : ", read in place" : t->from555 ? ", 16 bits widened" : t->blank ? ": LAYOUT NOT KNOWN, left blank" : "");
+            direct ? smaller == 2 ? ", read in place (small, turned)" : smaller ? ", read in place (a smaller picture)" : ", read in place" : t->from555 ? ", 16 bits widened" : t->blank ? ": LAYOUT NOT KNOWN, left blank" : "");
     return 0;
 }
 
@@ -699,6 +708,269 @@ int gli_iosurface_invert(GLIContext c, const GLint *v)
     }
     pthread_mutex_unlock(&lock);
     return 0;
+}
+
+/*
+ * No copy to the screen. When all backboardd draws in a frame is one game's picture
+ * over the whole screen, and that picture lies where the display can show it
+ * (turned: import_surface), the draw is left out and the display gets the picture
+ * itself (kext/msmio/show.c). The flip buffer then lacks what CoreAnimation takes to
+ * be in it: it is "owed" the picture, which is painted before anything else is
+ * drawn there. /private/var/surnia-gl-copy: always copy, as before.
+ */
+static struct {
+    GLIContext c;
+    struct stex *pic;           /* this frame so far: only this, left out */
+    uint32_t sid;
+    int over;
+    unsigned draws;
+} fr;
+static struct pipe_resource *owed[2];
+static struct { GLIContext c; GLuint prog, vao, tex, buf; } own;
+static unsigned shown_direct, paid;
+
+static void (*o_draw_arrays)(GLIContext, GLenum, GLint, GLsizei);
+static void (*o_draw_elements)(GLIContext, GLenum, GLsizei, GLenum, const void *);
+static void (*o_clear)(GLIContext, GLbitfield);
+
+/* The flip buffer drawn into now, or -1. Lock held. */
+static int target_buf(GLIContext c)
+{
+    GLuint fbo = (GLuint)get_int(GL_FRAMEBUFFER_BINDING_);
+    for (unsigned i = 0; fbo && i < ntab; i++)
+        if (tab[i].s && tab[i].fb_ctx == c && tab[i].fbo == fbo)
+            for (int k = 0; k < 2; k++)
+                if (scans[k].res && scans[k].sid == tab[i].sid && tab[i].scanout && !tab[i].res)
+                    return k;
+    return -1;
+}
+
+static GLuint own_shader(GLenum kind, const char *src)
+{
+    GLuint s = ((GLuint (GLAPIENTRYP)(GLenum))P("glCreateShader"))(kind);
+    ((void (GLAPIENTRYP)(GLuint, GLsizei, const char *const *, const GLint *))P("glShaderSource"))(s, 1, &src, NULL);
+    ((void (GLAPIENTRYP)(GLuint))P("glCompileShader"))(s);
+    ((void (GLAPIENTRYP)(GLuint, GLuint))P("glAttachShader"))(own.prog, s);
+    return s;
+}
+
+/* Picture res over the whole of the framebuffer bound, as the draw left out would
+ * have. Everything of CoreAnimation's is put back. Lock held. */
+static void paint(GLIContext c, struct pipe_resource *res, int over)
+{
+    static const GLenum off[] = { GL_BLEND, GL_CULL_FACE, GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_STENCIL_TEST };
+    static const float quad[2][16] = {
+        { -1, -1, 0, 1, 1, -1, 0, 0, -1, 1, 1, 1, 1, 1, 1, 0 },
+        { -1, -1, 1, 0, 1, -1, 1, 1, -1, 1, 0, 0, 1, 1, 0, 1 },
+    };
+    GLint prog = get_int(GL_CURRENT_PROGRAM), vao = get_int(0x85B5 /* VERTEX_ARRAY_BINDING */), unit = get_int(GL_ACTIVE_TEXTURE),
+          abuf = get_int(GL_ARRAY_BUFFER_BINDING), vp[4];
+    GLboolean mask[4], was[5];
+    void (GLAPIENTRYP en)(GLenum) = (void (GLAPIENTRYP)(GLenum))P("glEnable");
+    void (GLAPIENTRYP dis)(GLenum) = (void (GLAPIENTRYP)(GLenum))P("glDisable");
+    ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_VIEWPORT, vp);
+    ((void (GLAPIENTRYP)(GLenum, GLboolean *))P("glGetBooleanv"))(GL_COLOR_WRITEMASK, mask);
+    for (int i = 0; i < 5; i++)
+        if ((was[i] = ((GLboolean (GLAPIENTRYP)(GLenum))P("glIsEnabled"))(off[i])))
+            dis(off[i]);
+    ((void (GLAPIENTRYP)(GLenum))P("glActiveTexture"))(GL_TEXTURE0);
+    GLint tex = get_int(GL_TEXTURE_BINDING_2D_);
+    if (own.c != c) {
+        memset(&own, 0, sizeof own);
+        own.c = c;
+        own.prog = ((GLuint (GLAPIENTRYP)(void))P("glCreateProgram"))();
+        own_shader(GL_VERTEX_SHADER, "attribute highp vec4 a; varying highp vec2 t;"
+                                     "void main() { gl_Position = vec4(a.xy, 0.0, 1.0); t = a.zw; }");
+        own_shader(GL_FRAGMENT_SHADER, "varying highp vec2 t; uniform lowp sampler2D s;"
+                                       "void main() { gl_FragColor = texture2D(s, t); }");
+        ((void (GLAPIENTRYP)(GLuint, GLuint, const char *))P("glBindAttribLocation"))(own.prog, 0, "a");
+        ((void (GLAPIENTRYP)(GLuint))P("glLinkProgram"))(own.prog);
+        ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenVertexArrays"))(1, &own.vao);
+        ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenTextures"))(1, &own.tex);
+        /* a vertex array object takes no plain memory */
+        ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenBuffers"))(1, &own.buf);
+        ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindBuffer"))(GL_ARRAY_BUFFER, own.buf);
+        ((void (GLAPIENTRYP)(GLenum, GLsizeiptr, const void *, GLenum))P("glBufferData"))(GL_ARRAY_BUFFER, sizeof quad, quad,
+                                                                                           GL_STATIC_DRAW);
+    }
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, own.tex);
+    ((void (GLAPIENTRYP)(GLenum, GLenum, GLint))P("glTexParameteri"))(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    ((void (GLAPIENTRYP)(GLenum, GLenum, GLint))P("glTexParameteri"))(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    ((void (GLAPIENTRYP)(GLenum, GLenum, GLint))P("glTexParameteri"))(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    bind_import(res);
+    gli_direct_smooth(1, 1);
+    ((void (GLAPIENTRYP)(GLuint))P("glUseProgram"))(own.prog);
+    ((void (GLAPIENTRYP)(GLuint))P("glBindVertexArray"))(own.vao);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindBuffer"))(GL_ARRAY_BUFFER, own.buf);
+    ((void (GLAPIENTRYP)(GLuint))P("glEnableVertexAttribArray"))(0);
+    ((void (GLAPIENTRYP)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void *))P("glVertexAttribPointer"))(
+        0, 4, GL_FLOAT, 0, 0, (const void *)(over ? sizeof quad[0] : 0));
+    ((void (GLAPIENTRYP)(GLboolean, GLboolean, GLboolean, GLboolean))P("glColorMask"))(1, 1, 1, 1);
+    GLint w = 640, h = 1136;
+    for (int k = 0; k < 2; k++)
+        if (scans[k].res) {
+            w = (GLint)scans[k].res->width0;
+            h = (GLint)scans[k].res->height0;
+        }
+    ((void (GLAPIENTRYP)(GLint, GLint, GLsizei, GLsizei))P("glViewport"))(0, 0, w, h);
+    ((void (GLAPIENTRYP)(GLenum, GLint, GLsizei))P("glDrawArrays"))(GL_TRIANGLE_STRIP, 0, 4);
+
+    ((void (GLAPIENTRYP)(GLint, GLint, GLsizei, GLsizei))P("glViewport"))(vp[0], vp[1], vp[2], vp[3]);
+    ((void (GLAPIENTRYP)(GLboolean, GLboolean, GLboolean, GLboolean))P("glColorMask"))(mask[0], mask[1], mask[2], mask[3]);
+    ((void (GLAPIENTRYP)(GLuint))P("glBindVertexArray"))((GLuint)vao);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindBuffer"))(GL_ARRAY_BUFFER, (GLuint)abuf);
+    ((void (GLAPIENTRYP)(GLuint))P("glUseProgram"))((GLuint)prog);
+    ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)tex);
+    ((void (GLAPIENTRYP)(GLenum))P("glActiveTexture"))((GLenum)unit);
+    for (int i = 0; i < 5; i++)
+        if (was[i])
+            en(off[i]);
+    paid++;
+}
+
+static int owed_over[2];
+
+/* Before anything is drawn, now that it is not only the game's picture. Lock held. */
+static void settle(GLIContext c)
+{
+    int k = !fr.pic && !owed[0] && !owed[1] ? -1 : target_buf(c);
+    if (k < 0)
+        return;
+    if (fr.pic && fr.c == c)
+        paint(c, fr.pic->res, fr.over);
+    else if (owed[k])
+        paint(c, owed[k], owed_over[k]);
+    if (fr.c == c)
+        fr.pic = NULL;
+    pipe_resource_reference(&owed[k], NULL);
+}
+
+/* Is this draw one to leave out? Lock held. */
+static int only_picture(GLIContext c, GLenum mode, unsigned first, unsigned count, GLenum type, const void *idx)
+{
+    static int off = -1;
+    static unsigned said;
+    if (off < 0 && (off = access("/private/var/surnia-gl-copy", F_OK) == 0))
+        gli_log("iosurface: a game's picture is always copied (/private/var/surnia-gl-copy)");
+    if (off || pipelined != 1 || fr.draws || fr.pic || get_int(GL_ACTIVE_TEXTURE) != GL_TEXTURE0)
+        return 0;
+    struct stex *t = NULL;
+    GLuint name = (GLuint)get_int(GL_TEXTURE_BINDING_2D_);
+    for (unsigned i = 0; i < ntab && !t; i++)
+        if (tab[i].s && tab[i].turned && tab[i].name == name && tab[i].share == gli_share_of(c))
+            t = &tab[i];
+    if (!t)
+        return 0;
+    GLuint pr = (GLuint)get_int(GL_CURRENT_PROGRAM);
+    GLint (GLAPIENTRYP at)(GLuint, const char *) = (GLint (GLAPIENTRYP)(GLuint, const char *))P("glGetAttribLocation");
+    GLint (GLAPIENTRYP un)(GLuint, const char *) = (GLint (GLAPIENTRYP)(GLuint, const char *))P("glGetUniformLocation");
+    void (GLAPIENTRYP uf)(GLuint, GLint, GLfloat *) = (void (GLAPIENTRYP)(GLuint, GLint, GLfloat *))P("glGetUniformfv");
+    float m[16], tm[4] = { 1, 1, 0, 0 };
+    GLint box[4], um = un(pr, "vertex_matrix"), ut = un(pr, "texmat0");
+    int why = 0;
+    if (((GLboolean (GLAPIENTRYP)(GLenum))P("glIsEnabled"))(GL_BLEND))
+        why = -20;
+    else if (mode != GL_TRIANGLE_STRIP && mode != GL_TRIANGLE_FAN && mode != GL_TRIANGLES)
+        why = -21;
+    else if (um < 0 || un(pr, "texture1") >= 0 || un(pr, "color_matrix") >= 0 || un(pr, "blend_color") >= 0 ||
+             un(pr, "function_arg") >= 0)
+        why = -22;
+    if (!why && ((GLboolean (GLAPIENTRYP)(GLenum))P("glIsEnabled"))(GL_SCISSOR_TEST)) {
+        ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_SCISSOR_BOX, box);
+        if (box[0] > 0 || box[1] > 0 || box[0] + box[2] < 640 || box[1] + box[3] < 1136)
+            why = -23;
+    }
+    if (!why) {
+        ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_VIEWPORT, box);
+        if (box[0] || box[1] || box[2] != 640 || box[3] != 1136)
+            why = -24;
+    }
+    if (!why) {
+        uf(pr, um, m);
+        if (ut >= 0)
+            uf(pr, ut, tm);
+        why = gli_direct_whole(at(pr, "vertex_position"), at(pr, "vertex_texcoord0"), at(pr, "vertex_color0"), m, tm, first,
+                               count, type, idx);
+    }
+    static int last = 99;
+    if (why != last && said++ < 40) {
+        last = why;
+        gli_log("iosurface: surface %u over the screen: %s (%d; mode %#x, %u vertices, indices %#x)", t->sid,
+                why < 0 ? "copied" : "the display shows it itself", why, mode, count, type);
+    }
+    if (why < 0)
+        return 0;
+    fr.c = c;
+    fr.pic = t;
+    fr.sid = t->sid;
+    fr.over = why;
+    return 1;
+}
+
+static int turned_about(void)
+{
+    if (fr.pic || owed[0] || owed[1])
+        return 1;
+    for (unsigned i = 0; i < ntab; i++)
+        if (tab[i].s && tab[i].turned)
+            return 1;
+    return 0;
+}
+
+/* 1: left out */
+static int before_draw(GLIContext c, GLenum mode, unsigned first, unsigned count, GLenum type, const void *idx)
+{
+    int leave = 0;
+    if (!scans[0].res && !scans[1].res)
+        return 0;
+    pthread_mutex_lock(&lock);
+    if (turned_about()) {
+        gli_enter(c);
+        /* only what goes to the screen counts */
+        int screen = target_buf(c) >= 0;
+        leave = screen && count && only_picture(c, mode, first, count, type, idx);
+        if (screen && !leave) {
+            settle(c);
+            fr.draws++;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return leave;
+}
+
+static void h_draw_arrays(GLIContext c, GLenum mode, GLint first, GLsizei n)
+{
+    if (!before_draw(c, mode, (unsigned)first, (unsigned)n, 0, NULL))
+        o_draw_arrays(c, mode, first, n);
+}
+
+static void h_draw_elements(GLIContext c, GLenum mode, GLsizei n, GLenum type, const void *idx)
+{
+    if (!before_draw(c, mode, 0, (unsigned)n, type, idx))
+        o_draw_elements(c, mode, n, type, idx);
+}
+
+static void h_clear(GLIContext c, GLbitfield m)
+{
+    before_draw(c, 0, 0, 0, 0, NULL);
+    o_clear(c, m);
+}
+
+void gli_iosurface_off_screen(uint32_t sid)
+{
+    struct msmgpu_scanout_sync ss = { .index = 0, .op = 3u | sid << 8 };
+    drmCommandWrite(gli_drm_fd(), MSMGPU_SEL_SCANOUT_SYNC, &ss, sizeof ss);
+}
+
+/* The picture left out goes away before the frame is over: painted now. */
+static void settle_before_drop(struct stex *t)
+{
+    if (fr.pic == t && fr.c) {
+        gli_enter(fr.c);
+        settle(fr.c);
+        fr.pic = NULL;
+        fr.draws++;
+    }
 }
 
 /* ---- the hooked dispatch entries ---- */
@@ -875,6 +1147,9 @@ static void write_back(GLIContext c)
                 surnia_fd.colour_loads - f0.colour_loads, surnia_fast_clears - c0);
         f0 = surnia_fd;
         c0 = surnia_fast_clears;
+        if (shown_direct || paid)
+            gli_log("iosurface: %u frames shown by the display itself, %u painted after all", shown_direct, paid);
+        shown_direct = paid = 0;
         sum_frames = 0;
         sum_wait_ms = max_wait_ms = sum_flush_ms = 0;
         gli_log("iosurface: last %.1f s: %u readbacks (%.1f/s, %.1f ms each, %u at a delete), %u uploads (%.1f ms each); "
@@ -965,6 +1240,15 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
             if (scans[i].res && scans[i].sid == shown)
                 k = i;
     double w0 = now_ms();
+    int alone = 0;
+    pthread_mutex_lock(&lock);
+    if (fr.c == c || !fr.pic) {
+        if (fr.pic && k >= 0 && !fr.draws)
+            alone = 1;
+        else if (fr.pic || !fr.draws)
+            settle(c);          /* also a frame without any drawing: the buffer is shown as it is */
+    }
+    pthread_mutex_unlock(&lock);
     if (k >= 0) {
         struct msmgpu_scanout_sync ss = { .index = (uint32_t)k, .op = 0 };
         if (drmCommandWrite(gli_drm_fd(), MSMGPU_SEL_SCANOUT_SYNC, &ss, sizeof ss)) {
@@ -978,13 +1262,33 @@ void gli_iosurface_end_frame(GLIContext c, const GLint *v)
     sum_flush_ms += now_ms() - f0;
     if (k >= 0) {
         struct msmgpu_scanout_sync ss = { .index = (uint32_t)k, .op = 1 };
-        if (drmCommandWrite(gli_drm_fd(), MSMGPU_SEL_SCANOUT_SYNC, &ss, sizeof ss)) {
+        if (alone) {
+            pthread_mutex_lock(&lock);
+            ss.index = (uint32_t)k | (uint32_t)fr.over << 8;
+            ss.op = 2u | fr.sid << 8;
+            if (fr.pic && !drmCommandWrite(gli_drm_fd(), MSMGPU_SEL_SCANOUT_SYNC, &ss, sizeof ss)) {
+                pipe_resource_reference(&owed[k], fr.pic->res);
+                owed_over[k] = fr.over;
+                shown_direct++;
+            } else {
+                alone = 0;
+                settle(c);
+                ((void (GLAPIENTRYP)(void))P("glFlush"))();
+                ss = (struct msmgpu_scanout_sync){ .index = (uint32_t)k, .op = 1 };
+            }
+            pthread_mutex_unlock(&lock);
+        }
+        if (!alone && drmCommandWrite(gli_drm_fd(), MSMGPU_SEL_SCANOUT_SYNC, &ss, sizeof ss)) {
             pipelined = 0;
             ((void (GLAPIENTRYP)(void))P("glFinish"))();
         }
     } else if (scans[0].res || scans[1].res) {
         ((void (GLAPIENTRYP)(void))P("glFinish"))();
     }
+    pthread_mutex_lock(&lock);
+    fr.pic = NULL;
+    fr.draws = 0;
+    pthread_mutex_unlock(&lock);
     double w = now_ms() - w0;
     sum_frames++;
     sum_wait_ms += w;
@@ -1002,6 +1306,9 @@ void gli_iosurface_fill(void **d)
         d[slot] = (void *)hook;                                                                                        \
     } while (0)
     HOOK(5, o_bind_texture, h_bind_texture);
+    HOOK(10, o_clear, h_clear);
+    HOOK(65, o_draw_arrays, h_draw_arrays);
+    HOOK(67, o_draw_elements, h_draw_elements);
     HOOK(59, o_delete_textures, h_delete_textures);
     HOOK(89, o_finish, h_finish);
     HOOK(90, o_flush, h_flush);

@@ -112,7 +112,7 @@ static uint32_t since_frame(struct fbdev *d)     /* ticks since the panel began 
 
 #define US(ticks) ((ticks) * 10u / 192u)         /* mach time: 19.2 MHz */
 #define POLL_US 1000u                            /* a frame the GPU is still drawing */
-static int scan_pend;           /* 1 + the buffer whose flip waits for its fence */
+int scan_pend;                  /* 1 + the buffer whose flip waits for its fence */
 
 /* The timer at the panel's next frame, or sooner (d->lock held). */
 static void arm(struct fbdev *d)
@@ -141,6 +141,10 @@ static void wait_released(struct fbdev *d, int buf)
 
 /* ---- flips ---- */
 
+/* Flip buffer k stands for a game's own picture (kext/msmio/show.c). */
+uint32_t scan_alt[2];
+void (*scan_alt_pipe)(uint32_t alt, uint32_t *addr, uint32_t *stride);
+
 static void fill32(uint8_t *dst, uint32_t word, uint32_t bytes)
 {
     volatile uint32_t *p = (volatile uint32_t *)dst;
@@ -166,7 +170,10 @@ static void flip_to(struct fbdev *d, int buf, uint32_t unpack)
         mdp_vig_switch(&d->so, &d->vig, addr, d->g.stride, unpack, w, h, sx, sy);
         IOLog("msmfb: VIG0 on, %ux%u (%x %x)\n", w, h, sx, sy);
     } else {
-        mdp_retarget(&d->so, addr, d->g.stride, unpack);
+        uint32_t stride = d->g.stride;
+        if (scan_alt_pipe)
+            scan_alt_pipe(buf < 2 ? scan_alt[buf] : 0, &addr, &stride);
+        mdp_retarget(&d->so, addr, stride, unpack);
     }
     uint32_t now = d->hw_frames ? intf_frame_count() : 0, n = now - d->flip_frame;
     /* how many refreshes the picture before this one stayed: even is smooth */
@@ -426,7 +433,7 @@ static IOReturn put_layer(struct fbdev *d, int buf, int layer, int mode, uint32_
  * write-combined surfaces (runs C5, C6). Claims end when the GPU client that
  * made them closes (fb_scanout_release).
  */
-static struct fbdev *scan_dev;
+struct fbdev *scan_dev;
 /* Pipelined frames (run C19): the engine submits a frame without waiting
  * for the GPU and gives its fence here; the swap flips once the fence has
  * retired (at once, or from the vsync timer or the next wait). */
@@ -451,6 +458,7 @@ void fb_scanout_fence(uint32_t k, uint32_t seq, int (*retired)(uint32_t))
 {
     scan_retired = retired;
     scan_fence[k & 1u] = seq;
+    scan_alt[k & 1u] = 0;
 }
 
 /* msmaudio, before a frame into buffer k is submitted: the previous frame's

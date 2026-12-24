@@ -1,0 +1,330 @@
+surnia: a framebuffer and a texture whose picture lies turned
+--- a/src/mesa/main/framebuffer.c	2026-12-23 15:50:41
++++ b/src/mesa/main/framebuffer.c	2026-12-23 17:10:40
+@@ -372,10 +372,7 @@
+    bbox[3] = buffer->SurniaH ? buffer->SurniaH : buffer->Height;
+ 
+    _mesa_intersect_scissor_bounding_box(ctx, idx, bbox);
+-   bbox[0] = surnia_scale_x(buffer, bbox[0]);
+-   bbox[1] = surnia_scale_x(buffer, bbox[1]);
+-   bbox[2] = surnia_scale_y(buffer, bbox[2]);
+-   bbox[3] = surnia_scale_y(buffer, bbox[3]);
++   surnia_rect(buffer, bbox);
+ 
+    assert(bbox[0] <= bbox[1]);
+    assert(bbox[2] <= bbox[3]);
+--- a/src/mesa/main/framebuffer.h	2026-12-23 15:50:41
++++ b/src/mesa/main/framebuffer.h	2026-12-23 17:10:40
+@@ -176,18 +176,32 @@
+ void
+ _mesa_draw_buffer_allocate(struct gl_context *ctx);
+ 
+-/* surnia: a scissor edge in the program's pixels -> the framebuffer's. The edge at
+- * the program's full size is the edge of the framebuffer. */
++/* surnia: a rectangle (left, right, bottom, top) in the program's pixels -> the
++ * framebuffer's, as GL counts them: before FlipY is applied. */
+ static inline int
+-surnia_scale_x(const struct gl_framebuffer *fb, int v)
++surnia_scale(int v, unsigned to, unsigned from)
+ {
+-   return fb->SurniaW ? (int)(((int64_t)v * fb->Width * 2 + fb->SurniaW) / (2 * (int64_t)fb->SurniaW)) : v;
++   return (int)(((int64_t)v * to * 2 + from) / (2 * (int64_t)from));
+ }
+ 
+-static inline int
+-surnia_scale_y(const struct gl_framebuffer *fb, int v)
++static inline void
++surnia_rect(const struct gl_framebuffer *fb, int r[4])
+ {
+-   return fb->SurniaH ? (int)(((int64_t)v * fb->Height * 2 + fb->SurniaH) / (2 * (int64_t)fb->SurniaH)) : v;
++   if (!fb->SurniaW)
++      return;
++   if (fb->SurniaTurn) {
++      int left = surnia_scale(r[2], fb->Width, fb->SurniaH), right = surnia_scale(r[3], fb->Width, fb->SurniaH);
++      int first = surnia_scale(r[0], fb->Height, fb->SurniaW), end = surnia_scale(r[1], fb->Height, fb->SurniaW);
++      r[0] = left;
++      r[1] = right;
++      r[2] = (int)fb->Height - end;
++      r[3] = (int)fb->Height - first;
++   } else {
++      r[0] = surnia_scale(r[0], fb->Width, fb->SurniaW);
++      r[1] = surnia_scale(r[1], fb->Width, fb->SurniaW);
++      r[2] = surnia_scale(r[2], fb->Height, fb->SurniaH);
++      r[3] = surnia_scale(r[3], fb->Height, fb->SurniaH);
++   }
+ }
+ 
+ #endif /* FRAMEBUFFER_H */
+--- a/src/mesa/main/mtypes.h	2026-12-23 15:50:41
++++ b/src/mesa/main/mtypes.h	2026-12-23 17:10:40
+@@ -939,6 +939,7 @@
+    /* This should not be restored by glPopAttrib: */
+    bool StencilSampling;       /**< Should we sample stencil instead of depth? */
+    bool SurniaSmooth;          /**< surnia: a small picture, always filtered */
++   bool SurniaTurn;            /**< surnia: lies turned: texture2D(s, t) is texel (1 - t, s) */
+ 
+    /** GL_OES_EGL_image_external */
+    GLboolean External;
+@@ -2741,6 +2742,9 @@
+    /* surnia: the size the program believes this framebuffer has, 0: the real
+     * one. Its viewport and scissor are scaled to Width x Height. */
+    GLuint SurniaW, SurniaH;
++   /* surnia: and turned: a pixel (x, y) of the program's, y up from the bottom,
++    * lies at column y, row x of the memory (scaled). FlipY is set as well. */
++   bool SurniaTurn;
+ 
+    /** Delete this framebuffer */
+    void (*Delete)(struct gl_framebuffer *fb);
+--- a/src/mesa/state_tracker/st_atom_scissor.c	2026-12-23 15:50:41
++++ b/src/mesa/state_tracker/st_atom_scissor.c	2026-12-23 17:10:40
+@@ -83,10 +83,12 @@
+             scissor[i].minx = scissor[i].miny = scissor[i].maxx = scissor[i].maxy = 0;
+       }
+ 
+-      scissor[i].minx = surnia_scale_x(fb, scissor[i].minx);
+-      scissor[i].maxx = surnia_scale_x(fb, scissor[i].maxx);
+-      scissor[i].miny = surnia_scale_y(fb, scissor[i].miny);
+-      scissor[i].maxy = surnia_scale_y(fb, scissor[i].maxy);
++      int r[4] = { scissor[i].minx, scissor[i].maxx, scissor[i].miny, scissor[i].maxy };
++      surnia_rect(fb, r);
++      scissor[i].minx = r[0];
++      scissor[i].maxx = r[1];
++      scissor[i].miny = r[2];
++      scissor[i].maxy = r[3];
+ 
+       /* Now invert Y if needed.
+        * Gallium drivers use the convention Y=0=top for surfaces.
+--- a/src/mesa/state_tracker/st_atom_shader.c	2026-12-23 15:50:41
++++ b/src/mesa/state_tracker/st_atom_shader.c	2026-12-23 17:10:40
+@@ -107,6 +107,9 @@
+    }
+ }
+ 
++/* surnia: some texture or framebuffer lies turned (direct.c sets it). */
++bool surnia_turned;
++
+ /**
+  * Update fragment program state/atom.  This involves translating the
+  * Mesa fragment program into a gallium fragment program and binding it.
+@@ -122,7 +125,14 @@
+ 
+    void *shader;
+ 
+-   if (st->shader_has_one_variant[MESA_SHADER_FRAGMENT] &&
++   uint32_t turned = 0;
++   if (surnia_turned)
++      u_foreach_bit(i, fp->SamplersUsed) {
++         const struct gl_texture_object *t = _mesa_get_tex_unit(st->ctx, fp->SamplerUnits[i])->_Current;
++         turned |= t && t->SurniaTurn ? 1u << i : 0;
++      }
++
++   if (st->shader_has_one_variant[MESA_SHADER_FRAGMENT] && !turned &&
+        !fp->ati_fs && /* ATI_fragment_shader always has multiple variants */
+        !fp->ExternalSamplersUsed && /* external samplers need variants */
+        !(!fp->shader_program && fp->ShadowSamplers)) {
+@@ -135,6 +145,8 @@
+ 
+       key.st = st->has_shareable_shaders ? NULL : st;
+ 
++      key.surnia_turn = turned;
++
+       key.lower_flatshade = st->lower_flatshade &&
+                             st->ctx->Light.ShadeModel == GL_FLAT;
+ 
+@@ -209,7 +221,7 @@
+    vp = st->ctx->VertexProgram._Current;
+    assert(vp->Target == GL_VERTEX_PROGRAM_ARB);
+ 
+-   if (st->shader_has_one_variant[MESA_SHADER_VERTEX] &&
++   if (st->shader_has_one_variant[MESA_SHADER_VERTEX] && !st->ctx->DrawBuffer->SurniaTurn &&
+        !st->ctx->Array._PerVertexEdgeFlagsEnabled) {
+       st->vp_variant = st_common_variant(vp->variants);
+    } else {
+@@ -226,6 +238,7 @@
+        * up the extra vertex_element input for edgeflags.
+        */
+       key.passthrough_edgeflags = st->ctx->Array._PerVertexEdgeFlagsEnabled;
++      key.surnia_turn = st->ctx->DrawBuffer->SurniaTurn;
+ 
+       key.clamp_color = st->clamp_vert_color_in_shader &&
+                         st->ctx->Light._ClampVertexColor &&
+--- a/src/mesa/state_tracker/st_atom_viewport.c	2026-12-23 15:50:41
++++ b/src/mesa/state_tracker/st_atom_viewport.c	2026-12-23 17:10:40
+@@ -61,7 +61,14 @@
+       _mesa_get_viewport_xform(ctx, i, scale, translate);
+ 
+       const struct gl_framebuffer *fb = ctx->DrawBuffer;
+-      if (fb->SurniaW) {
++      if (fb->SurniaTurn) {     /* the vertex shader has exchanged x and y */
++         float x = (float)fb->Width / fb->SurniaH, y = (float)fb->Height / fb->SurniaW;
++         float sx = scale[0], tx = translate[0];
++         scale[0] = scale[1] * x;
++         translate[0] = translate[1] * x;
++         scale[1] = -sx * y;
++         translate[1] = fb->Height - tx * y;
++      } else if (fb->SurniaW) {
+          float x = (float)fb->Width / fb->SurniaW, y = (float)fb->Height / fb->SurniaH;
+          scale[0] *= x;
+          translate[0] *= x;
+--- a/src/mesa/state_tracker/st_cb_clear.c	2026-12-23 15:50:41
++++ b/src/mesa/state_tracker/st_cb_clear.c	2026-12-23 17:10:40
+@@ -470,11 +470,18 @@
+     */
+    if (clear_buffers) {
+       const struct gl_scissor_rect *scissor = &ctx->Scissor.ScissorArray[0];
++      int r[4] = { MAX2(scissor->X, 0), MAX2(scissor->X + scissor->Width, 0),
++                   MAX2(scissor->Y, 0), MAX2(scissor->Y + scissor->Height, 0) };
++      if (ctx->DrawBuffer->SurniaW) {
++         r[1] = MIN2(r[1], (int)ctx->DrawBuffer->SurniaW);
++         r[3] = MIN2(r[3], (int)ctx->DrawBuffer->SurniaH);
++         surnia_rect(ctx->DrawBuffer, r);
++      }
+       struct pipe_scissor_state scissor_state = {
+-         .minx = surnia_scale_x(ctx->DrawBuffer, MAX2(scissor->X, 0)),
+-         .miny = surnia_scale_y(ctx->DrawBuffer, MAX2(scissor->Y, 0)),
+-         .maxx = surnia_scale_x(ctx->DrawBuffer, MAX2(scissor->X + scissor->Width, 0)),
+-         .maxy = surnia_scale_y(ctx->DrawBuffer, MAX2(scissor->Y + scissor->Height, 0)),
++         .minx = r[0],
++         .miny = r[2],
++         .maxx = r[1],
++         .maxy = r[3],
+ 
+       };
+ 
+--- a/src/mesa/state_tracker/st_program.c	2026-12-23 15:50:41
++++ b/src/mesa/state_tracker/st_program.c	2026-12-23 17:10:40
+@@ -759,6 +759,67 @@
+          xfb_compare_dst_offset);
+ }
+ 
++/* surnia: gl_Position.xy = gl_Position.yx, for a picture that lies turned. */
++static bool
++surnia_turn_position(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   unsigned at = 0, v = 0;
++   if (intr->intrinsic == nir_intrinsic_store_output) {
++      if (nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_POS)
++         return false;
++      at = nir_intrinsic_component(intr);
++   } else if (intr->intrinsic == nir_intrinsic_store_deref) {
++      nir_variable *var = nir_intrinsic_get_var(intr, 0);
++      if (!var || var->data.mode != nir_var_shader_out || var->data.location != VARYING_SLOT_POS)
++         return false;
++      v = 1;
++   } else {
++      return false;
++   }
++   nir_def *p = intr->src[v].ssa;
++   unsigned mask = nir_intrinsic_write_mask(intr);
++   if (p->num_components == 1) {
++      if (at > 1)
++         return false;
++      nir_intrinsic_set_component(intr, at ^ 1);
++      return true;
++   }
++   assert(at == 0);
++   unsigned swiz[4] = { 1, 0, 2, 3 };
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_src_rewrite(&intr->src[v], nir_swizzle(b, p, swiz, p->num_components));
++   nir_intrinsic_set_write_mask(intr, (mask & ~3u) | (mask & 1u) << 1 | (mask & 2u) >> 1);
++   return true;
++}
++
++/* surnia: texture2D(s, t) of a picture that lies turned is texel (1 - t, s). */
++static bool
++surnia_turn_texture(nir_builder *b, nir_instr *instr, void *data)
++{
++   if (instr->type != nir_instr_type_tex)
++      return false;
++   nir_tex_instr *tex = nir_instr_as_tex(instr);
++   unsigned mask = *(const uint32_t *)data, at = tex->texture_index;
++   int d = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
++   if (d >= 0)
++      at = nir_deref_instr_get_variable(nir_src_as_deref(tex->src[d].src))->data.binding;
++   int c = nir_tex_instr_src_index(tex, nir_tex_src_coord);
++   if (c < 0 || at > 31 || !(mask & (1u << at)) || tex->is_array || tex->coord_components < 2)
++      return false;
++   b->cursor = nir_before_instr(&tex->instr);
++   nir_def *st = tex->src[c].src.ssa;
++   int q = nir_tex_instr_src_index(tex, nir_tex_src_projector);
++   nir_def *one = q >= 0 ? tex->src[q].src.ssa : nir_imm_floatN_t(b, 1.0, st->bit_size);
++   nir_def *n[4];
++   for (unsigned i = 0; i < st->num_components; i++)
++      n[i] = nir_channel(b, st, i);
++   nir_def *s = n[0];
++   n[0] = nir_fsub(b, one, n[1]);
++   n[1] = s;
++   nir_src_rewrite(&tex->src[c].src, nir_vec(b, n, st->num_components));
++   return true;
++}
++
+ static struct st_common_variant *
+ st_create_common_variant(struct st_context *st,
+                          struct gl_program *prog,
+@@ -784,6 +845,10 @@
+    state.ir.nir = get_nir_shader(st, prog, key->is_draw_shader);
+    const nir_shader_compiler_options *options = ((nir_shader *)state.ir.nir)->options;
+ 
++   if (key->surnia_turn) {
++      NIR_PASS(_, state.ir.nir, nir_shader_intrinsics_pass, surnia_turn_position, nir_metadata_control_flow, NULL);
++      finalize = true;
++   }
+    if (key->clamp_color) {
+       NIR_PASS(_, state.ir.nir, nir_lower_clamp_color_outputs);
+       finalize = true;
+@@ -1063,6 +1128,12 @@
+ 
+    if (key->clamp_color) {
+       NIR_PASS(_, state.ir.nir, nir_lower_clamp_color_outputs);
++      finalize = true;
++   }
++
++   if (key->surnia_turn) {
++      uint32_t mask = key->surnia_turn;
++      NIR_PASS(_, state.ir.nir, nir_shader_instructions_pass, surnia_turn_texture, nir_metadata_control_flow, &mask);
+       finalize = true;
+    }
+ 
+--- a/src/mesa/state_tracker/st_program.h	2026-12-23 15:50:41
++++ b/src/mesa/state_tracker/st_program.h	2026-12-23 17:10:40
+@@ -234,6 +234,9 @@
+ 
+    /* bitmask of sampler units; pipe_caps.gl_clamp */
+    uint32_t gl_clamp[3];
++
++   /* surnia: samplers whose picture lies turned (gl_texture_object::SurniaTurn) */
++   uint32_t surnia_turn;
+ 
+    /* bitmask of shadow samplers with depth textures in them for ARB programs; */
+    GLbitfield depth_textures;
+@@ -295,6 +298,9 @@
+     */
+    bool is_draw_shader;
+ 
++   /** surnia: x and y exchanged (gl_framebuffer::SurniaTurn) */
++   bool surnia_turn;
++
+    /* bitmask of sampler units; pipe_caps.gl_clamp */
+    uint32_t gl_clamp[3];
+ };
+--- a/src/mesa/state_tracker/st_util.h	2026-12-23 15:50:41
++++ b/src/mesa/state_tracker/st_util.h	2026-12-23 17:10:40
+@@ -107,11 +107,18 @@
+    return false;
+ }
+ 
++extern bool surnia_turned;
++
+ static inline void
+ st_validate_state(struct st_context *st, uint64_t pipeline_state_mask)
+ {
+    struct gl_context *ctx = st->ctx;
+ 
++   /* surnia: what lies turned needs other shaders, and neither a framebuffer's
++    * nor a texture's change asks for new ones by itself. */
++   if (surnia_turned && (ctx->NewDriverState & pipeline_state_mask))
++      ctx->NewDriverState |= ST_NEW_VS_STATE | ST_NEW_FS_STATE;
++
+    /* Inactive states are shader states not used by shaders at the moment. */
+    uint64_t dirty = ctx->NewDriverState & st->active_states & pipeline_state_mask;
+ 

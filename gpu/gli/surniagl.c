@@ -117,12 +117,14 @@ struct gli_view {
                                nothing until swap takes it back */
     int w, h;
     int sw, sh;             /* how large the picture is really drawn (small()) */
+    int turn;               /* and turned upright, for the display to show by itself */
     unsigned frames;
     struct view_target {    /* the layer's surfaces the GPU draws into (they come round in turn) */
         uint32_t sid;
         GLuint tex, fbo;
         struct pipe_resource *res;
         int w, h;           /* the picture in it: v->w x v->h, or sw x sh */
+        int turn;           /* it lies turned (h x w) */
     } to[4];
     unsigned to_next;
     struct {                /* surfaces it did not work for: readbacks for those only */
@@ -134,6 +136,7 @@ struct gli_view {
     int direct;             /* rb's storage is surf itself, framebuffers flipped (direct.c) */
     unsigned directs;       /* frames shown that way since the last timing line */
     unsigned z_clean;       /* frames in a row that cleared depth before using it */
+    int z_turned;           /* the depth buffer has the turned picture's size */
     int z_drop;             /* 1: depth not written out; -1: tried, was needed */
     struct surnia_fd_stats fd0;
     uint64_t busy0;
@@ -787,7 +790,7 @@ static double ms_now(void)
 static void view_detach(struct gli_view *v)
 {
     if (v->direct)
-        gli_direct_flip(v->rb, 0, 0, 0);
+        gli_direct_flip(v->rb, 0, 0, 0, 0);
     v->direct = 0;
     targets_drop(v);
     if (v->win)
@@ -809,9 +812,12 @@ static void small(struct gli_view *v)
     int on = e ? e[0] == '1' : me && !strcmp(me, "GeometryJump") && access("/private/var/surnia-gl-full", F_OK);
     v->sw = v->w;
     v->sh = v->h;
+    v->turn = 0;
     if (on && v->w == 1136 && v->h == 640) {
         v->sw = 960;
         v->sh = 540;
+        e = getenv("SURNIA_TURN");
+        v->turn = e ? e[0] == '1' : access("/private/var/surnia-gl-noturn", F_OK) != 0;
     } else if (on && v->w == 640 && v->h == 1136) {
         v->sw = 540;
         v->sh = 960;
@@ -857,13 +863,14 @@ EXPORT int gliBindViewES(GLIContext c, struct eagl_window *win, int retained, GL
     GLint rb = 0;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_RENDERBUFFER_BINDING_, &rb);
     if (v->rb && v->rb != (GLuint)rb)
-        gli_direct_flip(v->rb, 0, 0, 0);
+        gli_direct_flip(v->rb, 0, 0, 0, 0);
     v->rb = (GLuint)rb;
     v->retained = retained;
     v->direct = 0;
     v->z_clean = 0;
     v->z_drop = 0;
-    gli_direct_flip(v->rb, 0, 0, 0);
+    v->z_turned = 0;
+    gli_direct_flip(v->rb, 0, 0, 0, 0);
     ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(
         GL_RENDERBUFFER, GL_RGBA8_OES_, v->w, v->h);
     gli_log("view: renderbuffer %u bound to a %dx%d layer (format %#x, properties %#x, retained %d, %zu bytes a row)",
@@ -914,13 +921,13 @@ static GLuint target_of(GLIContext c, IOSurfaceRef s)
     for (unsigned i = 0; i < 4; i++)
         if (v->refused[i].sid == sid && v->refused[i].bpr == bpr)
             return 0;
-    struct view_target *t = &v->to[v->to_next++ % 4], n = { .sid = sid, .w = v->sw, .h = v->sh };
+    struct view_target *t = &v->to[v->to_next++ % 4], n = { .sid = sid, .w = v->sw, .h = v->sh, .turn = v->turn && !v->retained };
     GLint tex = 0, fb = 0;
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_TEXTURE_BINDING_2D, &tex);
     ((void (GLAPIENTRYP)(GLenum, GLint *))P("glGetIntegerv"))(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
     ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenTextures"))(1, &n.tex);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, n.tex);
-    int ok = gli_iosurface_target(sid, v->w, v->h, &n.w, &n.h, &n.res);
+    int ok = gli_iosurface_target(sid, v->w, v->h, &n.w, &n.h, &n.turn, &n.res);
     if (ok) {
         ((void (GLAPIENTRYP)(GLsizei, GLuint *))P("glGenFramebuffers"))(1, &n.fbo);
         ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, n.fbo);
@@ -929,7 +936,8 @@ static GLuint target_of(GLIContext c, IOSurfaceRef s)
         GLenum st = ((GLenum (GLAPIENTRYP)(GLenum))P("glCheckFramebufferStatus"))(GL_DRAW_FRAMEBUFFER);
         ok = st == GL_FRAMEBUFFER_COMPLETE;
         ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, (GLuint)fb);
-        gli_log("present: surface %u (%dx%d, drawn %dx%d): %s (framebuffer status %#x)", sid, v->w, v->h, n.w, n.h,
+        gli_log("present: surface %u (%dx%d, drawn %dx%d%s): %s (framebuffer status %#x)", sid, v->w, v->h, n.w, n.h,
+                n.turn ? " turned" : "",
                 ok ? "the GPU draws straight into it" : "cannot be drawn into", st);
     }
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindTexture"))(GL_TEXTURE_2D, (GLuint)tex);
@@ -962,6 +970,13 @@ static void draw_across(struct gli_view *v, GLuint fbo, const struct view_target
     if (sc)
         ((void (GLAPIENTRYP)(GLenum))P("glDisable"))(GL_SCISSOR_TEST);
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindFramebuffer"))(GL_DRAW_FRAMEBUFFER, fbo);
+    if (t->turn) {      /* a copy cannot turn it: this frame (an app's first) stays black */
+        GLfloat was[4];
+        ((void (GLAPIENTRYP)(GLenum, GLfloat *))P("glGetFloatv"))(GL_COLOR_CLEAR_VALUE, was);
+        ((void (GLAPIENTRYP)(GLfloat, GLfloat, GLfloat, GLfloat))P("glClearColor"))(0, 0, 0, 1);
+        ((void (GLAPIENTRYP)(GLbitfield))P("glClear"))(GL_COLOR_BUFFER_BIT);
+        ((void (GLAPIENTRYP)(GLfloat, GLfloat, GLfloat, GLfloat))P("glClearColor"))(was[0], was[1], was[2], was[3]);
+    } else
     ((void (GLAPIENTRYP)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum))P(
         "glBlitFramebuffer"))(0, 0, v->w, v->h, 0, t->h, t->w, 0, GL_COLOR_BUFFER_BIT,
                               t->w == v->w ? GL_NEAREST : GL_LINEAR);
@@ -1020,7 +1035,22 @@ static void next_target(GLIContext c)
         ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(
             GL_RENDERBUFFER, GL_RGBA8_OES_, v->w, v->h);
     int less = v->direct && t->w != v->w;
-    gli_direct_flip(v->rb, v->direct, less ? (unsigned)v->w : 0, less ? (unsigned)v->h : 0);
+    gli_direct_flip(v->rb, v->direct, less ? (unsigned)v->w : 0, less ? (unsigned)v->h : 0, less && t->turn);
+    GLuint z = less && t->turn && !v->z_turned ? gli_direct_depth(v->rb, 0, 0) : 0;
+    if (less && t->turn)
+        gli_iosurface_off_screen(t->sid);
+    if (z) {            /* 1136 x 640 would leave 640 of the 960 rows; square: also right for a surface that is not turned */
+        GLint f = 0;
+        ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindRenderbuffer"))(GL_RENDERBUFFER, z);
+        ((void (GLAPIENTRYP)(GLenum, GLenum, GLint *))P("glGetRenderbufferParameteriv"))(
+            GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT, &f);
+        ((void (GLAPIENTRYP)(GLenum, GLenum, GLsizei, GLsizei))P("glRenderbufferStorage"))(GL_RENDERBUFFER, (GLenum)f,
+                                                                                         v->w, v->w);
+        gli_direct_depth(v->rb, (unsigned)v->w, (unsigned)v->h);
+        ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindRenderbuffer"))(GL_RENDERBUFFER, v->rb);
+        v->z_turned = 1;
+        gli_log("present: depth buffer %u (%#x) turned too", z, (unsigned)f);
+    }
     ((void (GLAPIENTRYP)(GLenum, GLuint))P("glBindRenderbuffer"))(GL_RENDERBUFFER, (GLuint)prev);
     static unsigned said;
     if (was != v->direct && said++ < 20)

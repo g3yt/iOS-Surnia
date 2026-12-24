@@ -40,6 +40,7 @@ static void kext_init(void)
     sens_meta_init();
     vib_meta_init();
     rtc_meta_init();
+    show_init();
 }
 
 static void kext_fini(void)

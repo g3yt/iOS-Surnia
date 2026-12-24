@@ -831,3 +831,25 @@ backboardd leaving out a frame that is one full-screen layer, and drawing it aft
 later (CoreAnimation redraws only what changed); its texture coordinates turned in that case; msmfb flipping to that
 memory at 540x960 without scaling; and the game kept off the picture on screen.
 That also gives the third buffer: the game's own surfaces come round in threes.
+
+## 2026-12-23: a full-screen game goes to the display without a copy
+
+A game's picture is drawn upright (540 x 960, `SurniaTurn`, Mesa patch 0015) into memory in one
+piece (`upright()` in kext/msmaudio/import.c). When all backboardd draws in a frame is that picture over
+the whole screen, the engine leaves the draw out (`only_picture`, gpu/gli/iosurface.c) and the display
+pipe reads the game's memory itself (kext/msmio/show.c, scan-out sync op 2). The flip buffer is then
+"owed" the picture: it is painted before anything else is drawn there (`settle`). The game waits
+until a picture is off the screen before drawing into it again (op 3).
+
+Measured with glbench on the way to the panel (`show()`, both processes' work in one):
+
+| | GPU a frame | a frame every |
+|---|---|---|
+| copied by backboardd | 5.46 ms | 16.67 ms |
+| shown by the display | 1.81 ms | 16.67 ms |
+
+A popup over the game: 0.00 of 255 from the full copy around it (control 8.78).
+Off: /private/var/surnia-gl-copy (always copy), /private/var/surnia-gl-noturn (not turned either).
+In a log: "surface N over the screen: the display shows it itself" or "copied (reason)", reasons in
+`only_picture` and `gli_direct_whole`; "N frames shown by the display itself, M painted after all".
+msmaudio is full with WIFI=1 (49 bytes): new code goes to msmio.

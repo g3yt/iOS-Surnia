@@ -74,8 +74,13 @@ struct msmgpu_scanout_sync {
  * write 1: the caller's GPU will draw into it. write 0: only a surface that
  * a GPU draws into (someone holds a write import): the others are written by
  * the CPU through its cache, and are copied. kIOReturnNotFound otherwise. */
+#define UP_W 540u
+#define UP_H 960u
+#define UP_PITCH 2176u
+#define UP_N 4u
 struct msmgpu_import {
-    uint32_t surface_id, write;             /* in */
+    uint32_t surface_id, write;             /* in; write 2: a UP_W x UP_H picture, turned upright, in memory the
+                                             * display can show. Out: 2 for such a one, also to readers. */
     uint32_t handle, pitch, width, height;  /* out; width, height with write: also in, the size of the
                                              * picture drawn into the surface (0: the surface's). Out: that. */
 };

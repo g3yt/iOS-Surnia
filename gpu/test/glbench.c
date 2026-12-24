@@ -5,6 +5,8 @@
  * and the screens are compared: drawn at the full 1136 x 640 and at the panel's
  * 960 x 540 (SURNIA_SMALL). Built by `bash gpu/gli/build.sh glbench`.
  */
+#include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <signal.h>
 #include <execinfo.h>
@@ -19,6 +21,7 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 
+#include "../../kext/msmfb/fbcore.h"
 #include "drm-uapi/msm_drm.h"
 #include "xf86drm.h"
 
@@ -181,7 +184,7 @@ static IOSurfaceRef surface(int w, int h, int bpr)
     return IOSurfaceCreate(d);
 }
 
-static uint8_t pic[2][SW * SH * 4];
+static uint8_t pic[3][SW * SH * 4];
 
 static int by_value(const void *a, const void *b)
 {
@@ -189,12 +192,14 @@ static int by_value(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-static void one(int small, int layers, uint8_t *to)
+static void one(int small, int layers, uint8_t *to)      /* small: 1 at the panel's size, 2 and turned */
 {
     static struct gl app, scr;
     memset(&app, 0, sizeof app);
     memset(&scr, 0, sizeof scr);
+    static const char *names[3] = { "full  ", "small ", "turned" };
     setenv("SURNIA_SMALL", small ? "1" : "0", 1);
+    setenv("SURNIA_TURN", small == 2 ? "1" : "0", 1);
     int a = gliCreateContext(&app.c, NULL, app.d, NULL, 8), b = gliCreateContext(&scr.c, NULL, scr.d, NULL, 8);
     if (a || b) {
         say("GB FAIL: contexts (%d %d)", a, b);
@@ -217,6 +222,13 @@ static void one(int small, int layers, uint8_t *to)
         say("GB FAIL: the view would not bind");
     G(&app, glFramebufferRenderbuffer, (C, GLenum, GLenum, GLenum, GLuint), GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
       GL_RENDERBUFFER, rb);
+    GLuint zb;
+    G(&app, glGenRenderbuffers, (C, GLsizei, GLuint *), 1, &zb);
+    G(&app, glBindRenderbuffer, (C, GLenum, GLuint), GL_RENDERBUFFER, zb);
+    G(&app, glRenderbufferStorage, (C, GLenum, GLenum, GLsizei, GLsizei), GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, GW, GH);
+    G(&app, glFramebufferRenderbuffer, (C, GLenum, GLenum, GLenum, GLuint), GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+      GL_RENDERBUFFER, zb);
+    G(&app, glBindRenderbuffer, (C, GLenum, GLuint), GL_RENDERBUFFER, rb);
     GLuint pr = program(&app);
     GLint u = uni(&app, pr, "u"), k = uni(&app, pr, "k");
     G(&app, glVertexAttribPointer, (C, GLuint, GLint, GLenum, GLboolean, GLsizei, const void *), 0, 4, GL_FLOAT, 0, 0, quad);
@@ -305,19 +317,228 @@ static void one(int small, int layers, uint8_t *to)
     qsort(ms[0], ROUNDS, sizeof(double), by_value);
     qsort(ms[1], ROUNDS, sizeof(double), by_value);
     say("GB %s, %2d layers: game %.2f ms (%.2f - %.2f), screen %.2f ms (%.2f - %.2f); the game sees %d wide; errors %#x %#x",
-        small ? "small" : "full ", layers, ms[0][ROUNDS / 2], ms[0][0], ms[0][ROUNDS - 1], ms[1][ROUNDS / 2], ms[1][0],
+        names[small], layers, ms[0][ROUNDS / 2], ms[0][0], ms[0][ROUNDS - 1], ms[1][ROUNDS / 2], ms[1][0],
         ms[1][ROUNDS - 1], rw, GR(GLenum, &app, glGetError, (C)), GR(GLenum, &scr, glGetError, (C)));
 }
 
+/*
+ * The whole way to the panel: CoreAnimation's shader and its two screen surfaces,
+ * swapped through IOMobileFramebuffer. `alone`: the game's picture is all there is.
+ */
+struct rect { int x, y, w, h; };
+typedef mach_port_t io_object_t;
+extern const mach_port_t kIOMasterPortDefault;
+void *IOServiceMatching(const char *name);
+io_object_t IOServiceGetMatchingService(mach_port_t master, void *matching);
+kern_return_t IOServiceOpen(io_object_t s, task_port_t t, uint32_t type, mach_port_t *c);
+kern_return_t IOConnectSetNotificationPort(mach_port_t c, uint32_t type, mach_port_t port, uintptr_t ref);
+kern_return_t IOConnectCallMethod(mach_port_t c, uint32_t sel, const uint64_t *in, uint32_t nin, const void *s, size_t sn,
+                                  uint64_t *out, uint32_t *nout, void *so, size_t *son);
+static mach_port_t disp;
+
+/* IOMobileFramebufferSwapBegin, SetLayer 0 and SwapEnd in one (kext/msmfb/fbcore.c, fb_parse_swap);
+ * Apple's library for it wants CoreGraphics, which the RAM disk does without. */
+static kern_return_t swap(IOSurfaceRef s)
+{
+    static uint8_t rec[FB_SWAP_RECORD_SIZE];
+    uint64_t id = 0;
+    uint32_t n = 1, sid = IOSurfaceGetID(s), one = 1, tok;
+    struct rect all = { 0, 0, SW, SH };
+    kern_return_t kr = IOConnectCallMethod(disp, 4, NULL, 0, NULL, 0, &id, &n, NULL, NULL);
+    if (kr)
+        return kr;
+    tok = (uint32_t)id;
+    memcpy(rec, &tok, 4);
+    memcpy(rec + 0x04, &sid, 4);
+    memcpy(rec + 0x10, &all, 16);
+    memcpy(rec + 0x88, &all, 16);
+    memcpy(rec + 0xb8, &one, 4);
+    return IOConnectCallMethod(disp, 5, NULL, 0, rec, sizeof rec, NULL, NULL, NULL, NULL);
+}
+
+static double apart(const uint8_t *p, const uint8_t *q)
+{
+    uint64_t sum = 0;
+    for (int y = 0; y < SH; y++)
+        for (int x = 0; x < SW; x++)
+            for (int c = 0; c < 3 && !(x < 220 && y < 220); c++)        /* not where the popup is */
+                sum += (unsigned)abs(p[(y * SW + x) * 4 + c] - q[(y * SW + x) * 4 + c]);
+    return (double)sum / (SW * SH * 3.0);
+}
+
+static void show(int turn)
+{
+    static struct gl app, scr;
+    memset(&app, 0, sizeof app);
+    memset(&scr, 0, sizeof scr);
+    kern_return_t kr = 0;
+    if (!disp) {
+        kr = IOServiceOpen(IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("AppleCLCD")), mach_task_self(),
+                           0, &disp);
+        /* the frame signal on, as in iOS: finished pictures are then shown from it (nobody reads the port) */
+        mach_port_t port = 0;
+        const uint64_t on[2] = { 1, 0 };
+        mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
+        IOConnectSetNotificationPort(disp, 0, port, 0);
+        IOConnectCallMethod(disp, 9, on, 2, NULL, 0, NULL, NULL, NULL, NULL);
+    }
+    if (kr || !disp) {
+        say("GB FAIL: no display (%#x)", kr);
+        return;
+    }
+    setenv("SURNIA_SMALL", "1", 1);
+    setenv("SURNIA_TURN", turn ? "1" : "0", 1);
+    if (gliCreateContext(&app.c, NULL, app.d, NULL, 8) || gliCreateContext(&scr.c, NULL, scr.d, NULL, 8))
+        return;
+    struct window *w = calloc(1, sizeof *w);
+    *w = (struct window){ .version = 3, .attach = w_attach, .detach = w_none, .begin_iosurface = w_begin,
+                          .swap = w_swap, .collect = w_none, .begin_properties = w_props };
+    for (int i = 0; i < NSURF; i++)
+        w->s[i] = surface(GW, GH, 4608);
+    GLuint fb, rb, tx;
+    G(&app, glGenFramebuffers, (C, GLsizei, GLuint *), 1, &fb);
+    G(&app, glBindFramebuffer, (C, GLenum, GLuint), GL_FRAMEBUFFER, fb);
+    G(&app, glGenRenderbuffers, (C, GLsizei, GLuint *), 1, &rb);
+    G(&app, glBindRenderbuffer, (C, GLenum, GLuint), GL_RENDERBUFFER, rb);
+    gliBindViewES(app.c, w, 0, 0x8058);
+    G(&app, glFramebufferRenderbuffer, (C, GLenum, GLenum, GLenum, GLuint), GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+      GL_RENDERBUFFER, rb);
+    GLuint pr = program(&app);
+    GLint u = uni(&app, pr, "u"), k = uni(&app, pr, "k");
+    G(&app, glVertexAttribPointer, (C, GLuint, GLint, GLenum, GLboolean, GLsizei, const void *), 0, 4, GL_FLOAT, 0, 0, quad);
+    static uint32_t px[64 * 64];
+    for (int i = 0; i < 64 * 64; i++)
+        px[i] = 0xff000000u | (uint32_t)(i & 63) << 18 | (uint32_t)(i >> 6) << 10 | 0x40u;
+    G(&app, glGenTextures, (C, GLsizei, GLuint *), 1, &tx);
+    G(&app, glBindTexture, (C, GLenum, GLuint), GL_TEXTURE_2D, tx);
+    G(&app, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    G(&app, glTexImage2D, (C, GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *), GL_TEXTURE_2D, 0,
+      GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+
+    /* CoreAnimation */
+    IOSurfaceRef ss[2];
+    GLuint stx[2], sfb[2], layer[NSURF] = { 0 };
+    for (int i = 0; i < 2; i++) {
+        ss[i] = surface(SW, SH, SW * 4);
+        G(&scr, glGenTextures, (C, GLsizei, GLuint *), 1, &stx[i]);
+        G(&scr, glBindTexture, (C, GLenum, GLuint), GL_TEXTURE_2D, stx[i]);
+        G(&scr, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GLint v[9] = { (GLint)IOSurfaceGetID(ss[i]), GL_TEXTURE_2D, GL_RGBA, SW, SH, GL_BGRA_EXT, 0x8367, 0, 0 };
+        gliSetInteger(scr.c, 0x38e, v);
+        G(&scr, glGenFramebuffers, (C, GLsizei, GLuint *), 1, &sfb[i]);
+        G(&scr, glBindFramebuffer, (C, GLenum, GLuint), GL_FRAMEBUFFER, sfb[i]);
+        G(&scr, glFramebufferTexture2D, (C, GLenum, GLenum, GLenum, GLuint, GLint), GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+          GL_TEXTURE_2D, stx[i], 0);
+    }
+    static const char *vs = "attribute highp vec4 vertex_position; attribute highp vec2 vertex_texcoord0;"
+        "attribute lowp vec4 vertex_color0; uniform highp mat4 vertex_matrix; uniform highp vec4 texmat0;"
+        "varying highp vec2 t; varying lowp vec4 c; void main() { gl_Position = vertex_matrix * vertex_position;"
+        "t = vertex_texcoord0 * texmat0.xy + texmat0.zw; c = vertex_color0; }";
+    static const char *fs = "varying highp vec2 t; varying lowp vec4 c; uniform lowp sampler2D texture0;"
+        "void main() { gl_FragColor = texture2D(texture0, t) * c; }";
+    GLuint cp = GR(GLuint, &scr, glCreateProgram, (C));
+    for (int i = 0; i < 2; i++) {
+        GLuint sh = GR(GLuint, &scr, glCreateShader, (C, GLenum), i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+        G(&scr, glShaderSource, (C, GLuint, GLsizei, const char **, const GLint *), sh, 1, i ? &fs : &vs, NULL);
+        G(&scr, glCompileShader, (C, GLuint), sh);
+        G(&scr, glAttachShader, (C, GLuint, GLuint), cp, sh);
+    }
+    static const char *names[3] = { "vertex_position", "vertex_texcoord0", "vertex_color0" };
+    for (GLuint i = 0; i < 3; i++)
+        G(&scr, glBindAttribLocation, (C, GLuint, GLuint, const char *), cp, i, names[i]);
+    G(&scr, glLinkProgram, (C, GLuint), cp);
+    G(&scr, glUseProgram, (C, GLuint), cp);
+    /* points of a 640 x 1136 screen; the game a quarter turn round */
+    static struct { float p[4], t[2]; uint8_t c[4]; } v[8] = {
+        { { 0, 0, 0, 1 }, { 0, 1 }, { 255, 255, 255, 255 } }, { { 640, 0, 0, 1 }, { 0, 0 }, { 255, 255, 255, 255 } },
+        { { 0, 1136, 0, 1 }, { 1, 1 }, { 255, 255, 255, 255 } }, { { 640, 1136, 0, 1 }, { 1, 0 }, { 255, 255, 255, 255 } },
+        { { 10, 10, 0, 1 }, { 0, 1 }, { 255, 0, 0, 255 } }, { { 210, 10, 0, 1 }, { 0, 0 }, { 255, 0, 0, 255 } },
+        { { 10, 210, 0, 1 }, { 1, 1 }, { 255, 0, 0, 255 } }, { { 210, 210, 0, 1 }, { 1, 0 }, { 255, 0, 0, 255 } },
+    };
+    static const float mat[16] = { 2 / 640.f, 0, 0, 0, 0, 2 / 1136.f, 0, 0, 0, 0, 1, 0, -1, -1, 0, 1 };
+    G(&scr, glUniformMatrix4fv, (C, GLint, GLsizei, GLboolean, const GLfloat *), uni(&scr, cp, "vertex_matrix"), 1, 0, mat);
+    G(&scr, glUniform4f, (C, GLint, GLfloat, GLfloat, GLfloat, GLfloat), uni(&scr, cp, "texmat0"), 1, 1, 0, 0);
+    G(&scr, glVertexAttribPointer, (C, GLuint, GLint, GLenum, GLboolean, GLsizei, const void *), 0, 4, GL_FLOAT, 0, sizeof v[0], v[0].p);
+    G(&scr, glVertexAttribPointer, (C, GLuint, GLint, GLenum, GLboolean, GLsizei, const void *), 1, 2, GL_FLOAT, 0, sizeof v[0], v[0].t);
+    G(&scr, glVertexAttribPointer, (C, GLuint, GLint, GLenum, GLboolean, GLsizei, const void *), 2, 4, GL_UNSIGNED_BYTE, 1, sizeof v[0], v[0].c);
+    for (GLuint i = 0; i < 3; i++)
+        G(&scr, glEnableVertexAttribArray, (C, GLuint), i);
+    G(&scr, glViewport, (C, GLint, GLint, GLsizei, GLsizei), 0, 0, SW, SH);
+
+    static const float white[4] = { 1, 1, 1, 1 }, green[4] = { 0.1f, 1, 0.2f, 1 };
+    enum { WARM = 20, ALONE = 200, POPUP = 210, END = 360 };
+    uint64_t b0 = 0, t0 = 0, at[5] = { 0 }, x;
+#define STEP(i) (at[i] += mach_absolute_time() - x, x = mach_absolute_time())
+    for (int n = 0; n < END; n++) {
+        x = mach_absolute_time();
+        G(&app, glViewport, (C, GLint, GLint, GLsizei, GLsizei), 0, 0, GW, GH);
+        G(&app, glClear, (C, GLbitfield), GL_COLOR_BUFFER_BIT);
+        put(&app, u, k, 0, 0, 1, 1, white);
+        /* the square elsewhere in the last frames copied before the display takes over: what
+         * the flip buffers hold then is not what a popup must find around it */
+        put(&app, u, k, n >= WARM - 6 && n < WARM ? 0.5f : -0.6f, 0.5f, 0.2f, 0.3f, green);
+        int popup = n >= ALONE && n < POPUP;
+        STEP(0);
+        if (!popup)             /* the game stands still while something is over it */
+            gliPresentViewES(app.c);
+        STEP(1);
+        int i = 0;
+        while (i < NSURF - 1 && w->s[i] != w->shown)
+            i++;
+        G(&scr, glBindFramebuffer, (C, GLenum, GLuint), GL_FRAMEBUFFER, sfb[n & 1]);
+        if (!layer[i]) {
+            G(&scr, glGenTextures, (C, GLsizei, GLuint *), 1, &layer[i]);
+            G(&scr, glBindTexture, (C, GLenum, GLuint), GL_TEXTURE_2D, layer[i]);
+            G(&scr, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            G(&scr, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            G(&scr, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            GLint sv[9] = { (GLint)IOSurfaceGetID(w->shown), GL_TEXTURE_2D, GL_RGBA, GW, GH, GL_BGRA_EXT, 0x8367, 0, 0 };
+            gliSetInteger(scr.c, 0x38e, sv);
+        }
+        G(&scr, glBindTexture, (C, GLenum, GLuint), GL_TEXTURE_2D, layer[i]);
+        for (int d = 0; d < (popup ? 0 : n < WARM ? 2 : 1); d++)        /* twice: never alone */
+            G(&scr, glDrawArrays, (C, GLenum, GLint, GLsizei), GL_TRIANGLE_STRIP, 0, 4);
+        if (popup)              /* CoreAnimation draws only what changed */
+            G(&scr, glDrawArrays, (C, GLenum, GLint, GLsizei), GL_TRIANGLE_STRIP, 4, 4);
+        if (n == WARM - 8 || n == WARM - 1 || n == POPUP - 1)
+            G(&scr, glReadPixels, (C, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *), 0, 0, SW, SH, GL_RGBA,
+              GL_UNSIGNED_BYTE, pic[n > WARM ? 1 : n == WARM - 1 ? 2 : 0]);
+        STEP(2);
+        static const GLint end[3] = { 1, 1, 0 };
+        gliSetInteger(scr.c, 0x2c1, end);
+        STEP(3);
+        kr = swap(ss[n & 1]);
+        STEP(4);
+        if (kr && n < 3)
+            say("GB FAIL: swap %d: %#x", n, kr);
+        if (n == WARM + 20 || n == POPUP + 20) {
+            b0 = busy();
+            t0 = mach_absolute_time();
+        }
+        if (n == ALONE - 1 || n == END - 1) {
+            double f = n == END - 1 ? END - 1 - POPUP - 20 : ALONE - 1 - WARM - 20;
+            say("GB to the panel, %s: %.2f ms of GPU a frame, a frame every %.2f ms", turn ? "turned" : "small ",
+                (double)(busy() - b0) / 400e3 / f, (double)(mach_absolute_time() - t0) / 19200.0 / f);
+        }
+    }
+    say("GB   ms a frame: game draws %.2f, presents %.2f, screen draws %.2f, frame's end %.2f, swap %.2f", at[0] / 19200.0 / END,
+        at[1] / 19200.0 / END, at[2] / 19200.0 / END, at[3] / 19200.0 / END, at[4] / 19200.0 / END);
+    const uint8_t *in = pic[1] + (100 * SW + 100) * 4;
+    say("GB   popup over the game: %.2f of 255 apart from the full copy around it (control %.2f), %02x%02x%02x in it; errors %#x %#x",
+        apart(pic[0], pic[1]), apart(pic[0], pic[2]), in[0], in[1], in[2], GR(GLenum, &app, glGetError, (C)), GR(GLenum, &scr, glGetError, (C)));
+    if (turn)
+        sleep(4);               /* the last picture stays, for whoever looks */
+}
+
 /* mean difference a channel, and pixels off by more than 24; turned over in y as a control */
-static void compare(void)
+static void compare(int with)
 {
     for (int over = 0; over < 2; over++) {
         uint64_t sum = 0;
         unsigned far = 0;
         for (int y = 0; y < SH; y++)
             for (int x = 0; x < SW; x++) {
-                const uint8_t *p = pic[0] + (y * SW + x) * 4, *q = pic[1] + ((over ? SH - 1 - y : y) * SW + x) * 4;
+                const uint8_t *p = pic[0] + (y * SW + x) * 4, *q = pic[with] + ((over ? SH - 1 - y : y) * SW + x) * 4;
                 int most = 0;
                 for (int c = 0; c < 3; c++) {
                     int d = abs(p[c] - q[c]);
@@ -329,14 +550,14 @@ static void compare(void)
         say("GB pictures%s: %.2f of 255 apart on average, %.2f %% of the pixels far apart", over ? " (one turned over)" : "",
             (double)sum / (SW * SH * 3.0), far * 100.0 / (SW * SH));
     }
-    for (int i = 0; i < 2; i++) {       /* a few pixels: corners, the red sprite, the yellow clear */
+    for (int i = 0; i <= with; i += with) {       /* a few pixels: corners, the red sprite, the yellow clear */
         static const int at[6][2] = { { 2, 2 }, { 637, 2 }, { 2, 1133 }, { 637, 1133 }, { 448, 284 }, { 70, 1068 } };
         char l[128] = "";
         for (int k = 0; k < 6; k++) {
             const uint8_t *p = pic[i] + (at[k][1] * SW + at[k][0]) * 4;
             snprintf(l + strlen(l), sizeof l - strlen(l), " %02x%02x%02x", p[0], p[1], p[2]);
         }
-        say("GB   %s:%s", i ? "small" : "full ", l);
+        say("GB   %d:%s", i, l);
     }
 }
 
@@ -362,11 +583,16 @@ int main(void)
     setenv("SURNIA_RIG", "1", 1);   /* no OpenGLES.framework here */
     int rc = gliInitializeLibrary(NULL, NULL, 0, 0, 0);
     say("GB engine: %d", rc);
+    show(1);
+    show(0);
     one(0, 1, pic[0]);
     one(1, 1, pic[1]);
-    compare();
+    compare(1);
+    one(2, 1, pic[2]);
+    compare(2);
     one(0, 6, NULL);
     one(1, 6, NULL);
+    one(2, 6, NULL);
     sleep(1);
     say("GB end");
     for (;;)

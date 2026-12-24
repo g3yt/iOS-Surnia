@@ -28,7 +28,7 @@ hdiutil detach -quiet "$W/a"
 cd "$W/tree"
 rm -rf usr/standalone usr/local/bin/ioflashstoragetool usr/lib/libsqlite3.0.dylib usr/lib/libTiSerialFlasher.dylib \
     System/Library/Frameworks/{ImageIO,CoreGraphics,Security,SystemConfiguration}.framework \
-    System/Library/PrivateFrameworks/{Bom,CoreSurface,DiskImages,MediaKit,MobileKeyBag}.framework
+    System/Library/PrivateFrameworks/{Bom,DiskImages,MediaKit,MobileKeyBag}.framework
 cp "$PROG" usr/local/bin/restored_external
 strip -x usr/local/bin/restored_external 2>/dev/null
 chmod 755 usr/local/bin/restored_external

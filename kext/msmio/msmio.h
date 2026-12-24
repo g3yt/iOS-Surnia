@@ -41,6 +41,9 @@ void gpu_ramlog(const char *s);
 /* ---- cam.c: asks both camera sensors for their IDs, once ---- */
 void cam_start(void);
 
+/* ---- show.c: a game's picture on the display without a copy ---- */
+void show_init(void);
+
 /* ---- modem.c: talks to the modem, if the shim started it ---- */
 void modem_go(void);
 

@@ -46,8 +46,13 @@ int *gli_row_bytes_of(GLIContext c);
 void gli_rowbytes_fill(void **dispatch);
 
 /* direct.c: drawing straight into the layer's surface. */
-void gli_direct_flip(unsigned rb, int flip, unsigned w, unsigned h);
-void gli_direct_smooth(int on);
+void gli_direct_flip(unsigned rb, int flip, unsigned w, unsigned h, int turn);
+unsigned gli_direct_depth(unsigned rb, unsigned w, unsigned h);
+void gli_direct_smooth(int on, int turn);
+int gli_direct_whole(int pos, int tc, int colour, const float m[16], const float tm[4], unsigned first, unsigned count,
+                     unsigned type, const void *idx);
+/* iosurface.c: waits until surface sid's picture is off the screen (the display may show it by itself) */
+void gli_iosurface_off_screen(uint32_t sid);
 int gli_direct_is(unsigned rb, struct pipe_resource *res);
 void gli_direct_forget(struct pipe_resource *res);
 void gli_direct_drop_depth(unsigned rb);
@@ -88,8 +93,9 @@ bool gli_iosurface_validate_image(struct pipe_frontend_screen *fs, void *image);
 /* A GL texture over an IOSurface's own memory, bound to GL_TEXTURE_2D, for
  * the GPU to draw into; 0 if it cannot be. *res is the caller's to drop.
  * *sw x *sh: the size wanted for the picture in there (its first rows and
- * columns), and what it got: that, or w x h with an older kernel. */
-int gli_iosurface_target(uint32_t sid, int w, int h, int *sw, int *sh, struct pipe_resource **res);
+ * columns), and what it got: that, or w x h with an older kernel. *turn: turned
+ * upright, sh x sw, in memory the display can show by itself; 0 if refused. */
+int gli_iosurface_target(uint32_t sid, int w, int h, int *sw, int *sh, int *turn, struct pipe_resource **res);
 
 /* surniagl.c: the GPU connection and screen (after the first context) */
 int gli_drm_fd(void);

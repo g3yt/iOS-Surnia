@@ -23,16 +23,11 @@ void gpu_smmu_unmap(uint32_t va, uint32_t n);
 
 #define WINDOW     0x60000000u
 #define SLOT       (4u << 20)
-#define NSLOT      16u
 #define MAXPAGES   (SLOT / 4096u)
 #define VT_MD_GETPHYSSEG 33     /* IOMemoryDescriptor::getPhysicalSegment(off, *len) */
 #define RAM_FROM   0x80000000u
 
-static struct slot {
-    void *surf, *md;
-    uint32_t sid, refs, pages, off;
-    uint32_t w, h;              /* the picture in it, as whoever draws it said */
-} slots[NSLOT];
+struct import_slot slots[NSLOT];
 static void *import_lock;       /* one import at a time; taken before gpu_lock */
 static void *root;
 static uint32_t pa[MAXPAGES];   /* under import_lock */
@@ -42,13 +37,43 @@ void gpu_import_init(void) { import_lock = IOLockAlloc(); }
 
 static uint32_t fld(const void *o, uint32_t off) { return *(const uint32_t *)((const uint8_t *)o + off); }
 
+/*
+ * Pictures of a game that fills the screen, drawn upright at the panel's size
+ * into memory in one piece: the display can show them by itself (msmio's show.c).
+ * Kept once made: one may still be on screen when its app is gone.
+ */
+uint32_t up_phys[UP_N];
+
+static IOReturn upright(struct import_slot *s, void *surf)
+{
+    uint32_t n = 0, used = 0;
+    for (uint32_t k = 0; k < NSLOT; k++)
+        used |= slots[k].sid && slots[k].up ? 1u << (slots[k].up - 1u) : 0;
+    while (used & (1u << n))
+        n++;
+    if (n >= UP_N)
+        return kIOReturnNoMemory;
+    if (!up_phys[n]) {
+        struct gbo *bo = gpu_bo_new(UP_PITCH * UP_H, MSM_BO_WC);
+        if (!bo)
+            return kIOReturnNoMemory;
+        up_phys[n] = bo->phys;
+    }
+    s->surf = surf;
+    s->up = n + 1u;
+    return kIOReturnSuccess;
+}
+
 void gpu_import_put(uint32_t import)
 {
-    struct slot *s = &slots[import - 1u];
+    struct import_slot *s = &slots[import - 1u];
     if (--s->refs)
         return;
-    gpu_smmu_unmap(WINDOW + (import - 1u) * SLOT, s->pages);
-    VCALL(s->md, VT_MD_COMPLETE, IOReturn (*)(void *, uint32_t))(s->md, kIODirectionInOut);
+    if (!s->up) {
+        gpu_smmu_unmap(WINDOW + (import - 1u) * SLOT, s->pages);
+        VCALL(s->md, VT_MD_COMPLETE, IOReturn (*)(void *, uint32_t))(s->md, kIODirectionInOut);
+    }
+    s->up = 0;
     os_release(s->surf);
     s->surf = 0;
     s->sid = 0;
@@ -58,7 +83,7 @@ void gpu_import_put(uint32_t import)
  * free, and stays invisible to others (sid 0) until this succeeds. */
 static IOReturn fill(uint32_t k, void *surf, void *md, uint32_t bytes)
 {
-    struct slot *s = &slots[k];
+    struct import_slot *s = &slots[k];
     uint32_t off = fld(surf, IOSURF_OFFSET), len = VCALL(md, VT_MD_GETLENGTH, uint32_t (*)(void *))(md);
     if (off > len || bytes > len - off || (off & 127u))
         return kIOReturnBadArgument;
@@ -133,6 +158,8 @@ IOReturn gpu_import(struct msmgpu_import *r, struct gbo **out)
             rc = kIOReturnNotFound;
         else if (free == NSLOT)
             rc = kIOReturnNoMemory;
+        else if (r->write == 2u)
+            rc = r->width == UP_W && r->height == UP_H ? upright(&slots[free], surf) : kIOReturnBadArgument;
         else if (fld(surf, IOSURF_PIXFMT) != 0x42475241u /* 'BGRA' */ || !w || !h || w > 4096u || h > 4096u ||
                  bpr < w * 4u || (bpr & 127u) || bpr > SLOT / h ||
                  !(md = VCALL(surf, VT_SURF_GETMD, void *(*)(void *, void *))(surf, 0)))
@@ -151,10 +178,13 @@ IOReturn gpu_import(struct msmgpu_import *r, struct gbo **out)
         slots[k].refs = 1;
         slots[k].sid = r->surface_id;
         slots[k].w = r->width && r->width < w ? r->width : w;
-        slots[k].h = r->height && r->height < h ? r->height : h;
+        slots[k].h = r->height && (r->height < h || slots[k].up) ? r->height : h;
         gpu_unlock();
     }
-    struct gbo *bo = gpu_bo_wrap(WINDOW + k * SLOT + slots[k].off, bpr * h);
+    r->write = slots[k].up ? 2u : r->write & 1u;
+    if (slots[k].up)
+        bpr = UP_PITCH, h = UP_H;
+    struct gbo *bo = gpu_bo_wrap(slots[k].up ? up_phys[slots[k].up - 1u] : WINDOW + k * SLOT + slots[k].off, bpr * h);
     if (!bo) {
         gpu_lock();
         gpu_import_put(k + 1u);

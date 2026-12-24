@@ -19,6 +19,15 @@ struct gbo {
     struct gbo *next;       /* the zombie list, once closed while busy */
 };
 
+/* import.c: surfaces the GPU draws into */
+#define NSLOT 16u
+struct import_slot {
+    void *surf, *md;
+    uint32_t sid, refs, pages, off;
+    uint32_t w, h;              /* the picture in it, as whoever draws it said */
+    uint32_t up;                /* upright(): 1 + the picture memory used instead of the surface */
+};
+
 void gpu_lock(void);
 void gpu_unlock(void);
 int gpu_ready(void);
