@@ -51,7 +51,6 @@ void audio_jack(int in);                /* jack.c: headphones in or out */
 extern uint32_t mem_size;
 void watch_late(const char *who, uint32_t us, uint32_t slept);   /* watch.c */
 void gpu_recorder_start(void);
-void gpu_reg_dump(void);
 void gpu_lab_start(void);   /* LAB=1 builds: gpulab.c */
 int gpu_bimc_vote(uint32_t khz);
 void gpu_bus_clocks(uint32_t khz[4]);

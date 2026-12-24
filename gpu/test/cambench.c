@@ -137,9 +137,19 @@ static void cam_run(int which, int mode, const char *tag, unsigned pictures)
     say("CB %s: stop %#x", tag, kr);
 }
 
+void *IOServiceNameMatching(const char *);
+CFTypeRef IORegistryEntryCreateCFProperty(io_object_t, CFTypeRef key, CFTypeRef, uint32_t);
+CFTypeRef CFStringCreateWithCString(CFTypeRef, const char *, uint32_t);
+const uint8_t *CFDataGetBytePtr(CFTypeRef);
+
 void cambench(void)
 {
     uint64_t o[4] = { 0 };
+    /* what libMobileGestalt looks for (docs/BOOT-TIME.md) */
+    io_object_t wl = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceNameMatching("wlan"));
+    CFTypeRef mac = wl ? IORegistryEntryCreateCFProperty(wl, CFStringCreateWithCString(NULL, "local-mac-address", 0x600), NULL, 0) : NULL;
+    const uint8_t *mb = mac ? CFDataGetBytePtr(mac) : NULL;
+    say("CB wlan entry: %s, address %s", wl ? "found" : "MISSING", mb && mb[0] == 2 && mb[5] == 1 ? "right" : "MISSING");
     kern_return_t kr = IOServiceOpen(IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching(CAM_CLASS)),
                                      mach_task_self(), 0, &cam);
     say("CB open %#x", kr);

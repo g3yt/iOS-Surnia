@@ -769,8 +769,6 @@ static void status_thread(void *arg, int wait_result)
             log_gain(d);
             cpu_report();
             gpu_report();
-            if (t == 30)
-                gpu_reg_dump();     /* run C34: dumped at the GPU's start, the rows never reached the logs */
         }
     }
     os_release(d);

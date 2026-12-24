@@ -40,3 +40,20 @@ it puts back (no error, no wrong word). `msmsd_hs=0` keeps 25 MHz.
 About 30 s from `fastboot boot` to iOS (the user's count), was ~2 minutes at worst. The loader now shows iBoot's own Apple
 logo (tools/bootlogo.py from the restore image; fw/n94/bootlogo, never committed) instead of a line of text;
 without that file it says "starting iOS" as before.
+
+## 2026-12-23: 30 s of waiting inside iOS
+
+The syslog of a full start: launchd at 2 s after the kernel, SpringBoard's process at about
+10 s, its first message at 33 s. In between lockdownd and backboardd stood still, in three
+waits of exactly 10 s (at 33, 43 and 53 s of that minute), each ending in "MGCopyAnswer(...)
+returned NULL" for the device's ID or the Wi-Fi address.
+
+libMobileGestalt (3873929a) looks for `local-mac-address` in a service named "sdio" or
+"wlan"; iBoot fills that in on an iPhone. When it is missing it waits 5 s for an
+IONetworkController below such a device, then 5 s more. kext/msmio/vib.c now publishes a
+"wlan" service with the radio's address first thing (`wlan_id`; off: boot-arg `msmwlan=0`).
+Expected: up to 20 s less until the Home Screen. Not yet run in iOS. Side effect: the device
+now has an ID (UDID), which the App Store, push and others ask for.
+
+Also gone: the register dump of run C34 (45 lines, 30 s after the start). A volume key held
+at the start makes the loader wait for the user: the 12.8 s "countdown" in one log.

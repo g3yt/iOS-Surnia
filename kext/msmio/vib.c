@@ -118,6 +118,34 @@ static IOReturn vib_set_properties(void *self, void *props)
     return kIOReturnSuccess;
 }
 
+/* iOS asks for the Wi-Fi address in a service named "sdio" or "wlan" (libMobileGestalt,
+ * 3873929a), which iBoot has filled in on an iPhone. Without it every question for it,
+ * or for the device's ID, waits 10 s for a network controller: three times in a start,
+ * before the Home Screen comes (2026-12-23). The address is the one msmaudio's wlan.c
+ * gives the radio. Off: boot-arg msmwlan=0. */
+int IORegistryEntry_init_(void *self, void *dict) KSYM("_ZN15IORegistryEntry4initEP12OSDictionary");
+int IORegistryEntry_setPropertyData_(void *self, const char *key, const void *bytes, uint32_t len)
+    KSYM("_ZN15IORegistryEntry11setPropertyEPKcPvj");
+
+static void wlan_id(void *provider)
+{
+    static const uint8_t addr[6] = { 0x02, 0x53, 0x55, 0x52, 0x4e, 0x01 };
+    int on = 1;
+    PE_parse_boot_argn("msmwlan", &on, sizeof on);
+    void **o = on ? (void **)OSObject_new(SIZEOF_IOSERVICE) : 0;
+    if (!o)
+        return;
+    bzero(o, SIZEOF_IOSERVICE);
+    IOService_ctor(o, IOService_gMetaClass);
+    *o = (void *)VT_SLOTS(IOService_vtable);
+    if (!IORegistryEntry_init_(o, 0))
+        return;
+    IORegistryEntry_setName(o, "wlan", 0);
+    IORegistryEntry_setPropertyData_(o, "local-mac-address", addr, 6);
+    if (IOService_attach(o, provider))
+        IOService_registerService(o, 0);
+}
+
 static int vib_start(void *self, void *provider)
 {
     static int started;
@@ -130,6 +158,7 @@ static int vib_start(void *self, void *provider)
         return 0;
     thread_deallocate(th);
     started = 1;
+    wlan_id(provider);
     rtc_start(provider);                        /* first: the kernel is waiting for it */
     mic_start();
     jack_start();

@@ -766,44 +766,6 @@ void gpu_bus_clocks(uint32_t khz[4])
     khz[3] = measure_khz(82);
 }
 
-/* Run C33: the same registers dumped on stock Android with the GPU on
- * (tools/android/peek.c through /dev/mem), for a side-by-side diff. Rows
- * of 8 words with anything but 0 or the unimplemented-register pattern. */
-static void dump_rows(const char *what, uint32_t phys, volatile uint32_t *v, uint32_t words)
-{
-    for (uint32_t i = 0; i < words; i += 8) {
-        uint32_t w[8], any = 0;
-        for (int k = 0; k < 8; k++) {
-            w[k] = v[i + k];
-            any |= w[k] && w[k] != 0xdeafbeadu && (w[k] & 0xffffff00u) != 0xdeadbe00u;
-        }
-        if (any)
-        {
-            IOLog("msmgpu: regs %s %08x: %08x %08x %08x %08x %08x %08x %08x %08x\n", what, phys + 4u * i, w[0], w[1],
-                  w[2], w[3], w[4], w[5], w[6], w[7]);
-            IOSleep(50);    /* run C34: a burst of rows overran the kernel's message buffer before syslogd read it */
-        }
-    }
-}
-
-void gpu_reg_dump(void)
-{
-    IOLog("msmgpu: regs: dumping (gpu %p, gcc %p, bimc port %p)\n", h.gpu, h.gcc, bimc_m[GFX_QPORT]);
-    if (!h.gpu || !h.gcc)
-        return;
-    dump_rows("rbbm", 0x01c00000u, h.gpu, 0x110);
-    dump_rows("uche", 0x01c03a00u, h.gpu + 0xe80, 0x40);
-    dump_rows("vbif", 0x01c0c000u, h.gpu + 0x3000, 0x80);
-    dump_rows("gcc", 0x01831000u, (volatile uint32_t *)((volatile uint8_t *)h.gcc + 0x31000), 0x50);
-    dump_rows("gcc", 0x01859000u, (volatile uint32_t *)((volatile uint8_t *)h.gcc + 0x59000), 0x30);
-    if (bimc_m[GFX_QPORT]) {
-        volatile uint32_t *m = (volatile uint32_t *)bimc_m[GFX_QPORT];
-        dump_rows("bimc2", 0x00410000u, m, 0x40);
-        dump_rows("bimc2", 0x00410200u, m + 0x80, 0x20);
-        dump_rows("bimc2", 0x00410300u, m + 0xc0, 0x20);
-    }
-}
-
 void gpu_hw_report(void)
 {
     measure_report();
