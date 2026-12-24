@@ -7,7 +7,10 @@ Rewrites the 4S's AVCaptureSession.plist (MediaToolbox.framework/N94) for the
 plug-in user/h2isp: rear 1280 x 960, front 640 x 480, one pixel format, and
 sensor, capture and preview the same everywhere and not turned, so that
 Celestial does not need the 4S's scaler. Flash, torch, HDR, focus points,
-stabilization and face detection by hardware are not there.
+stabilization and face detection by hardware are not there. An exposure point
+is offered although the plug-in does nothing with it: the Camera app sets one
+when the preview starts, without asking, and is thrown out if there is none
+(-[PLCameraController _autofocus:autoExpose:], crash of 2026-12-23).
 """
 import plistlib
 import sys
@@ -29,9 +32,10 @@ def main():
             if k.startswith("AVCaptureSessionPreset") and k[len("AVCaptureSessionPreset"):] not in KEEP:
                 del dev[k]
         for k in ("flashModes", "torchModes", "focusModes", "hasFlash", "hasTorch", "hdrSupported", "stabilizationSupported",
-                  "rawCaptureSupported", "faceDetectionSupported", "exposurePointOfInterestSupported",
+                  "rawCaptureSupported", "faceDetectionSupported",
                   "FocusPointOfInterestWindowSize", "FocusCenterWindowSize"):
             dev.pop(k, None)
+        dev["exposurePointOfInterestSupported"] = True
         dev["exposureModes"] = [2]          # by itself, all the time
         dev["whiteBalanceModes"] = [2]
         dev["formats"] = [{"Width": w, "Height": h, "MinFrameRate": 1, "MaxFrameRate": 30}]

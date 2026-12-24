@@ -80,3 +80,16 @@ TransferFunction and YCbCrMatrix of a stream; without one of them it fails and t
 709, 709 and 601 (its small pictures); ours does now too. Read on to the end of that function: nothing else
 of what it takes from the stream is missing, noise reduction and face detection are only made when asked for.
 Everything asked or set that the plug-in does not know is logged (150 lines). Not yet run.
+
+## 2026-12-23: second run in iOS, still closed
+
+The colour answers were accepted: the chain was set up once, no loop. Two causes left, both ours:
+
+- No clock. Celestial's splitter thread takes the camera's clock or the microphone's (33e0426a); with neither
+  it leaves before the stream's start, without a message. The plug-in said "none"; now it gives
+  CMClockGetHostTimeClock(), as H3ISP does.
+- The Camera app was ended by an exception: -[PLCameraController _autofocus:autoExpose:] sets an exposure
+  point when the preview starts, without asking, and campresets.py had removed
+  exposurePointOfInterestSupported. It is offered again (the plug-in ignores the point).
+
+Focus, exposure mode and white balance are asked for first and need nothing. Not yet run.

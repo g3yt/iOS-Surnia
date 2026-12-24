@@ -104,6 +104,8 @@ void CMNotificationCenterPostNotification(CFTypeRef c, CFStringRef n, CFTypeRef 
     stopped += n == kFigCaptureStreamNotification_StreamStopped;
 }
 int64_t FigHostTimeToNanoseconds(uint64_t t) { return (int64_t)t; }
+CFTypeRef CMClockGetHostTimeClock(void);
+CFTypeRef CMClockGetHostTimeClock(void) { return CFSTR("host clock"); }
 
 /* ---- the pretend kernel service: one owner, a picture every 5 ms ---- */
 #define FBYTES (1600u * 960u)
@@ -223,7 +225,11 @@ int main(void)
     CFTypeRef d = NULL;
     CHECK(H2ISPCaptureDeviceCreate(NULL, 0, &d) == 0 && d);
     CFArrayRef a = get(d, kFigCaptureDeviceProperty_StreamArray);
-    CHECK(CFArrayGetCount(a) == 2 && get(d, kFigCaptureDeviceProperty_Clock) == NULL);
+    CHECK(CFArrayGetCount(a) == 2);
+    CFTypeRef ck = get(d, kFigCaptureDeviceProperty_Clock);   /* must be there, or nothing starts */
+    CHECK(ck != NULL);
+    if (ck)
+        CFRelease(ck);
     CFTypeRef rear = CFArrayGetValueAtIndex(a, 0), front = CFArrayGetValueAtIndex(a, 1);
     CHECK(CFEqual(get(rear, kFigCaptureStreamProperty_PortType), kFigCapturePortType_Camera));
     CHECK(CFEqual(get(front, kFigCaptureStreamProperty_PortType), kFigCapturePortType_FrontFacingCamera));

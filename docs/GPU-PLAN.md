@@ -889,3 +889,9 @@ But only four small textures were compressed: the big sheets come in another for
 4444, which Mesa makes plain 32 bit rows of; not seen directly). squeeze.c now takes 4444, 5551, 565, RGB8 and
 BGRA8 as well ("squeeze: WxH (format/type)" says which). On the rig a 4444 sheet: 173 ms to compress,
 turned sprites 3.66 -> 1.79 ms.
+
+Second run (2026-12-23, user: "same as last time"): all big sheets were compressed (4444 confirmed, 1.9 s more
+loading time) and the GPU took 4-7.7 ms a frame, 9.9 at most, but up to 13 % of the frames still came late. The
+game waits 5-9 ms of an average frame for a buffer, so neither the GPU nor the CPU is short on average: single
+frames are. The engine now says for each 300 frames how many were late and why ("late: ..."): waiting for a
+buffer, computing, or blocked. Decide the next step from that.

@@ -47,6 +47,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -143,6 +144,7 @@ struct gli_view {
     double t_line;
     double copy_ms;
     double t_begin, t_read, t_swap;     /* ms since the last timing line */
+    double late_t, late_cpu;            /* late_frame(): the last present's end */
     unsigned timed;
 };
 
@@ -1083,6 +1085,72 @@ static uint64_t gpu_busy(void)
     return drmCommandWriteRead(gli_drm_fd(), 0 /* DRM_MSM_GET_PARAM */, &p, sizeof p) ? 0 : p.value;
 }
 
+/* The averages of the frames line hide what is seen: single late frames (2026-12-23, Geometry
+ * Dash: 5-9 ms of every frame spent waiting, and still up to one in eight late). For each frame
+ * later than one refresh: waited = for a free buffer (the display or backboardd is behind);
+ * else the program's own part, cpu = what its thread computed, the rest = it was kept waiting
+ * (the card, a lock, other programs on the two cores). Said once per 300 frames. */
+static double thread_cpu_ms(void)
+{
+    static __thread mach_port_t me;
+    thread_basic_info_data_t b;
+    mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+    if (!me)
+        me = mach_thread_self();
+    if (thread_info(me, THREAD_BASIC_INFO, (thread_info_t)&b, &n))
+        return 0;
+    return (b.user_time.seconds + b.system_time.seconds) * 1e3 + (b.user_time.microseconds + b.system_time.microseconds) / 1e3;
+}
+
+static void late_frame(struct gli_view *v, double waited)
+{
+    static struct { unsigned n, late, by[3]; double ms[3], cpu; struct { double all, waited, cpu; } worst[3]; } l;
+    static integer_t busy0[CPU_STATE_MAX];
+    double now = ms_now(), cpu = thread_cpu_ms(), all = now - v->late_t, c = cpu - v->late_cpu;
+    int first = !v->late_t;
+    v->late_t = now;
+    v->late_cpu = cpu;
+    if (first || all > 1000)        /* the first, or a pause */
+        return;
+    l.n++;
+    if (all > 20) {
+        double own = all - waited, blocked = own > c ? own - c : 0;
+        int k = waited >= c && waited >= blocked ? 0 : c >= blocked ? 1 : 2;
+        l.late++;
+        l.by[k]++;
+        l.ms[k] += all;
+        for (int i = 0; i < 3; i++)
+            if (all > l.worst[i].all) {
+                for (int m = 2; m > i; m--)
+                    l.worst[m] = l.worst[m - 1];
+                l.worst[i].all = all, l.worst[i].waited = waited, l.worst[i].cpu = c;
+                break;
+            }
+    }
+    l.cpu += c;
+    if (l.n < 300)
+        return;
+    integer_t t[CPU_STATE_MAX] = { 0 };
+    mach_msg_type_number_t cnt = HOST_CPU_LOAD_INFO_COUNT;
+    static mach_port_t host;
+    if (!host)
+        host = mach_host_self();
+    double total = 0, idle = 0;
+    if (!host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)t, &cnt)) {
+        for (int i = 0; i < CPU_STATE_MAX; i++)
+            total += t[i] - busy0[i];
+        idle = t[CPU_STATE_IDLE] - busy0[CPU_STATE_IDLE];
+        memcpy(busy0, t, sizeof t);
+    }
+    gli_log("late: %u of %u frames; by waiting for a buffer %u (%.0f ms each), computing %u (%.0f), blocked %u (%.0f); this "
+            "thread computes %.1f ms a frame; both cores idle %.0f%%; worst (all/waited/cpu ms): %.0f/%.0f/%.0f %.0f/%.0f/%.0f "
+            "%.0f/%.0f/%.0f",
+            l.late, l.n, l.by[0], l.by[0] ? l.ms[0] / l.by[0] : 0, l.by[1], l.by[1] ? l.ms[1] / l.by[1] : 0, l.by[2],
+            l.by[2] ? l.ms[2] / l.by[2] : 0, l.cpu / l.n, total ? idle / total * 100 : 0, l.worst[0].all, l.worst[0].waited,
+            l.worst[0].cpu, l.worst[1].all, l.worst[1].waited, l.worst[1].cpu, l.worst[2].all, l.worst[2].waited, l.worst[2].cpu);
+    memset(&l, 0, sizeof l);
+}
+
 EXPORT int gliPresentViewES(GLIContext c)
 {
     static unsigned no_view, no_surface;
@@ -1148,6 +1216,7 @@ EXPORT int gliPresentViewES(GLIContext c)
         next_target(c);
         t1 += ms_now() - t3;    /* waiting for a buffer, too */
     }
+    late_frame(v, t1 - t0);
     v->t_begin += t1 - t0;
     v->t_read += t2 - t1r;
     v->t_swap += t3 - t2;

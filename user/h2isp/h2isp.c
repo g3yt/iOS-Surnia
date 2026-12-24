@@ -46,6 +46,7 @@ extern OSStatus CMSampleBufferCreateForImageBuffer(CFAllocatorRef, CFTypeRef ima
 extern void CMSetAttachment(CFTypeRef, CFStringRef, CFTypeRef, uint32_t mode);
 extern CMTime CMTimeMake(int64_t, int32_t);
 extern int64_t FigHostTimeToNanoseconds(uint64_t);
+extern CFTypeRef CMClockGetHostTimeClock(void);
 extern int32_t CVPixelBufferPoolCreate(CFAllocatorRef, CFDictionaryRef, CFDictionaryRef, CFTypeRef *);
 extern int32_t CVPixelBufferPoolCreatePixelBuffer(CFAllocatorRef, CFTypeRef, CFTypeRef *);
 extern int32_t CVPixelBufferLockBaseAddress(CFTypeRef, uint64_t), CVPixelBufferUnlockBaseAddress(CFTypeRef, uint64_t);
@@ -544,7 +545,11 @@ static OSStatus device_copy(CMBaseObjectRef obj, CFStringRef key, CFAllocatorRef
         CFMutableDictionaryRef m = dict();
         describe(m, kFigCaptureDeviceProperty_StreamArray, kFigCapturePropertyType_Collection, kFigCapturePropertyReadWriteStatus_ReadOnly);
         v = m;
-    } else if (!IS(kFigCaptureDeviceProperty_Clock)) {  /* none: the host's */
+    } else if (IS(kFigCaptureDeviceProperty_Clock)) {
+        /* Without a clock from the camera or the microphone Celestial gives up before it starts
+         * the stream, and says nothing (33e0426a; run of 2026-12-23: shutter closed, no start). */
+        v = keep(CMClockGetHostTimeClock());
+    } else {
         unknown("device get", key);
         return ERR_NOTFOUND;
     }

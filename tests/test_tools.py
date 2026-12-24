@@ -343,7 +343,8 @@ class KernelToolTests(unittest.TestCase):
     def test_repo_patch_list_parses(self):
         p = kpatch.load_patches(os.path.join(HERE, "..", "patches", "10B329-n94.kpatch"))
         self.assertTrue(p)
-        self.assertTrue(all(va % 4 == 0 and 0x80001000 <= va < 0x80340000 for va, *_ in p))
+        # the kernel itself, or a built-in kext (__PRELINK_TEXT; the sandbox's evaluator, sbread.s)
+        self.assertTrue(all(va % 4 == 0 and (0x80001000 <= va < 0x80340000 or 0x80394000 <= va < 0x80D24000) for va, *_ in p))
 
     def test_lzss_roundtrip_literals_and_matches(self):
         # flags 0b11 + 2 literals, then a back-reference (pos=N-F, len=3) into the ring

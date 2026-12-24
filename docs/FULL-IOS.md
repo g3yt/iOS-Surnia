@@ -110,3 +110,12 @@ That fits running out of memory; it is not proven.
   lockup, and about 40 MB were still free at the end.
 - Each heartbeat in ramoops now has a second line: free pages, and the card's
   requests, amounts and time ("[free ... sd ...]"). A stall shows whose it is.
+
+## Safari and Mail end at once after Cydia's update (2026-12-23)
+
+The update brought Substrate 0.9.6301, which has dyld load
+/Library/Frameworks/CydiaSubstrate.framework/Libraries/SubstrateBootstrap.dylib into every program. The
+sandbox refuses that file to Safari, Mail, apsd and a few more ("deny file-read-data"), and dyld ends them
+(signal 5). Jailbreaks patch the sandbox's evaluator; patches/hooks/sbread.s does so for the three read
+operations on /Library/ only. Checked on the real kernel code in an emulator (16 cases) and the kernel
+booted on the phone without the card; Safari itself not yet run.
