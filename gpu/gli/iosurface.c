@@ -50,6 +50,11 @@ size_t IOSurfaceGetHeight(IOSurfaceRef s);
 size_t IOSurfaceGetBytesPerRow(IOSurfaceRef s);
 size_t IOSurfaceGetBytesPerElement(IOSurfaceRef s);
 uint32_t IOSurfaceGetPixelFormat(IOSurfaceRef s);
+size_t IOSurfaceGetPlaneCount(IOSurfaceRef s);
+size_t IOSurfaceGetWidthOfPlane(IOSurfaceRef s, size_t plane);
+size_t IOSurfaceGetHeightOfPlane(IOSurfaceRef s, size_t plane);
+size_t IOSurfaceGetBytesPerRowOfPlane(IOSurfaceRef s, size_t plane);
+void *IOSurfaceGetBaseAddressOfPlane(IOSurfaceRef s, size_t plane);
 uint32_t IOSurfaceGetSeed(IOSurfaceRef s);
 void *IOSurfaceGetBaseAddress(IOSurfaceRef s);
 int IOSurfaceLock(IOSurfaceRef s, uint32_t options, uint32_t *seed);
@@ -82,6 +87,7 @@ struct stex {
     GLenum ifmt, fmt, type;     /* what glTexImage2D gets */
     int from555;                /* 16-bit surface behind a BGRA8888 texture (pixconv.h) */
     int blank;                  /* a layout we do not know: never read or written */
+    int planar, plane;          /* a camera picture (420f): plane 0 brightness, 1 colour pairs */
     /* as a render target: the framebuffer it is attached to, in which context */
     GLIContext fb_ctx;
     GLuint fbo;
@@ -171,6 +177,10 @@ static void upload(struct stex *t)
         return;
     const uint8_t *base = IOSurfaceGetBaseAddress(t->s);
     size_t bpr = IOSurfaceGetBytesPerRow(t->s);
+    if (t->planar) {
+        base = IOSurfaceGetBaseAddressOfPlane(t->s, (size_t)t->plane);
+        bpr = IOSurfaceGetBytesPerRowOfPlane(t->s, (size_t)t->plane);
+    }
     uint8_t *flip = NULL, *wide = NULL;
     int bpe = t->bpe;
     if (t->from555) {
@@ -607,10 +617,6 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
     GLenum target = (GLenum)v[1], ifmt = (GLenum)v[2], fmt = (GLenum)v[5], type = (GLenum)v[6];
     int w = v[3], h = v[4], plane = v[7], smaller = 0;
     gli_enter(c);
-    if (plane != 0) {
-        gli_log("iosurface: surface %u plane %d: planar surfaces not yet", id, plane);
-        return 1;
-    }
     if (target != GL_TEXTURE_2D && target != GL_RENDERBUFFER_) {
         gli_log("iosurface: surface %u: target %#x not yet", id, target);
         return 1;
@@ -659,6 +665,16 @@ int gli_iosurface_attach(GLIContext c, const GLint *v)
             t->blank = !t->from555;
         }
     } else {
+        /* 420f, 420v: luminance, then luminance and alpha at half the size */
+        size_t planes = IOSurfaceGetPlaneCount(s);
+        if (planes || plane) {
+            t->planar = 1;
+            t->plane = plane;
+            t->bpe = fmt == 0x190A /* GL_LUMINANCE_ALPHA */ ? 2 : 1;
+            t->blank = plane < 0 || (size_t)plane >= planes || (fmt != 0x1909 /* GL_LUMINANCE */ && fmt != 0x190A) ||
+                       type != GL_UNSIGNED_BYTE || (size_t)w > IOSurfaceGetWidthOfPlane(s, (size_t)plane) ||
+                       (size_t)h > IOSurfaceGetHeightOfPlane(s, (size_t)plane) || target == GL_RENDERBUFFER_;
+        }
         t->ifmt = fmt;          /* ES: unsized internal format = format */
         t->fmt = fmt;
         t->type = type;

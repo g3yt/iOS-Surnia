@@ -38,8 +38,9 @@ extern volatile uint32_t jack_hub;          /* the sensor hub's headset state (h
 /* linked by address from the audio kext: text into ramoops */
 void gpu_ramlog(const char *s);
 
-/* ---- cam.c: asks both camera sensors for their IDs, once ---- */
-void cam_start(void);
+/* ---- cam.c, camsvc.c: the cameras (AppleH2CamIn) ---- */
+void cam_meta_init(void);
+void cam_meta_fini(void);
 
 /* ---- show.c: a game's picture on the display without a copy ---- */
 void show_init(void);

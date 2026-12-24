@@ -1,8 +1,8 @@
 /*
- * The cameras, first step: do the two sensors answer? Once, some time after
- * the start, each is powered, clocked and asked for its chip ID over the
- * camera control bus (CCI), then switched off again. Nothing is given to
- * iOS yet (docs/CAMERA-PLAN.md).
+ * The cameras: clocks, power, control bus and focus motor here, the way of a
+ * picture into memory in camcap.c, the service for programs in camsvc.c. Once,
+ * some time after the start, each sensor is asked for its chip ID
+ * (docs/CAMERA-PLAN.md).
  *
  * Wiring: stock device tree dt13. Power order: Motorola's mt9v113.c. CCI:
  * Linux's i2c-qcom-cci.c; queue 0 for writes, queue 1 for reads.
@@ -173,24 +173,6 @@ static int sensor_read(uint8_t addr7, uint16_t reg, uint16_t *v)
 
 /* ---- the sensors ---- */
 
-static void ask(const char *name, uint8_t addr8, uint16_t want, int fast)
-{
-    uint16_t id = 0;
-    if (cci_reset(fast)) {
-        LOG("%s: the control bus does not come out of reset (status %08x)", name, rd(C(CCI_STATUS)));
-        return;
-    }
-    int rc = sensor_read(addr8 >> 1, 0, &id);
-    if (rc)
-        LOG("%s: no answer at %02x (step %d, status %08x)", name, addr8, -rc, last_status);
-    else
-        LOG("%s: chip ID %04x, %s", name, id, id == want ? "as expected" : "NOT the expected one");
-}
-
-#include "camcap.c"
-
-static int test_picture;                        /* boot-arg msmcam=1: take a picture into the log */
-
 static void all_off(void)
 {
     out(P_FRONT_RESET, 0, 0);
@@ -201,66 +183,63 @@ static void all_off(void)
     out(P_VANA, 0, 20);
 }
 
-static void front(void)
+/* The focus motor: 16-bit words, the position in bits 4 to 13 (DW9714 and its like). */
+static int motor_to(uint32_t pos);
+static void cam_start(void);
+
+#include "camcap.c"
+#include "camsvc.c"
+
+static int motor_to(uint32_t pos)
 {
-    out(P_VANA, 0, 0);
-    out(P_FRONT_STANDBY, 0, 1);
-    out(P_FRONT_STANDBY, 1, 1);
-    out(P_FRONT_RESET, 0, 1);
-    out(P_FRONT_RESET, 1, 10);
-    out(P_VANA, 1, 6);
-    out(P_FRONT_RESET, 0, 10);
-    if (!rcg(0x53000, 1, 1, 2, 67) && !branch(0x53018, 1)) {    /* GPLL0 * 2/67 = 23.88 MHz */
-        IOSleep(50);
-        out(P_FRONT_RESET, 1, 1);
-        out(P_FRONT_STANDBY, 0, 10);
-        ask("front mt9v113", 0x7a, 0x2280, 1);
-        if (test_picture)
-            cap_test();
-    }
-    all_off();
+    uint32_t w = pos << 4;
+    wr(C(LOAD(0)), CMD_PARAM | (uint32_t)cs.motor << 4);
+    wr(C(LOAD(0)), CMD_WRITE | 2u << 4 | (w >> 8 & 0xffu) << 8 | (w & 0xffu) << 16);
+    wr(C(LOAD(0)), CMD_REPORT | 1u << 8);
+    return cci_run(0, ST_REPORT0);
 }
 
-static void rear(void)
+/* Both sensors are asked for their IDs, once; clients wait for that. */
+static void ask(int cam, const char *name, uint16_t want)
 {
-    out(P_REAR_RESET, 0, 1);
-    out(P_VANA, 1, 5);
-    if (!rcg(0x52000, 1, 1, 2, 67) && !branch(0x52018, 1)) {
-        IOSleep(10);
-        out(P_REAR_RESET, 1, 20);
-        ask("rear s5k5e2", 0x20, 0x5e20, 0);
+    sensor_power(cam, 1);
+    if (!cci_reset(cam == CAM_FRONT))
+        sensor_read(cam == CAM_FRONT ? FRONT_ADDR : REAR_ADDR, 0, &cs.id[cam]);
+    LOG("%s: chip ID %04x, %s", name, cs.id[cam], cs.id[cam] == want ? "as expected" : "NOT the expected one");
+    if (cam == CAM_REAR && cs.id[cam] == want) {
+        static const uint8_t at[] = { 0x0c, 0x0e, 0x0d, 0x0f, 0x18, 0x1c, 0x72 };
+        for (uint32_t i = 0; i < sizeof at && !cs.motor; i++) {
+            cs.motor = at[i];
+            if (motor_to(0)) {
+                cs.motor = 0;
+                cci_reset(0);
+            }
+        }
+        LOG("focus motor: %02x", cs.motor);
     }
-    all_off();
+    sensor_power(cam, 0);
 }
 
 static void cam_thread(void *arg, int wait_result)
 {
-    PE_parse_boot_argn("msmcam", &test_picture, sizeof(test_picture));
-    if (!test_picture)
-        IOSleep(20000);
-    IOSleep(3000);                              /* iOS is up; nothing else waits for this */
+    IOSleep(3000);              /* after the start's rush; nothing waits for this but a camera program */
     cci = (volatile uint32_t *)ml_io_map(0x01b0c000u, 0x1000u);
     gcc = (volatile uint32_t *)ml_io_map(GCC_BASE + 0x4e000u, 0xd000u);
     pins = (volatile uint32_t *)ml_io_map(TLMM_GPIO_CFG(FIRST_PIN), NPINS * 0x1000u);
-    if (!cci || !gcc || !pins)
-        return;
-    int rc = rpm_ldo(10, 1800000u, 100u, 1);    /* both sensors' digital supply */
-    if (rc)
-        LOG("L10 was not acknowledged (%d)", rc);
-    if (!clocks_on()) {
+    cap_regs = (volatile uint32_t *)ml_io_map(0x01b00000u, 0x11000u);
+    cap_smmu = (volatile uint32_t *)ml_io_map(0x01845000u, 0x1000u);
+    if (cci && gcc && pins && cap_regs && cap_smmu) {
         wr(PIN(P_SDA, 0), 1u << 2);             /* CCI: function 1, 2 mA, no pull */
         wr(PIN(P_SCL, 0), 1u << 2);
         wr(PIN(P_MCLK0, 0), 1u << 2);
         wr(PIN(P_MCLK1, 0), 1u << 2);
-        LOG("control bus version %08x", rd(C(0)));
-        front();
-        rear();
+        ask(CAM_FRONT, "front mt9v113", 0x2280);
+        ask(CAM_REAR, "rear s5k5e2", 0x5e20);
+        cs.ready = 1;
     }
-    clocks_off();
-    rpm_ldo(10, 1800000u, 0, 0);
 }
 
-void cam_start(void)
+static void cam_start(void)
 {
     void *th;
     if (kernel_thread_start(cam_thread, 0, &th) == 0)

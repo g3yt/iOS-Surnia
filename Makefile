@@ -304,7 +304,7 @@ IO_EXTRA := AppleEmbeddedHIDEventService_gMetaClass=0x8050ab90 AppleEmbeddedHIDE
             AppleEmbeddedHIDEventService_ctor=0x80501fa5 IOHIDEvent_light=0x805003f5 IOHIDEvent_prox=0x8050047d
 IO_FB_SYMS := spmi_read spmi_write msm_readl msm_writel rpm_ldo smd_get smd_set smd_open scan_dev scan_pend scan_alt scan_alt_pipe fb_scanout_fence
 # and from the audio kext
-IO_AUDIO_SYMS := mic_hook hw_ready mic_volume audio_jack gpu_ramlog slots up_phys show_hook gpu_lock gpu_unlock gpu_retired gpu_last_submitted
+IO_AUDIO_SYMS := mic_hook hw_ready mic_volume audio_jack gpu_ramlog slots up_phys show_hook gpu_lock gpu_unlock gpu_retired gpu_last_submitted gpu_bo_new
 $(OUT)/io:
 	mkdir -p $@
 $(OUT)/io/%.o: $(IO_DIR)/%.c $(wildcard $(IO_DIR)/*.h) $(AUDIO_DIR)/msmaudio.h $(KEXT_DIR)/kern.h $(INC)/soc.h Makefile | $(OUT)/io
@@ -314,7 +314,7 @@ $(OUT)/io/wcnsscore.o $(OUT)/io/modem.o: KEXT_CFLAGS += -DWCN_SMD_EDGE=0u -DWCN_
 $(OUT)/io/wcnsscore.o: $(AUDIO_DIR)/wcnsscore.c $(AUDIO_DIR)/wcnsscore.h $(KEXT_DIR)/rpmcore.h Makefile | $(OUT)/io
 	$(CC) $(KEXT_CFLAGS) -Os -c $< -o $@
 $(OUT)/io/modem.o: $(AUDIO_DIR)/wcnsscore.h
-$(OUT)/io/cam.o: $(IO_DIR)/camcap.c
+$(OUT)/io/cam.o: $(IO_DIR)/camcap.c $(IO_DIR)/camsvc.c
 $(OUT)/io/imports.ld: $(IO_OBJS) $(N94)/kernelcache.patched tools/kimports.py $(OUT)/msmfb.elf $(OUT)/msmaudio.elf tools/fbsyms.py
 	$(NM) -u $(IO_OBJS) > $(OUT)/io/undefined.txt
 	$(NM) --defined-only $(IO_OBJS) > $(OUT)/io/defined.txt
@@ -424,10 +424,24 @@ $(OUT)/host/test_aes: tests/host/test_aes.c $(KEXT_DIR)/aes.c $(KEXT_DIR)/aes.h
 	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
 	    -I$(KEXT_DIR) tests/host/test_aes.c $(KEXT_DIR)/aes.c -o $@
 
+# The camera plug-in's own code (user/h2isp); the second with the Mac's CoreMedia.
+$(OUT)/host/test_convert: tests/host/test_convert.c user/h2isp/convert.c user/h2isp/convert.h
+	@mkdir -p $(@D)
+	cc -O2 -Wall -Wextra -o $@ $(filter %.c,$^)
+$(OUT)/host/test_h2isp: tests/host/test_h2isp.c user/h2isp/h2isp.c user/h2isp/convert.c user/h2isp/convert.h user/h2isp/cf.h
+	@mkdir -p $(@D)
+	cc -O1 -g -Wall -Wno-unused-parameter -Wno-incompatible-library-redeclaration -fsanitize=address,undefined -o $@ $(filter %.c,$^) \
+	    -framework CoreFoundation -framework CoreMedia -framework CoreVideo
+
+.PHONY: h2isp
+h2isp:
+	bash user/h2isp/build.sh
+
 test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/host/test_fbcore $(OUT)/host/test_sdcore \
       $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore \
       $(OUT)/host/test_wcnsscore $(OUT)/host/test_wlancore $(OUT)/host/test_a80211 $(OUT)/host/test_wpa $(OUT)/host/test_pixconv \
-      $(OUT)/host/test_btcore $(OUT)/host/test_hubcore $(OUT)/host/test_vibcore $(OUT)/host/test_ipccore
+      $(OUT)/host/test_btcore $(OUT)/host/test_hubcore $(OUT)/host/test_vibcore $(OUT)/host/test_ipccore \
+      $(OUT)/host/test_convert $(OUT)/host/test_h2isp
 	$(PYTHON) -I tests/make_fixtures.py $(OUT)/host
 	$(OUT)/host/test_host $(OUT)/host
 	$(OUT)/host/test_mon
@@ -446,6 +460,8 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
 	$(OUT)/host/test_hubcore
 	$(OUT)/host/test_vibcore
 	$(OUT)/host/test_ipccore
+	$(OUT)/host/test_convert
+	$(OUT)/host/test_h2isp
 	$(OUT)/host/test_wpa
 	$(PYTHON) -I tests/test_tools.py
 

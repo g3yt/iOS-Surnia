@@ -85,7 +85,9 @@ KEXTS = {
         personalities=[("MSMSensor", "MSMSensor-" + name,
                         '<key>msm-sensor</key><integer size="32">0x%x</integer>' % kind, "IOKit")
                        for kind, name in ((1, "Accelerometer"), (2, "Light"), (3, "Proximity"))] +
-        [("MSMVibrator", "MSMVibrator", "", "IOKit")],
+        [("MSMVibrator", "MSMVibrator", "", "IOKit"),
+         # Celestial's FigVideoCaptureDeviceFirmwareIsLoaded asks for the property
+         ("AppleH2CamIn", "AppleH2CamIn", "<key>FirmwareLoaded</key><true/>", "IOKit")],
     ),
 }
 

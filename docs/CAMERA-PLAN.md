@@ -11,20 +11,17 @@ Board: Styx, stock tree dt13.
 | reset, standby | 28, 33 | 35, none |
 | supplies | L10 1.8 V, GPIO 34 (analog, shared) | the same, focus motor L17 |
 
-1. **Works (`kext/msmio/cam.c`):** 20 s after the driver starts,
+1. **Works (`kext/msmio/cam.c`):** 3 s after the driver starts,
    each sensor is powered, asked for its ID and switched off. Log lines:
    `msmcam: front mt9v113: chip ID 2280, as expected`.
 2. **Done, 2026-12-23 (`kext/msmio/camcap.c`):** the front camera's picture is
-   in memory, 640 x 480 UYVY, whole frames, colours near neutral. Only with
-   boot-arg `msmcam=1`; no iOS side yet. 9 to 18 frames a second in room light:
+   in memory, 640 x 480 UYVY, whole frames, colours near neutral. 9 to 18 frames a second in room light:
    the sensor lengthens its exposure itself (Motorola's 8 to 30 fps setting).
    - Path: CSIPHY1, CSID1 (type 1e), ISPIF raw interface 0, VFE write master 0,
      no IOMMU. Receiver values are Android's own, read while its camera ran.
    - The sensor must already send whole frames when the router opens: the write
      master only counts lines, so starting inside a frame shifts every picture.
    - Controller variables (0990) are read anew only after 098c is written again.
-   - The test image (`msmsd=0 msmcam=1`, `REBOOT=45`) puts a small grey picture
-     into ramoops as "CAM:" lines.
    - Reading registers under Android: run `mm-qcamera-app` as root (0, B, A =
      front preview), wait 10 s, never read the ISPIF (0x1b0a000) then: it hangs.
      The rear camera's complete VFE setup was read the same way.
@@ -36,5 +33,33 @@ Board: Styx, stock tree dt13.
    named **AppleH2CamIn** and our own `H2ISP.mediacapture` (not H1:
    `FigVideoCaptureDeviceFirmwareIsLoaded`, 33dea4cc, asks for H6, H4, H3 and H2
    only, and wants a property of the service to be true). The plug-in hands out
-   CMSampleBuffers; the table of functions it must offer is not worked out yet.
-4. Rear camera: needs the VFE's Bayer processing, exposure, white balance, focus.
+   CMSampleBuffers (section 5).
+4. **Rear camera: works, 2026-12-23**, tested without iOS: 1280 x 960 at 30 pictures a
+   second, 2560 x 1920 too. Raw Bayer goes the front camera's way (raw interface 0, write
+   master 0); the VFE's own processing is not used. Colours are made in software
+   (`user/h2isp/convert.c`, NEON): 18 ms a picture. Exposure, white balance and focus are
+   software too. The sensor's own colour bars (register 0601 = 2) come out right, so the
+   Bayer order is green red / blue green. The focus motor answers at I2C 0x0c.
+   - Selector registers: PHY n's clock is at 0x1b00030 + 8 n. 0x1b00034 and 3c stay 3;
+     with 34 cleared the rear decoder gets nothing.
+   - Buffers for programs are in iOS's own memory. The graphics pool is never cached for
+     programs, whatever is asked for: 170 ms a picture.
+5. **iOS's side: written, tested on the Mac, not yet run in iOS.**
+   - Kernel service `AppleH2CamIn` (`kext/msmio/camsvc.c`, calls in `camuser.h`), its client
+     named `AppleH2CamInUserClient`: the name mediaserverd's sandbox allows.
+   - Plug-in `user/h2isp/h2isp.c` -> `/System/Library/MediaCapture/H2ISP.mediacapture`.
+     Interface read from the 4S's H3ISP plug-in: a FigCaptureDevice with a StreamArray, each
+     stream with BufferQueue and StillImageBufferQueue (CMBufferQueue), SupportedFormatsArray,
+     start and stop. Properties it does not list, Celestial does not use.
+     `tests/host/test_h2isp.c` runs it with the Mac's CoreMedia and a pretend kernel.
+   - Sizes: `tools/campresets.py` rewrites MediaToolbox's N94/AVCaptureSession.plist so that
+     sensor, capture and preview are equal and not turned: Celestial then needs no scaler.
+   - Preview: CoreAnimation takes a 420f surface as two textures (luminance; luminance and
+     alpha, half size). `gpu/gli/iosurface.c` copies both planes, 2 ms a picture.
+   - JPEG: Celestial falls back to software when there is no AppleJPEGDriver.
+   - Off: `sudo SURNIA_CAMERA=off tools/sd_update.sh`, or the file
+     `/private/var/surnia-camera-off`. Log lines: `h2isp:` in the syslog, `msmcam:`.
+6. Left: a first run in iOS; stills at 2560 x 1920; video needs an H.264 encoder.
+
+Test without iOS: `CAMBENCH=1 bash gpu/gli/build.sh glbench`, image as in tools/gpurig.sh;
+`tools/campic.py LOG DIR` makes the rear picture. The front camera reports numbers only.

@@ -59,9 +59,10 @@ test -f "$O/SurniaGL"
 # `build.sh glbench`: the same engine inside a test program for tools/gpurig.sh.
 if [ "${1:-}" = glbench ]; then
     "$TC/ios6-cc" -O2 -Wall -Werror -std=gnu11 -DHAVE_LIBDRM -I"$TC/drm/include" -I"$SRC/include" \
-        -c "$ROOT/gpu/test/glbench.c" -o "$O/glbench.o"
+        ${CAMBENCH:+-DCAMBENCH} -c "$ROOT/gpu/test/glbench.c" -o "$O/glbench.o"
+    "$TC/ios6-cc" -O2 -Wall -Werror -std=gnu11 -c "$ROOT/user/h2isp/convert.c" -o "$O/convert.o"
     "$TC/ios6-cc" -O2 -Wall -Werror -std=gnu11 -c "$ROOT/gpu/test/nocxx.c" -o "$O/nocxx.o"
-    "$TC/ios6-cc" "$O/glbench.o" "$O/nocxx.o" "$TC/stubs/libc++abi.tbd" "$O/surniagl.o" "$O/apple_ext.o" "$O/iosurface.o" "$O/timing.o" "$O/rowbytes.o" "$O/direct.o" \
+    "$TC/ios6-cc" "$O/glbench.o" "$O/convert.o" "$O/nocxx.o" "$TC/stubs/libc++abi.tbd" "$O/surniagl.o" "$O/apple_ext.o" "$O/iosurface.o" "$O/timing.o" "$O/rowbytes.o" "$O/direct.o" \
         "$O/tiles.o" "$O/nodepth.o" "$O/gli_dispatch.o" $LIBS "$ROOT/out/gpu-lib/libdrm_surnia.a" "$ROOT/out/gpu-lib/libatomic.a" \
         "$TC/stubs/IOKit.tbd" "$TC/stubs/IOSurface.tbd" "$TC/stubs/CoreFoundation.tbd" "$TC/stubs/libz.tbd" \
         -Wl,-dead_strip -Wl,-dead_strip_dylibs -o "$ROOT/out/surnia_glbench" 2>&1 | grep -v "built for newer iOS version\|two min versions" || true

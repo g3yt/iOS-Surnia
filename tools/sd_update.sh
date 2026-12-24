@@ -200,6 +200,26 @@ for t in apps codeprobe; do
         cmp -s "$HERE/out/surnia_$t" "$VOL/usr/libexec/surnia_$t" || { echo "surnia_$t copy did not verify" >&2; exit 1; }
     fi
 done
+# The cameras (docs/CAMERA-PLAN.md): the capture plug-in and the sizes iOS may ask
+# for. The original list of sizes stays beside ours. `sudo SURNIA_CAMERA=off
+# tools/sd_update.sh` puts iOS back as it was without a camera.
+STEP="cameras"
+CAMSET="$VOL/System/Library/Frameworks/MediaToolbox.framework/N94/AVCaptureSession.plist"
+CAMPLUG="$VOL/System/Library/MediaCapture/H2ISP.mediacapture"
+if [ "${SURNIA_CAMERA:-on}" = off ]; then
+    rm -f "$CAMPLUG"
+    [ ! -f "$CAMSET.apple" ] || cp -p "$CAMSET.apple" "$CAMSET"
+    echo "cameras: off"
+elif [ -f "$HERE/out/H2ISP.mediacapture" ] && [ -f "$CAMSET" ]; then
+    [ -f "$CAMSET.apple" ] || cp -p "$CAMSET" "$CAMSET.apple"
+    /usr/bin/python3 -I "$HERE/tools/campresets.py" "$CAMSET.apple" "$HERE/out/AVCaptureSession.plist"
+    install -o 0 -g 0 -m 644 "$HERE/out/AVCaptureSession.plist" "$CAMSET"
+    mkdir -p "$(dirname "$CAMPLUG")"
+    install -o 0 -g 0 -m 755 "$HERE/out/H2ISP.mediacapture" "$CAMPLUG"
+    cmp -s "$HERE/out/H2ISP.mediacapture" "$CAMPLUG" || { echo "camera plug-in copy did not verify" >&2; exit 1; }
+    echo "cameras: installed"
+fi
+STEP="programs"
 # surnia's GL engine (gpu/gli, GPU plan step 4), when built: installed where
 # OpenGLES looks once tools/cache_patch.py has pointed it there. It serves only
 # processes with SURNIA_GL=1 (glestest); the rest still get no EAGLContext.

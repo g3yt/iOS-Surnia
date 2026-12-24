@@ -50,7 +50,7 @@ static pthread_mutex_t say_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void say(const char *fmt, ...)
 {
-    char l[161] = "";
+    char l[401] = "";
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(l, sizeof l - 1, fmt, ap);
@@ -59,7 +59,7 @@ static void say(const char *fmt, ...)
     if (!n || l[n - 1] != '\n')
         l[n] = '\n';
     pthread_mutex_lock(&say_lock);
-    for (unsigned i = 0; i < 160 && l[i]; i += 8) {
+    for (unsigned i = 0; i < 400 && l[i]; i += 8) {
         struct drm_msm_param p = { .pipe = MSM_PIPE_3D0, .param = 0x53550010 };
         memcpy(&p.value, l + i, 8);
         drmCommandWriteRead(fd, DRM_MSM_GET_PARAM, &p, sizeof p);
@@ -561,6 +561,124 @@ static void compare(int with)
     }
 }
 
+#ifdef CAMBENCH
+#include "cambench.c"
+#endif
+
+/* A camera picture the way CoreAnimation takes it: a surface of two planes, each a
+ * texture, through a YUV shader. Bars in both; read back and compared. */
+extern const CFTypeRef kIOSurfacePlaneInfo, kIOSurfacePlaneWidth, kIOSurfacePlaneHeight, kIOSurfacePlaneBytesPerRow,
+    kIOSurfacePlaneOffset, kIOSurfacePlaneSize, kIOSurfacePlaneBytesPerElement, kIOSurfaceAllocSize;
+extern const struct { long v; void *p[4]; } kCFTypeArrayCallBacks;
+CFTypeRef CFArrayCreate(CFTypeRef, const void **, long, const void *);
+void *IOSurfaceGetBaseAddressOfPlane(IOSurfaceRef, size_t);
+int IOSurfaceLock(IOSurfaceRef, uint32_t, uint32_t *), IOSurfaceUnlock(IOSurfaceRef, uint32_t, uint32_t *);
+
+static void planar(void)
+{
+    enum { W = 1280, H = 960, R = 1344 };
+    static struct gl g;
+    if (gliCreateContext(&g.c, NULL, g.d, NULL, 8)) {
+        say("GB FAIL: planar: context");
+        return;
+    }
+    const void *pl[2];
+    int off = 0;
+    for (int i = 0; i < 2; i++) {
+        int w = W >> i, h = H >> i, bpr = R, size = R * h, bpe = 1 + i;
+        CFMutableDictionaryRef p = CFDictionaryCreateMutable(NULL, 0, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks);
+        CFDictionarySetValue(p, kIOSurfacePlaneWidth, CFNumberCreate(NULL, 3, &w));
+        CFDictionarySetValue(p, kIOSurfacePlaneHeight, CFNumberCreate(NULL, 3, &h));
+        CFDictionarySetValue(p, kIOSurfacePlaneBytesPerRow, CFNumberCreate(NULL, 3, &bpr));
+        CFDictionarySetValue(p, kIOSurfacePlaneOffset, CFNumberCreate(NULL, 3, &off));
+        CFDictionarySetValue(p, kIOSurfacePlaneSize, CFNumberCreate(NULL, 3, &size));
+        CFDictionarySetValue(p, kIOSurfacePlaneBytesPerElement, CFNumberCreate(NULL, 3, &bpe));
+        pl[i] = p;
+        off += size;
+    }
+    int w = W, h = H, fmt = 0x34323066;
+    CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL, 0, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(d, kIOSurfaceWidth, CFNumberCreate(NULL, 3, &w));
+    CFDictionarySetValue(d, kIOSurfaceHeight, CFNumberCreate(NULL, 3, &h));
+    CFDictionarySetValue(d, kIOSurfacePixelFormat, CFNumberCreate(NULL, 3, &fmt));
+    CFDictionarySetValue(d, kIOSurfaceAllocSize, CFNumberCreate(NULL, 3, &off));
+    CFDictionarySetValue(d, kIOSurfacePlaneInfo, CFArrayCreate(NULL, pl, 2, &kCFTypeArrayCallBacks));
+    IOSurfaceRef s = IOSurfaceCreate(d);
+    if (!s) {
+        say("GB FAIL: planar: no surface");
+        return;
+    }
+    static const char *vs = "attribute vec4 p; varying vec2 t; void main() { gl_Position = vec4(p.xy, 0.0, 1.0); t = p.zw; }";
+    static const char *fs = "precision mediump float; varying vec2 t; uniform sampler2D a, b; void main() {"
+                            "float y = texture2D(a, t).r; vec2 c = texture2D(b, t).ra - 0.502;"
+                            "gl_FragColor = vec4(y + 1.402 * c.y, y - 0.344 * c.x - 0.714 * c.y, y + 1.772 * c.x, 1.0); }";
+    GLuint pr = GR(GLuint, &g, glCreateProgram, (C)), t[3], fb;
+    for (int i = 0; i < 2; i++) {
+        GLuint sh = GR(GLuint, &g, glCreateShader, (C, GLenum), i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+        G(&g, glShaderSource, (C, GLuint, GLsizei, const char **, const GLint *), sh, 1, i ? &fs : &vs, NULL);
+        G(&g, glCompileShader, (C, GLuint), sh);
+        G(&g, glAttachShader, (C, GLuint, GLuint), pr, sh);
+    }
+    G(&g, glBindAttribLocation, (C, GLuint, GLuint, const char *), pr, 0, "p");
+    G(&g, glLinkProgram, (C, GLuint), pr);
+    G(&g, glUseProgram, (C, GLuint), pr);
+    G(&g, glUniform1i, (C, GLint, GLint), uni(&g, pr, "b"), 1);
+    G(&g, glEnableVertexAttribArray, (C, GLuint), 0);
+    G(&g, glVertexAttribPointer, (C, GLuint, GLint, GLenum, GLboolean, GLsizei, const void *), 0, 4, GL_FLOAT, 0, 0, quad);
+    G(&g, glGenTextures, (C, GLsizei, GLuint *), 3, t);
+    G(&g, glBindTexture, (C, GLenum, GLuint), GL_TEXTURE_2D, t[2]);
+    G(&g, glTexImage2D, (C, GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *), GL_TEXTURE_2D, 0,
+      GL_RGBA, 640, 480, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    G(&g, glGenFramebuffers, (C, GLsizei, GLuint *), 1, &fb);
+    G(&g, glBindFramebuffer, (C, GLenum, GLuint), GL_FRAMEBUFFER, fb);
+    G(&g, glFramebufferTexture2D, (C, GLenum, GLenum, GLenum, GLuint, GLint), GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t[2], 0);
+    G(&g, glViewport, (C, GLint, GLint, GLsizei, GLsizei), 0, 0, 640, 480);
+    static const uint8_t yuv[2][4][3] = { { { 76, 85, 255 }, { 150, 44, 21 }, { 29, 255, 107 }, { 200, 128, 128 } },
+                                          { { 29, 255, 107 }, { 200, 128, 128 }, { 76, 85, 255 }, { 150, 44, 21 } } };
+    static uint8_t out[640 * 480 * 4];
+    int bad = 0, failed = 0;
+    double up = 0;
+    for (int turn = 0; turn < 2; turn++) {              /* the second time only the surface's contents change */
+        IOSurfaceLock(s, 0, NULL);
+        uint8_t *y = IOSurfaceGetBaseAddressOfPlane(s, 0), *c = IOSurfaceGetBaseAddressOfPlane(s, 1);
+        for (int j = 0; j < H; j++)
+            for (int i = 0; i < R; i++)
+                y[j * R + i] = i < W ? yuv[turn][i * 4 / W][0] : 255;
+        for (int j = 0; j < H / 2; j++)
+            for (int i = 0; i < R; i++)
+                c[j * R + i] = i < W ? yuv[turn][i * 4 / W][1 + (i & 1)] : 0;
+        IOSurfaceUnlock(s, 0, NULL);
+        uint64_t a = mach_absolute_time();
+        for (int i = 1; i >= 0; i--) {
+            G(&g, glActiveTexture, (C, GLenum), GL_TEXTURE0 + (GLenum)i);
+            G(&g, glBindTexture, (C, GLenum, GLuint), GL_TEXTURE_2D, t[i]);
+            if (!turn) {
+                G(&g, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                G(&g, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                G(&g, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                GLenum f = i ? 0x190A : 0x1909;
+                GLint v[9] = { (GLint)IOSurfaceGetID(s), GL_TEXTURE_2D, (GLint)f, W >> i, H >> i, (GLint)f, GL_UNSIGNED_BYTE, i, 0 };
+                failed += gliSetInteger(g.c, 0x38e, v) != 0;
+            }
+        }
+        up = (double)(mach_absolute_time() - a) / 19200.0;
+        G(&g, glDrawArrays, (C, GLenum, GLint, GLsizei), GL_TRIANGLE_STRIP, 0, 4);
+        G(&g, glReadPixels, (C, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *), 0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, out);
+        for (int i = 0; i < 640 * 480; i++) {
+            if (i % 640 % 160 < 4 || i % 640 % 160 > 155)
+                continue;                               /* colours run together at the bars' edges */
+            const uint8_t *q = yuv[turn][i % 640 / 160];
+            double cb = q[1] - 128, cr = q[2] - 128, rgb[3] = { q[0] + 1.402 * cr, q[0] - 0.344 * cb - 0.714 * cr, q[0] + 1.772 * cb };
+            for (int k = 0; k < 3; k++) {
+                double e = rgb[k] < 0 ? 0 : rgb[k] > 255 ? 255 : rgb[k];
+                bad += out[i * 4 + k] < e - 4 || out[i * 4 + k] > e + 4;
+            }
+        }
+        const uint8_t *m = out + (240 * 640 + 80) * 4;
+        say("GB planar %d: %d refused, %d wrong values; first bar %d %d %d; handed over in %.1f ms", turn, failed, bad, m[0], m[1], m[2], up);
+    }
+}
+
 int main(void)
 {
     for (int i = 0; fd < 0 && i < 300; i++, usleep(100000))
@@ -579,10 +697,22 @@ int main(void)
         pthread_create(&t, NULL, engine_log, fdopen(p[0], "r"));
     }
     say("GB start");
+#ifdef CAMBENCH
+    setenv("SURNIA_GL", "1", 1);
+    setenv("SURNIA_RIG", "1", 1);
+    gliInitializeLibrary(NULL, NULL, 0, 0, 0);
+    planar();
+    cambench();
+    sleep(1);
+    say("GB end");
+    for (;;)
+        sleep(100);
+#endif
     setenv("SURNIA_GL", "1", 1);
     setenv("SURNIA_RIG", "1", 1);   /* no OpenGLES.framework here */
     int rc = gliInitializeLibrary(NULL, NULL, 0, 0, 0);
     say("GB engine: %d", rc);
+    planar();
     show(1);
     show(0);
     one(0, 1, pic[0]);
