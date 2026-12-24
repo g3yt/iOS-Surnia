@@ -9,7 +9,7 @@ Board: Styx, stock tree dt13.
 | CSI | PHY 1, decoder 1, 1 lane | PHY 0, decoder 0, 2 lanes |
 | clock pin (23.88 MHz) | GPIO 27 | GPIO 26 |
 | reset, standby | 28, 33 | 35, none |
-| supplies | L10 1.8 V, GPIO 34 (analog, shared) | the same, focus motor L17 |
+| supplies | L10 1.8 V, GPIO 34 (analog, shared) | the same; focus motor L17, **which is also the screen's and the sensor hub's: never switch it** |
 
 1. **Works (`kext/msmio/cam.c`):** 3 s after the driver starts,
    each sensor is powered, asked for its ID and switched off. Log lines:
@@ -63,3 +63,11 @@ Board: Styx, stock tree dt13.
 
 Test without iOS: `CAMBENCH=1 bash gpu/gli/build.sh glbench`, image as in tools/gpurig.sh;
 `tools/campic.py LOG DIR` makes the rear picture. The front camera reports numbers only.
+
+## 2026-12-23: black screen, iOS running
+
+First boot of the camera image: iOS ran (300 pictures shown after 300, backlight on), nothing to be seen. The
+service voted L17 off after asking the rear sensor for its ID. L17 is the panel's supply (stock tree 13:
+`vdd` and `vci_disp` of mdss_dsi, always on). Checked in the PMIC's status register on the phone: on with the
+service as it is now, off after that vote. L10 is the cameras' alone. The log says "msmcam: supplies: L17 ...".
+Before switching any supply: look up all its users in tree 13. Runs without anybody at the screen do not see this.

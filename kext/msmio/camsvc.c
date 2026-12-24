@@ -96,11 +96,13 @@ static void frame_loop(void *arg, int wait_result)
     cs.running = 0;
 }
 
+/* L10 is the cameras' alone. The focus motor's supply, L17, is also the screen's and the
+ * sensor hub's (stock tree 13: always on) and is on when we start. NEVER switch it here:
+ * the first image that did ran iOS on a black screen (2026-12-23). */
 static void sensor_power(int cam, int on)
 {
     if (!on) {
         all_off();
-        rpm_ldo(17, 2850000u, 0, 0);
         clocks_off();
         rpm_ldo(10, 1800000u, 0, 0);
         return;
@@ -108,7 +110,6 @@ static void sensor_power(int cam, int on)
     rpm_ldo(10, 1800000u, 100u, 1);     /* both sensors' digital supply */
     clocks_on();
     if (cam == CAM_REAR) {
-        rpm_ldo(17, 2850000u, 100u, 1); /* the focus motor's */
         out(P_REAR_RESET, 0, 1);
         out(P_VANA, 1, 5);
         rcg(0x52000, 1, 1, 2, 67);

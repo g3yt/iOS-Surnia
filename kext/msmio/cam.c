@@ -220,6 +220,13 @@ static void ask(int cam, const char *name, uint16_t want)
     sensor_power(cam, 0);
 }
 
+/* Is supply Ln on? From the PMIC itself: 1 on, 0 off, -1 not known. */
+static int ldo_is_on(unsigned n)
+{
+    uint8_t v = 0;
+    return spmi_read(PM8916_SID_1, (uint16_t)(0x4008u + 0x100u * (n - 1u)), &v) ? -1 : v >> 7;
+}
+
 static void cam_thread(void *arg, int wait_result)
 {
     IOSleep(3000);              /* after the start's rush; nothing waits for this but a camera program */
@@ -235,6 +242,7 @@ static void cam_thread(void *arg, int wait_result)
         wr(PIN(P_MCLK1, 0), 1u << 2);
         ask(CAM_FRONT, "front mt9v113", 0x2280);
         ask(CAM_REAR, "rear s5k5e2", 0x5e20);
+        LOG("supplies: L17 (also the screen's) %s, L10 %s", ldo_is_on(17) == 1 ? "on" : "NOT ON", ldo_is_on(10) == 1 ? "on" : "off");
         cs.ready = 1;
     }
 }

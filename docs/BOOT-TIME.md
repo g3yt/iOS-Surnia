@@ -57,3 +57,6 @@ now has an ID (UDID), which the App Store, push and others ask for.
 
 Also gone: the register dump of run C34 (45 lines, 30 s after the start). A volume key held
 at the start makes the loader wait for the user: the 12.8 s "countdown" in one log.
+
+First run in iOS (2026-12-23): SpringBoard's first message 14 s after the kernel's start, 33 s before.
+lockdownd no longer waits.
