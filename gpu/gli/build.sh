@@ -59,7 +59,7 @@ test -f "$O/SurniaGL"
 # `build.sh glbench`: the same engine inside a test program for tools/gpurig.sh.
 if [ "${1:-}" = glbench ]; then
     "$TC/ios6-cc" -O2 -Wall -Werror -std=gnu11 -DHAVE_LIBDRM -I"$TC/drm/include" -I"$SRC/include" \
-        ${CAMBENCH:+-DCAMBENCH} -c "$ROOT/gpu/test/glbench.c" -o "$O/glbench.o"
+        ${CAMBENCH:+-DCAMBENCH} ${SCENES:+-DSCENES} -c "$ROOT/gpu/test/glbench.c" -o "$O/glbench.o"
     "$TC/ios6-cc" -O2 -Wall -Werror -std=gnu11 -c "$ROOT/user/h2isp/convert.c" -o "$O/convert.o"
     "$TC/ios6-cc" -O2 -Wall -Werror -std=gnu11 -c "$ROOT/gpu/test/nocxx.c" -o "$O/nocxx.o"
     "$TC/ios6-cc" "$O/glbench.o" "$O/convert.o" "$O/nocxx.o" "$TC/stubs/libc++abi.tbd" "$O/surniagl.o" "$O/apple_ext.o" "$O/iosurface.o" "$O/timing.o" "$O/rowbytes.o" "$O/direct.o" \

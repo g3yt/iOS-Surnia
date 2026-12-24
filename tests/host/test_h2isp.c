@@ -4,6 +4,7 @@
  * object classes. Goes the way Celestial goes: device, streams, formats, start,
  * pictures, still picture, stop, the other camera, release.
  */
+#include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -106,6 +107,21 @@ void CMNotificationCenterPostNotification(CFTypeRef c, CFStringRef n, CFTypeRef 
 int64_t FigHostTimeToNanoseconds(uint64_t t) { return (int64_t)t; }
 CFTypeRef CMClockGetHostTimeClock(void);
 CFTypeRef CMClockGetHostTimeClock(void) { return CFSTR("host clock"); }
+
+/* The pools are the Mac's own; their surfaces must be asked for as global, or the
+ * compositor cannot open them. (The Mac does not give the mark back to look at.) */
+static int pools, local;
+extern const CFStringRef kCVPixelBufferIOSurfacePropertiesKey;
+int32_t CVPixelBufferPoolCreate(CFAllocatorRef a, CFDictionaryRef p, CFDictionaryRef px, CFTypeRef *out)
+{
+    static int32_t (*real)(CFAllocatorRef, CFDictionaryRef, CFDictionaryRef, CFTypeRef *);
+    if (!real)
+        real = dlsym(RTLD_NEXT, "CVPixelBufferPoolCreate");
+    CFDictionaryRef surf = CFDictionaryGetValue(px, kCVPixelBufferIOSurfacePropertiesKey);
+    pools++;
+    local += !surf || CFDictionaryGetValue(surf, CFSTR("IOSurfaceIsGlobal")) != kCFBooleanTrue;
+    return real(a, p, px, out);
+}
 
 /* ---- the pretend kernel service: one owner, a picture every 5 ms ---- */
 #define FBYTES (1600u * 960u)
@@ -248,6 +264,7 @@ int main(void)
     CFRelease(d);               /* with one still running */
     usleep(100000);
     CHECK(owner == 0 && freed == 3 && closed == opened && !misuse && started == stopped + 1);   /* the last one was invalidated: silent */
+    CHECK(pools == 2 && !local);
     printf("h2isp: %d objects freed, %d/%d starts/stops, %d connections, %s\n", freed, started, stopped, opened, bad ? "FAILED" : "ok");
     return bad != 0;
 }

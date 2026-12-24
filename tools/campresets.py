@@ -11,6 +11,10 @@ stabilization and face detection by hardware are not there. An exposure point
 is offered although the plug-in does nothing with it: the Camera app sets one
 when the preview starts, without asking, and is thrown out if there is none
 (-[PLCameraController _autofocus:autoExpose:], crash of 2026-12-23).
+
+The front camera's PreviewVideoMirror goes too: Celestial hands it to the 4S's
+rotator, fails and starts the camera over for ever (_livesource_
+setupVideoScalerForPreview, run of 2026-12-23); the plug-in mirrors instead.
 """
 import plistlib
 import sys
@@ -44,15 +48,12 @@ def main():
                 continue
             o = preset.setdefault("LiveSourceOptions", {})
             port = o.get("VideoPort")
-            mirror = o.get("PreviewVideoMirror")
             o.clear()
             for part in ("Sensor", "Capture", "Preview"):
                 o[part] = {"Width": w, "Height": h, "PixelFormatType": FORMAT}
             o["MinFrameRate"], o["MaxFrameRate"] = 15, 30
             if port:
                 o["VideoPort"] = port
-            if mirror is not None:
-                o["PreviewVideoMirror"] = mirror
             if "Description" in preset:
                 preset["Description"] = "surnia %s %dx%d" % (dev["localizedName"], w, h)
     with open(sys.argv[2], "wb") as f:

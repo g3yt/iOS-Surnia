@@ -18,7 +18,12 @@ struct tone {
     uint32_t n, slow;           /* slow: longest frame allowed, in lines */
 };
 
-void front_picture(const uint8_t *raw, uint8_t *y, unsigned ystep, uint8_t *uv, unsigned uvstep);
+/* `turned`: upside down, as a 4S's front camera sees it (this one is built in the other way
+ * round; for photos). Otherwise mirrored left to right, which is what the preview shows once
+ * the layer has turned it by the usual 90 degrees. */
+void front_picture(const uint8_t *raw, uint8_t *y, unsigned ystep, uint8_t *uv, unsigned uvstep, int turned);
+/* Average of some of the Y plane (for the log). */
+unsigned brightness(const uint8_t *y, unsigned ystep, unsigned w, unsigned h);
 void tone_start(struct tone *t, int full);
 void rear_picture(struct tone *t, const uint8_t *raw, unsigned line, unsigned w, unsigned h, uint8_t *y, unsigned ystep,
                   uint8_t *uv, unsigned uvstep);

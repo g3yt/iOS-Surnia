@@ -8,15 +8,40 @@
 /* The 2 x 2 pattern: green, red / blue, green. */
 enum { P_GR, P_R, P_B, P_GB };
 
-void front_picture(const uint8_t *raw, uint8_t *y, unsigned ystep, uint8_t *uv, unsigned uvstep)
+static inline uint8x16_t back8(uint8x16_t v)
 {
-    for (unsigned j = 0; j < 480; j += 2, raw += 2 * 1280, y += 2 * ystep, uv += uvstep)
+    v = vrev64q_u8(v);
+    return vextq_u8(v, v, 8);
+}
+
+static inline uint8x16_t back16(uint8x16_t v)           /* pairs of Cb Cr stay pairs */
+{
+    v = vreinterpretq_u8_u16(vrev64q_u16(vreinterpretq_u16_u8(v)));
+    return vextq_u8(v, v, 8);
+}
+
+void front_picture(const uint8_t *raw, uint8_t *y, unsigned ystep, uint8_t *uv, unsigned uvstep, int turned)
+{
+    for (unsigned j = 0; j < 480; j += 2, raw += 2 * 1280) {
+        unsigned r = turned ? 479 - j : j;
+        uint8_t *y0 = y + r * ystep, *y1 = turned ? y0 - ystep : y0 + ystep, *c = uv + r / 2 * uvstep;
         for (unsigned i = 0; i < 640; i += 16) {
             uint8x16x2_t a = vld2q_u8(raw + 2 * i), b = vld2q_u8(raw + 1280 + 2 * i);
-            vst1q_u8(y + i, a.val[1]);
-            vst1q_u8(y + ystep + i, b.val[1]);
-            vst1q_u8(uv + i, vrhaddq_u8(a.val[0], b.val[0]));
+            unsigned x = 624 - i;
+            vst1q_u8(y0 + x, back8(a.val[1]));
+            vst1q_u8(y1 + x, back8(b.val[1]));
+            vst1q_u8(c + x, back16(vrhaddq_u8(a.val[0], b.val[0])));
         }
+    }
+}
+
+unsigned brightness(const uint8_t *y, unsigned ystep, unsigned w, unsigned h)
+{
+    unsigned s = 0, n = 0;
+    for (unsigned j = 8; j < h; j += 32)
+        for (unsigned i = 8; i < w; i += 32, n++)
+            s += y[j * ystep + i];
+    return n ? s / n : 0;
 }
 
 /* Linear light in 1/4096 to picture values: sRGB's curve with a little more contrast. */

@@ -20,6 +20,7 @@
 #include "cf.h"
 #include "convert.h"
 
+#define CFSTR(s) ((CFStringRef)__builtin___CFStringMakeConstantString(s))
 #define LOG(...) syslog(LOG_WARNING, "h2isp: " __VA_ARGS__)
 
 /* ---- iOS's private interfaces ---- */
@@ -126,13 +127,16 @@ static CFMutableDictionaryRef dict(void)
 static CFTypeRef pool_new(int w, int h)
 {
     CFTypeRef pool = NULL;
-    CFMutableDictionaryRef a = dict(), p = dict();
+    CFMutableDictionaryRef a = dict(), p = dict(), surf = dict();
     int fmt = (int)F420;
     put(a, kCVPixelBufferPixelFormatTypeKey, CFNumberCreate(NULL, kCFNumberIntType, &fmt));
     put(a, kCVPixelBufferWidthKey, num(w));
     put(a, kCVPixelBufferHeightKey, num(h));
     put(a, kCVPixelBufferBytesPerRowAlignmentKey, num(64));
-    put(a, kCVPixelBufferIOSurfacePropertiesKey, dict());
+    /* Global: the compositor finds a picture by its surface's number, from its own process, and
+     * draws nothing, without a word, when it may not have it (run of 2026-12-23: black preview). */
+    CFDictionarySetValue(surf, CFSTR("IOSurfaceIsGlobal"), kCFBooleanTrue);
+    put(a, kCVPixelBufferIOSurfacePropertiesKey, surf);
     put(p, kCVPixelBufferPoolMinimumBufferCountKey, num(4));
     int rc = CVPixelBufferPoolCreate(NULL, p, a, &pool);
     CFRelease(a);
@@ -161,7 +165,7 @@ static CFDictionaryRef metadata(const struct stream *s, const struct tone *t)
     return m;
 }
 
-static int deliver(struct stream *s, CFTypeRef image, uint64_t when, const struct tone *t)
+static int deliver(struct stream *s, CFTypeRef image, uint64_t when, const struct tone *t, int still, unsigned *late)
 {
     CFTypeRef sbuf = NULL;
     if (!s->format && CMVideoFormatDescriptionCreateForImageBuffer(NULL, image, &s->format))
@@ -175,12 +179,14 @@ static int deliver(struct stream *s, CFTypeRef image, uint64_t when, const struc
     CFDictionaryRef m = metadata(s, t);
     CMSetAttachment(sbuf, kFigCaptureSampleBufferAttachmentKey_MetadataDictionary, m, 1);
     CFRelease(m);
-    if (s->stills > 0) {
+    if (still) {
         __sync_fetch_and_sub(&s->stills, 1);
         rc = CMBufferQueueEnqueue(s->still_queue, sbuf);
         LOG("camera %d: still picture handed over (%d)", s->cam, rc);
     } else if (CMBufferQueueGetBufferCount(s->queue) < 2) {
         rc = CMBufferQueueEnqueue(s->queue, sbuf);
+    } else {
+        ++*late;
     }
     CFRelease(sbuf);
     return rc;
@@ -204,7 +210,7 @@ static void *stream_thread(void *arg)
     struct tone *tone = calloc(1, sizeof *tone);
     uint64_t in[3], o[4] = { 0 }, seq = 0, t0 = mach_absolute_time();
     uint32_t n = 4;
-    unsigned got = 0, failed = 0;
+    unsigned got = 0, failed = 0, late = 0;
     int motor = 1;
     vm_address_t at = 0;
     vm_size_t size = 0;
@@ -253,10 +259,12 @@ static void *stream_thread(void *arg)
         CVPixelBufferLockBaseAddress(image, 0);
         uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(image, 0), *uv = CVPixelBufferGetBaseAddressOfPlane(image, 1);
         unsigned ys = (unsigned)CVPixelBufferGetBytesPerRowOfPlane(image, 0), us = (unsigned)CVPixelBufferGetBytesPerRowOfPlane(image, 1);
+        int still = s->stills > 0;
         if (s->cam == CAM_FRONT)
-            front_picture(raw, y, ys, uv, us);
+            front_picture(raw, y, ys, uv, us, still);
         else
             rear_picture(tone, raw, line, (unsigned)s->w, (unsigned)s->h, y, ys, uv, us);
+        unsigned bright = got < 100 ? brightness(y, ys, (unsigned)s->w, (unsigned)s->h) : 0;
         CVPixelBufferUnlockBaseAddress(image, 0);
         struct expo e;
         if (s->cam == CAM_REAR && tone_next(tone, &e)) {
@@ -273,11 +281,11 @@ static void *stream_thread(void *arg)
             n = 0;
             motor = !IOConnectCallScalarMethod(c, CAM_FOCUS, in, 1, NULL, &n);
         }
-        int rc = deliver(s, image, when, tone);
+        int rc = deliver(s, image, when, tone, still, &late);
         CFRelease(image);
-        if (++got == 1 || got == 100 || rc)
-            LOG("camera %d: picture %u (number %u from the camera) after %u ms: %d", s->cam, got, (unsigned)seq,
-                (unsigned)((mach_absolute_time() - t0) / 19200), rc);
+        if (++got == 1 || got == 30 || got == 100 || rc)
+            LOG("camera %d: picture %u (number %u from the camera) after %u ms, brightness %u of 255, %u not taken: %d", s->cam,
+                got, (unsigned)seq, (unsigned)((mach_absolute_time() - t0) / 19200), bright, late, rc);
     }
     if (c) {
         n = 0;
@@ -286,7 +294,7 @@ static void *stream_thread(void *arg)
             vm_deallocate(mach_task_self(), at, size);
         IOServiceClose(c);
     }
-    LOG("camera %d stopped after %u pictures", s->cam, got);
+    LOG("camera %d stopped after %u pictures, %u not taken", s->cam, got, late);
     free(tone);
     CFRelease(self);
     return NULL;
@@ -625,7 +633,10 @@ OSStatus H2ISPCaptureDeviceCreate(CFAllocatorRef alloc, uint32_t zero, CMBaseObj
     kern_return_t kr = c ? IOConnectCallScalarMethod(c, CAM_INFO, NULL, 0, o, &n) : KERN_FAILURE;
     if (c)
         IOServiceClose(c);
-    LOG("sensors %04x %04x, focus motor %02x (%#x)", (unsigned)o[0], (unsigned)o[1], (unsigned)o[2], kr);
+    static int said;
+    int say = __sync_fetch_and_add(&said, 1) < 20;      /* a camera that fails is made again and again */
+    if (say)
+        LOG("sensors %04x %04x, focus motor %02x (%#x)", (unsigned)o[0], (unsigned)o[1], (unsigned)o[2], kr);
     if (kr)
         return ERR_NOTFOUND;
     CFMutableArrayRef list = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
@@ -647,6 +658,7 @@ OSStatus H2ISPCaptureDeviceCreate(CFAllocatorRef alloc, uint32_t zero, CMBaseObj
     d->streams = list;
     d->dead = 0;
     *out = obj;
-    LOG("device made with %d cameras", (int)CFArrayGetCount(list));
+    if (say)
+        LOG("device made with %d cameras", (int)CFArrayGetCount(list));
     return 0;
 }

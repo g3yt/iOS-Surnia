@@ -895,3 +895,26 @@ loading time) and the GPU took 4-7.7 ms a frame, 9.9 at most, but up to 13 % of 
 game waits 5-9 ms of an average frame for a buffer, so neither the GPU nor the CPU is short on average: single
 frames are. The engine now says for each 300 frames how many were late and why ("late: ..."): waiting for a
 buffer, computing, or blocked. Decide the next step from that.
+
+## 2026-12-23: how close to Android, all scenes again
+
+`SCENES=1 bash gpu/gli/build.sh glbench` puts bench.h's scenes into the test without iOS (gpu/test/bench_gli.h).
+Android: out/bench-android, GPU 400 MHz, 2 CPUs at 998 MHz, better of two runs. Ours: two runs, equal within 0.4 fps.
+"Before": GL Demo under iOS on 2026-12-22, so not quite the same conditions.
+
+| scene | Android fps | ours fps | of Android | before |
+|---|---|---|---|---|
+| 8 full-screen blends | 117.9 | 113.1 | 96 % | 47 % |
+| 1 full-screen picture | 458.6 | 356.6 | 78 % | 42 % |
+| 6 blended pictures | 137.4 | 102.6 | 75 % | 50 % |
+| 400 small draws | 60.4 | 42.4 | 70 % | 65 % |
+| 60 turned sprites | 289.6 | 150.4 | 52 % | - |
+| 20000 triangles | 358.7 | 390.0 | 109 % | 53 % |
+| heavy shader maths | 71.0 | 40.8 | 57 % | 54 % |
+| 256x256 upload a frame | 524.3 | 499.2 | 95 % | 54 % |
+| clear only | 1037.5 | 851.6 | 82 % | 32 % |
+
+Geometric mean 77 %; over the eight scenes with an old figure 49 % -> 81 %. Weakest: turned sprites (plain
+textures here; the game's are compressed, which is not in this figure), shader maths (the compiler's code), many
+small draws (also GPU time: the calls take 10.8 of 23.6 ms). One Android run differs from the next by up to 40 % in
+uploads and clears.

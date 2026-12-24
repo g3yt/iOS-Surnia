@@ -103,7 +103,7 @@ static void cam_run(int which, int mode, const char *tag, unsigned pictures)
         const uint8_t *raw = (const uint8_t *)at + o[0] * step;
         uint64_t a = mach_absolute_time();
         if (which == CAM_FRONT) {
-            front_picture(raw, yy, w, uv, w);
+            front_picture(raw, yy, w, uv, w, 0);
         } else {
             struct expo e;
             rear_picture(&tone, raw, line, w, h, yy, w, uv, w);

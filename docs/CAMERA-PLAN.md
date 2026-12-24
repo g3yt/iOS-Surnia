@@ -93,3 +93,22 @@ The colour answers were accepted: the chain was set up once, no loop. Two causes
   exposurePointOfInterestSupported. It is offered again (the plug-in ignores the point).
 
 Focus, exposure mode and white balance are asked for first and need nothing. Not yet run.
+
+## 2026-12-23: third run in iOS: no crash, black at the back, the front freezes the app
+
+- **Back: the compositor could not open the pictures.** 74 pictures were handed over in 4 s and the shutter
+  opened, but backboardd never took in a 420f surface. The preview goes through a CAImageQueue, which carries
+  surface numbers; CA::Render::ImageQueue::update calls IOSurfaceLookup and, when that gives nothing, sets an
+  empty texture without a message. The kernel (808bfbec) gives a surface to another process only when its global
+  bit is set. CoreVideo sets IOSurfaceIsGlobal only for pools asked to be CoreAnimation compatible; H3ISP asks for
+  it itself; ours did not, now does. The host test checks it. The format was not the reason: 420f passes through
+  MediaToolbox's pipeline unconverted.
+- **Front: PreviewVideoMirror** in the front camera's Common preset. Celestial gives it to
+  _livesource_setupVideoScalerForPreview -> VTImageRotationSession, the 4S's hardware; it fails and the camera is
+  made again for ever. campresets.py leaves it out; the plug-in mirrors the front's preview rows, not the photos.
+- Who turns what: the preview layer turns by 90 degrees in portrait (AVCaptureVideoPreviewLayerTransformForPlacement)
+  and never mirrors. Built in at 90 (back) and 270 degrees (front) according to Android; a 4S has 90 for both, so
+  photos of the front are turned upside down by the plug-in.
+- Log: brightness and the number of pictures nobody took, at pictures 1, 30 and 100.
+
+Not yet run. Photos: the software JPEG encoder and VideoToolbox's own 420f -> BGRA are there; not tried.

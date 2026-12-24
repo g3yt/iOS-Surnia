@@ -57,8 +57,25 @@ int main(void)
     static uint8_t f[1280 * 480], fy[640 * 480], fuv[640 * 240];
     for (unsigned i = 0; i < sizeof f; i += 4)
         f[i] = 90, f[i + 1] = 10, f[i + 2] = 200, f[i + 3] = 20;
-    front_picture(f, fy, 640, fuv, 640);
-    CHECK(fy[0] == 10 && fy[1] == 20 && fuv[0] == 90 && fuv[1] == 200 && fuv[640 * 240 - 1] == 200);
+    /* every place different: Y = column / 4 + row, Cb Cr = column / 4, + 1 */
+    for (unsigned j = 0; j < 480; j++)
+        for (unsigned i = 0; i < 640; i++) {
+            f[j * 1280 + 2 * i + 1] = (uint8_t)(i / 4 + j);
+            f[j * 1280 + 2 * i] = (uint8_t)(i / 2 + (i & 1) * 100);
+        }
+    for (int turned = 0; turned < 2; turned++) {
+        front_picture(f, fy, 640, fuv, 640, turned);
+        int wrong = 0;
+        for (unsigned j = 0; j < 480; j++)
+            for (unsigned i = 0; i < 640; i++)
+                wrong += fy[j * 640 + i] != (uint8_t)((639 - i) / 4 + (turned ? 479 - j : j));
+        for (unsigned j = 0; j < 240; j++)
+            for (unsigned i = 0; i < 640; i++)
+                wrong += fuv[j * 640 + i] != (uint8_t)((639 - i) / 2 + (i & 1) * 100);
+        CHECK(wrong == 0);
+    }
+    memset(fy, 77, sizeof fy);
+    CHECK(brightness(fy, 640, 640, 480) == 77);
     CHECK(rear_sharpness(raw, L, W, H) == 0);
     /* focus: a lens whose detail peaks at `peak`; the scene changes once */
     struct focus fo = { 0 };

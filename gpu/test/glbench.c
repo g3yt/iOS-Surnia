@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <sys/time.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 
@@ -803,6 +804,29 @@ static void planar(void)
     }
 }
 
+#ifdef SCENES       /* the scenes both systems draw (bench.h): how close to Android's driver */
+#include "bench_gli.h"
+static double bench_now(void)
+{
+    struct timeval t;
+    gettimeofday(&t, NULL);
+    return (double)t.tv_sec + (double)t.tv_usec * 1e-6;
+}
+#define BENCH_SAY(...) say(__VA_ARGS__)
+#include "bench.h"
+
+static void scenes(void)
+{
+    float fps[BN_SCENES];
+    if (gliCreateContext(&bn_gl.c, NULL, bn_gl.d, NULL, 8)) {
+        say("GB FAIL: scenes: context");
+        return;
+    }
+    gli_enter(bn_gl.c);
+    say("GB scenes: %d", bench_run(fps));
+}
+#endif
+
 int main(void)
 {
     for (int i = 0; fd < 0 && i < 300; i++, usleep(100000))
@@ -821,6 +845,16 @@ int main(void)
         pthread_create(&t, NULL, engine_log, fdopen(p[0], "r"));
     }
     say("GB start");
+#ifdef SCENES
+    setenv("SURNIA_GL", "1", 1);
+    setenv("SURNIA_RIG", "1", 1);
+    gliInitializeLibrary(NULL, NULL, 0, 0, 0);
+    scenes();
+    sleep(1);
+    say("GB end");
+    for (;;)
+        sleep(100);
+#endif
 #ifdef CAMBENCH
     setenv("SURNIA_GL", "1", 1);
     setenv("SURNIA_RIG", "1", 1);
