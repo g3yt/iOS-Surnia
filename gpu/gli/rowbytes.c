@@ -103,6 +103,13 @@ static void h_get_integer(GLIContext c, GLenum name, GLint *v)
 static void h_teximage(GLIContext c, GLenum tg, GLint l, GLint ifmt, GLsizei w, GLsizei h, GLint b, GLenum f,
                        GLenum ty, const void *p)
 {
+    if (p && !l && !b && tg == GL_TEXTURE_2D && f == GL_RGBA && ifmt == GL_RGBA && ty == GL_UNSIGNED_BYTE) {
+        GLint n = *gli_row_bytes_of(c), len = 0;
+        if (!n)
+            o_get_integer(c, UNPACK_ROW_LENGTH, &len);
+        if (n >= 0 && !(n & 3) && gli_squeeze(c, w, h, (size_t)(n ? n : (len ? len : w) * 4), p))
+            return;
+    }
     struct unpack u = begin(c, f, ty, p);
     /* Without pixels it may become something the GPU draws into: plain. */
     surnia_tile = gli_tiles_wanted && p && !l;
@@ -127,6 +134,7 @@ void gli_rowbytes_fill(void **d)
             orig = (__typeof__(orig))d[slot];                                                                          \
         d[slot] = (void *)hook;                                                                                        \
     } while (0)
+    gli_squeeze_fill(d);
     HOOK(104, o_get_integer, h_get_integer);
     HOOK(195, o_pixel_store, h_pixel_store);
     HOOK(301, o_teximage, h_teximage);

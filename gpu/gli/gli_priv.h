@@ -105,6 +105,11 @@ void gli_iosurface_fill(void **dispatch);
 /* timing.c: where the time goes (installed after the other hooks) */
 void gli_timing_fill(void **dispatch);
 
+/* squeeze.c: a game's textures compressed as they are loaded. */
+extern int gli_squeeze_on;              /* -1: by the program's name */
+int gli_squeeze(GLIContext c, GLsizei w, GLsizei h, size_t stride, const void *px);
+void gli_squeeze_fill(void **dispatch);
+
 /* nodepth.c: a depth test that decides nothing, left out. */
 struct gli_nodepth {
     int off, wanted;            /* left out; what the program asked for meanwhile */

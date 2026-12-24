@@ -561,6 +561,118 @@ static void compare(int with)
     }
 }
 
+/* The game's kind of drawing: hundreds of turned sprites out of one large sheet, with
+ * driver settings taken in turn. Pictures must be equal. */
+extern int gli_squeeze_on;
+unsigned gli_tiles_learn(void);
+void gli_enter(GLIContext c);
+void gli_tiles_use(int on);
+float sinf(float), cosf(float);
+static void sprites(void)
+{
+    enum { S = 2048, W = 544, H = 960, N = 100, T = 4 };
+    enum { K = 1, ROUNDS = 3 };
+    static struct gl g;
+    if (gliCreateContext(&g.c, NULL, g.d, NULL, 8)) {
+        say("GB FAIL: sprites: context");
+        return;
+    }
+    gli_enter(g.c);
+    say("GB tiles learned: %u", gli_tiles_learn());
+    uint32_t *px = malloc(S * S * 4);
+    for (unsigned i = 0, r = 1; i < S * S; i++) {
+        r = r * 1664525 + 1013904223;
+        unsigned x = i % S / 8, y = i / S / 8;
+        px[i] = (x * 37 + y * 91) % 5 ? 0xff000000u | (x * 5 & 255) << 16 | (y * 3 & 255) << 8 | (r >> 28) : 0;
+    }
+    GLuint t[T], fb, pr = program(&g);
+    G(&g, glGenTextures, (C, GLsizei, GLuint *), T, t);
+    for (int i = 0; i < T; i++) {
+        gli_tiles_use(i == 1);
+        G(&g, glBindTexture, (C, GLenum, GLuint), GL_TEXTURE_2D, t[i]);
+        G(&g, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        G(&g, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        G(&g, glTexParameteri, (C, GLenum, GLenum, GLint), GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gli_squeeze_on = i == 3;
+        G(&g, glTexImage2D, (C, GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *), GL_TEXTURE_2D, 0,
+          GL_RGBA, i == 2 ? W : S, i == 2 ? H : S, 0, GL_RGBA, GL_UNSIGNED_BYTE, i == 2 ? NULL : px);
+        gli_squeeze_on = 0;
+    }
+    free(px);
+    G(&g, glGenFramebuffers, (C, GLsizei, GLuint *), 1, &fb);
+    G(&g, glBindFramebuffer, (C, GLenum, GLuint), GL_FRAMEBUFFER, fb);
+    G(&g, glFramebufferTexture2D, (C, GLenum, GLenum, GLenum, GLuint, GLint), GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t[2], 0);
+    G(&g, glViewport, (C, GLint, GLint, GLsizei, GLsizei), 0, 0, W, H);
+    G(&g, glEnable, (C, GLenum), GL_BLEND);
+    G(&g, glBlendFunc, (C, GLenum, GLenum), GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    static float v[N * 6][4];
+    G(&g, glVertexAttribPointer, (C, GLuint, GLint, GLenum, GLboolean, GLsizei, const void *), 0, 4, GL_FLOAT, 0, 0, v);
+    G(&g, glUniform4f, (C, GLint, GLfloat, GLfloat, GLfloat, GLfloat), uni(&g, pr, "u"), 0.f, 0.f, 1.f, 1.f);
+    G(&g, glUniform4f, (C, GLint, GLfloat, GLfloat, GLfloat, GLfloat), uni(&g, pr, "k"), 1.f, 1.f, 1.f, 1.f);
+    static uint32_t out[W * H], ref[W * H];
+    /* texels a pixel: the sprite is 0.26 * 272 = 70.7 pixels */
+    static const float per[] = { 0.5f, 0.85f, 1.0f, 1.75f };
+    for (int cs = 0; cs < 8; cs++) {
+    int angle = cs & 1;
+    float ts = per[cs / 2] * 0.13f * W / S;
+    for (unsigned i = 0, r = 7; i < N; i++) {
+        float q[4][4];
+        r = r * 1664525 + 1013904223;
+        float a = angle ? (float)(r >> 24) / 40 : 0, x = (float)(r >> 12 & 1023) / 512 - 1, y = (float)(r & 1023) / 512 - 1, z = 0.13f;
+        float u = (float)(r >> 8 & 7) / 8, w = (float)(r >> 16 & 7) / 8;
+        for (int k = 0; k < 4; k++) {
+            float dx = k & 1 ? z : -z, dy = k & 2 ? z : -z;
+            q[k][0] = x + dx * cosf(a) - dy * sinf(a);
+            q[k][1] = y + (dx * sinf(a) + dy * cosf(a)) * W / H;
+            q[k][2] = u + (k & 1 ? ts : 0);
+            q[k][3] = w + (k & 2 ? ts : 0);
+        }
+        static const int o[6] = { 0, 1, 2, 2, 1, 3 };
+        for (int k = 0; k < 6; k++)
+            memcpy(v[i * 6 + (unsigned)k], q[o[k]], 16);
+    }
+    for (int ti = 0; ti < 3; ti++) {
+        int tiled = ti < 2 ? ti : ti + 1;
+        double ms[K][ROUNDS];
+        uint32_t sum[K];
+        G(&g, glBindTexture, (C, GLenum, GLuint), GL_TEXTURE_2D, t[tiled]);
+        for (int r = 0; r < ROUNDS; r++)
+            for (int k = 0; k < (int)K; k++) {
+                uint64_t b = 0;
+                for (int f = 0; f < 6; f++) {
+                    if (f == 1)
+                        b = busy();
+                    G(&g, glClearColor, (C, GLfloat, GLfloat, GLfloat, GLfloat), 0.1f, 0.2f, 0.3f, 1.f);
+                    G(&g, glClear, (C, GLbitfield), GL_COLOR_BUFFER_BIT);
+                    G(&g, glDrawArrays, (C, GLenum, GLint, GLsizei), GL_TRIANGLES, 0, N * 6);
+                    G(&g, glFinish, (C));
+                }
+                ms[k][r] = (double)(busy() - b) / 400e3 / 5;
+                if (!r) {
+                    G(&g, glReadPixels, (C, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *), 0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, out);
+                    sum[k] = 0;
+                    for (int i = 0; i < W * H; i++)
+                        sum[k] = (sum[k] ^ (sum[k] >> 15)) * 16777619u + out[i];
+                }
+            }
+        for (int k = 0; k < (int)K; k++)
+            qsort(ms[k], ROUNDS, sizeof(double), by_value);
+        unsigned worst = 0, off = 0;
+        if (!ti)
+            memcpy(ref, out, sizeof ref);
+        for (int i = 0; i < W * H * 4; i++) {
+            int d = ((uint8_t *)out)[i] - ((uint8_t *)ref)[i];
+            d = d < 0 ? -d : d;
+            worst = (unsigned)d > worst ? (unsigned)d : worst;
+            off += (unsigned)d;
+        }
+        static const char *const kind[] = { "rows", "tiled", "small" };
+        say("GB sprites %.2f texels, %s, %-5s %.2f ms, off the first by %u.%02u on average, %u at most", (double)per[cs / 2], angle ? "turned" : "level ", kind[ti],
+            ms[0][1], off / (W * H * 4), (unsigned)(off * 25ull / (W * H) % 100), worst);
+    }
+    }
+}
+
 #ifdef CAMBENCH
 #include "cambench.c"
 #endif
@@ -701,6 +813,7 @@ int main(void)
     setenv("SURNIA_GL", "1", 1);
     setenv("SURNIA_RIG", "1", 1);
     gliInitializeLibrary(NULL, NULL, 0, 0, 0);
+    sprites();
     planar();
     cambench();
     sleep(1);
@@ -712,6 +825,7 @@ int main(void)
     setenv("SURNIA_RIG", "1", 1);   /* no OpenGLES.framework here */
     int rc = gliInitializeLibrary(NULL, NULL, 0, 0, 0);
     say("GB engine: %d", rc);
+    sprites();
     planar();
     show(1);
     show(0);

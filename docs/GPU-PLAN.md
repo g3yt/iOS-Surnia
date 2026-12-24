@@ -853,3 +853,32 @@ Off: /private/var/surnia-gl-copy (always copy), /private/var/surnia-gl-noturn (n
 In a log: "surface N over the screen: the display shows it itself" or "copied (reason)", reasons in
 `only_picture` and `gli_direct_whole`; "N frames shown by the display itself, M painted after all".
 msmaudio is full with WIFI=1 (49 bytes): new code goes to msmio.
+
+## 2026-12-23: the rest of the gap to Android is reading textures
+
+Number 3 of the speed-ups. What the vendor's driver does differently was gone through again on the
+rig (gpu/test/glbench.c, `sprites`), pictures equal, repeatable to 0.01 ms:
+
+- UCHE_CACHE_WAYS_VFD (0EA6) = 7, 4, 2, 10, 13 or not set: no difference.
+- The vendor's sampler has no level limit (second word 0; Mesa: 0.125) and its textures say row
+  alignment 5 (Mesa: 3): no difference. Shader state registers are the same field by field.
+- With tiles a turned sprite costs ~1.5 cycles a pixel (vendor 1.36).
+
+So the registers are done with. What the time depends on is the texture's scale, that is, memory:
+100 turned sprites of 71x71, blended, clear included, ms of GPU time:
+
+| texels a pixel | plain rows | tiles | DXT5 |
+|---|---|---|---|
+| 0.5 | 2.11 | 1.88 | 1.76 |
+| 0.85 (the game, drawn at the panel's size) | 3.66 | 2.62 | 1.78 |
+| 1.0 | 4.64 | 3.16 | 1.79 |
+| 1.75 | 11.20 | 7.42 | 2.13 |
+
+(1.75 ms are the clear and the blending.) DXT5 has 8 bits a pixel instead of 32, and the A306 reads it.
+
+**gpu/gli/squeeze.c** compresses a game's textures as it loads them (bc3.c, two threads): only for
+GeometryJump, which never changes a texture after loading and uses no mipmaps. 2048x2048 took
+425 ms on the phone; the game's -hd sheets and fonts together about 3 s by the Mac's figures.
+Quality on its own sheets 31-47 dB; one under 28 dB stays as it is ("squeeze:" lines). Pictures in the test
+differ by 0.5 of 255 on average. Off: `sudo SURNIA_GL_SWITCHES=plaintex tools/sd_update.sh`.
+Not yet run in the game.

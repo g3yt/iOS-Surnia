@@ -271,6 +271,18 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         else
             rm -f "$VOL/private/var/surnia-gl-nofp16"
         fi
+        # What a full-screen game gets, each with its own way back, e.g.
+        # `sudo SURNIA_GL_SWITCHES="plaintex full" tools/sd_update.sh`:
+        #   plaintex  its textures are not compressed (gpu/gli/squeeze.c)
+        #   full      drawn at 1136x640 instead of the panel's size
+        #   copy      its picture goes to the screen through iOS again
+        #   noturn    not drawn turned to the panel's rows
+        for x in plaintex full copy noturn; do
+            case " ${SURNIA_GL_SWITCHES:-} " in
+            *" $x "*) touch "$VOL/private/var/surnia-gl-$x"; echo "graphics switch: $x" ;;
+            *) rm -f "$VOL/private/var/surnia-gl-$x" ;;
+            esac
+        done
         if [ "${SURNIA_CA_GPU:-on}" = off ]; then
             printf 'GLDemo\n' > "$VOL/private/var/surnia-gl-allow"
         else

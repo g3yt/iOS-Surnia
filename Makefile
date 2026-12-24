@@ -433,6 +433,11 @@ $(OUT)/host/test_h2isp: tests/host/test_h2isp.c user/h2isp/h2isp.c user/h2isp/co
 	cc -O1 -g -Wall -Wno-unused-parameter -Wno-incompatible-library-redeclaration -fsanitize=address,undefined -o $@ $(filter %.c,$^) \
 	    -framework CoreFoundation -framework CoreMedia -framework CoreVideo
 
+# Texture compression (gpu/gli/squeeze.c)
+$(OUT)/host/test_bc3: tests/host/test_bc3.c gpu/gli/bc3.c gpu/gli/bc3.h
+	@mkdir -p $(@D)
+	cc -O2 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $(filter %.c,$^) -lm
+
 .PHONY: h2isp
 h2isp:
 	bash user/h2isp/build.sh
@@ -441,7 +446,7 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
       $(OUT)/host/test_aes $(OUT)/host/test_tscore $(OUT)/host/test_rpmcore $(OUT)/host/test_hidcore \
       $(OUT)/host/test_wcnsscore $(OUT)/host/test_wlancore $(OUT)/host/test_a80211 $(OUT)/host/test_wpa $(OUT)/host/test_pixconv \
       $(OUT)/host/test_btcore $(OUT)/host/test_hubcore $(OUT)/host/test_vibcore $(OUT)/host/test_ipccore \
-      $(OUT)/host/test_convert $(OUT)/host/test_h2isp
+      $(OUT)/host/test_convert $(OUT)/host/test_h2isp $(OUT)/host/test_bc3
 	$(PYTHON) -I tests/make_fixtures.py $(OUT)/host
 	$(OUT)/host/test_host $(OUT)/host
 	$(OUT)/host/test_mon
@@ -462,6 +467,7 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
 	$(OUT)/host/test_ipccore
 	$(OUT)/host/test_convert
 	$(OUT)/host/test_h2isp
+	$(OUT)/host/test_bc3
 	$(OUT)/host/test_wpa
 	$(PYTHON) -I tests/test_tools.py
 
