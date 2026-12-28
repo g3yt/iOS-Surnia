@@ -19,7 +19,7 @@ android() { adb devices | grep -q 'device$'; }
 in_fastboot() { fastboot devices | grep -q fastboot; }
 card() { ls -d /Volumes/BrightonMaps* 2>/dev/null | head -1 || true; }
 until_true() { local n=$1; shift; for ((i = 0; i < n; i++)); do "$@" && return 0; sleep 1; done; return 1; }
-has_card() { [ -n "$(card)" ]; }
+has_card() { local v; v=$(card); [ -n "$v" ] && [ -d "$v/private/var" ]; }     # the folder is there a moment before what is in it
 no_card() { ! has_card; }
 # a command as root in Android, through the helper in out/android-debug.img
 root() {

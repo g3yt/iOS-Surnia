@@ -155,3 +155,13 @@ every step after the shutter ("h2isp: photo: ..."), the live source's flags and 
   fault: its silence in runs 4 and 5 meant nothing. Now asked of Celestial itself (`dlopen` with RTLD_NOLOAD).
 - Black bar, no shutter button: on a tall screen PhotoLibrary wants 30 `_2only_-568h@2x.png` pictures a 4S does not
   have. `tools/cameraui.py` (from sd_update.sh) makes them on the card from its own; `--remove` takes them away.
+
+### Seventh run, 2026-12-27: why no photo was saved
+
+- The step log works: shutter, DidCapturePhoto, then `photo taken: error -12905` (kVTPixelTransferNotSupportedErr), front
+  and rear. The software JPEG encoder wants BGRA, the thumbnail (512 x 384) too; VideoToolbox leaves both conversions
+  to the 4S's scaler chip.
+- The plug-in takes over Celestial's import pointers for VTPixelTransferSessionTransferImage and VTImageRotation-
+  SessionTransferImage (only when they hold the expected addresses) and does with `pic_transfer` (convert.c, tested on
+  the Mac) what VideoToolbox refuses. No Substrate needed. Log: "photos: ... taken over", "transfer gave ...". Not yet run.
+- The bar and shutter button show; the button now has a ring (`tools/cameraui.py`, version 2).

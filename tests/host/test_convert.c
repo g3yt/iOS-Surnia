@@ -130,6 +130,36 @@ int main(void)
     }
     printf("focus: at %d of %d, %u searches\n", lens, peak, fo.scans);
     CHECK(abs(lens - peak) <= 20 && fo.scans == 2);
+    /* iOS's pictures: a red and a grey half, whole to BGRA and smaller to each format */
+    {
+        enum { SW = 64, SH = 48 };
+        static uint8_t sy[SW * SH], sc[SW * SH / 2], dy[SW * SH * 4 + 64], dc[SW * SH];
+        for (int j = 0; j < SH; j++)
+            for (int i = 0; i < SW; i++) {
+                sy[j * SW + i] = i < SW / 2 ? 76 : 180;
+                if (!(j & 1) && !(i & 1)) {
+                    sc[j / 2 * SW + i] = i < SW / 2 ? 85 : 128;
+                    sc[j / 2 * SW + i + 1] = i < SW / 2 ? 255 : 128;
+                }
+            }
+        struct pic a = { PIC_420F, SW, SH, { sy, sc }, { SW, SW } }, b = { PIC_BGRA, SW, SH, { dy, 0 }, { SW * 4, 0 } };
+        memset(dy, 0x5a, sizeof dy);
+        CHECK(pic_transfer(&a, 0, 0, SW, SH, &b) == 0);
+        const uint8_t *q = dy + 10 * SW * 4 + 5 * 4, *z = dy + 10 * SW * 4 + 50 * 4;
+        CHECK(q[2] > 250 && q[1] < 5 && q[0] < 5 && q[3] == 255);
+        CHECK(z[0] == 180 && z[1] == 180 && z[2] == 180);
+        CHECK(dy[SW * SH * 4] == 0x5a);
+        struct pic c = { PIC_420F, 26, 18, { dy, dc }, { 32, 32 } };
+        memset(dy, 0x5a, sizeof dy);
+        CHECK(pic_transfer(&a, 0, 0, SW, SH, &c) == 0);
+        CHECK(dy[5 * 32 + 3] == 76 && dy[5 * 32 + 24] == 180 && dc[4 * 32 + 2] == 85 && dc[4 * 32 + 3] == 255 && dc[4 * 32 + 24] == 128);
+        CHECK(dy[5 * 32 + 27] == 0x5a);
+        CHECK(pic_transfer(&a, SW / 2, 0, SW / 2, SH, &c) == 0 && dy[5 * 32 + 3] == 180);      /* the right half alone */
+        c.format = PIC_L565;
+        c.step[0] = 64;
+        CHECK(pic_transfer(&a, 0, 0, SW, SH, &c) == 0 && dy[5 * 64 + 7] >= 0xf8);
+        CHECK(pic_transfer(&b, 0, 0, SW, SH, &c) == -1 && pic_transfer(&a, 1, 0, SW, SH, &c) == -1);
+    }
     printf("convert: %s\n", bad ? "FAILED" : "ok");
     return bad != 0;
 }

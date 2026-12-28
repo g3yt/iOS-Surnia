@@ -635,6 +635,93 @@ static void photo_tick(void)
     }
 }
 
+/* Photos need two pictures made from the preview's: BGRA for iOS's software JPEG encoder and a small
+ * BGRA one. VideoToolbox leaves both to the 4S's scaler chip and gives -12905 here (seen 2026-12-27), and
+ * the photo is thrown away. So Celestial's calls come here first: what VideoToolbox cannot do, pic_transfer does. */
+typedef struct { float x, y, w, h; } Rect4;
+extern uint32_t CVPixelBufferGetPixelFormatType(CFTypeRef);
+extern size_t CVPixelBufferGetWidth(CFTypeRef), CVPixelBufferGetHeight(CFTypeRef), CVPixelBufferGetBytesPerRow(CFTypeRef);
+extern void *CVPixelBufferGetBaseAddress(CFTypeRef);
+extern Rect4 CVImageBufferGetCleanRect(CFTypeRef);
+
+static void pic_of(CFTypeRef b, struct pic *p)
+{
+    p->format = CVPixelBufferGetPixelFormatType(b);
+    p->w = (unsigned)CVPixelBufferGetWidth(b);
+    p->h = (unsigned)CVPixelBufferGetHeight(b);
+    int planes = p->format == PIC_420F || p->format == PIC_420V ? 2 : 0;
+    for (int i = 0; i < 2; i++) {
+        p->p[i] = planes ? CVPixelBufferGetBaseAddressOfPlane(b, (size_t)i) : i ? NULL : CVPixelBufferGetBaseAddress(b);
+        p->step[i] = (unsigned)(planes ? CVPixelBufferGetBytesPerRowOfPlane(b, (size_t)i) : i ? 0 : CVPixelBufferGetBytesPerRow(b));
+    }
+}
+
+static OSStatus transfer_here(CFTypeRef from, CFTypeRef to, OSStatus was, const char *what)
+{
+    static int said;
+    struct pic a, b;
+    int rc = -1;
+    uint64_t t = mach_absolute_time();
+    if (!from || !to || CVPixelBufferLockBaseAddress(from, 1))
+        return was;
+    if (!CVPixelBufferLockBaseAddress(to, 0)) {
+        pic_of(from, &a);
+        pic_of(to, &b);
+        Rect4 c = CVImageBufferGetCleanRect(from);          /* the zoomed or cropped part, or all */
+        unsigned x = 0, y = 0, w = a.w, h = a.h;
+        if (c.x >= 0 && c.y >= 0 && c.w >= 2 && c.h >= 2 && c.x + c.w <= (float)a.w && c.y + c.h <= (float)a.h)
+            x = (unsigned)c.x & ~1u, y = (unsigned)c.y & ~1u, w = (unsigned)c.w, h = (unsigned)c.h;
+        if (a.p[0] && a.p[1] && b.p[0] && (b.p[1] || b.format == PIC_BGRA || b.format == PIC_L565))
+            rc = pic_transfer(&a, x, y, w, h, &b);
+        CVPixelBufferUnlockBaseAddress(to, 0);
+        if (__sync_fetch_and_add(&said, 1) < 30)
+            LOG("%s gave %d; here: %u x %u %08x, part %u,%u %u x %u, to %u x %u %08x: %s, %u ms", what, (int)was, a.w, a.h,
+                (unsigned)a.format, x, y, w, h, b.w, b.h, (unsigned)b.format, rc ? "NOT done" : "done",
+                (unsigned)((mach_absolute_time() - t) / 19200));
+    }
+    CVPixelBufferUnlockBaseAddress(from, 1);
+    return rc ? was : 0;
+}
+
+static OSStatus (*vt_transfer)(CFTypeRef, CFTypeRef, CFTypeRef), (*vt_rotate)(CFTypeRef, CFTypeRef, CFTypeRef);
+static OSStatus transfer(CFTypeRef session, CFTypeRef from, CFTypeRef to)
+{
+    OSStatus rc = vt_transfer(session, from, to);
+    return rc ? transfer_here(from, to, rc, "transfer") : 0;
+}
+
+static OSStatus rotate(CFTypeRef session, CFTypeRef from, CFTypeRef to)     /* upright pictures only: no turning here */
+{
+    OSStatus rc = vt_rotate(session, from, to);
+    return rc ? transfer_here(from, to, rc, "rotation") : 0;
+}
+
+/* Celestial's own import pointers (6.1.3, N94), changed only when they hold what they should. */
+static void photos_without_scaler(void)
+{
+    static const struct { uint32_t at, holds; void *mine; void **old; const char *name; } c[] = {
+        { 0x39d12c40, 0x334c1119, (void *)transfer, (void **)&vt_transfer, "transfer" },
+        { 0x39d12c30, 0x334dedc9, (void *)rotate, (void **)&vt_rotate, "rotation" },
+    };
+    static int once;
+    const CFStringRef *k = celestial("kFigRecorderNotification_PhotoTaken");
+    if (!k || __sync_fetch_and_add(&once, 1))
+        return;
+    uint32_t slide = (uint32_t)(uintptr_t)k - 0x39d1c5f4u;
+    for (int i = 0; i < 2; i++) {
+        uint32_t now = 0, mine = (uint32_t)(uintptr_t)c[i].mine;
+        vm_size_t got = 0;
+        kern_return_t kr = vm_read_overwrite(mach_task_self(), c[i].at + slide, 4, (vm_address_t)&now, &got);
+        if (!kr && now == c[i].holds + slide) {
+            *c[i].old = (void *)(uintptr_t)now;
+            kr = vm_write(mach_task_self(), c[i].at + slide, (vm_offset_t)&mine, 4);
+            LOG("photos: %s taken over: %#x", c[i].name, kr);
+        } else {
+            LOG("photos: %s NOT taken over: %#x, holds %08x", c[i].name, kr, (unsigned)now);
+        }
+    }
+}
+
 static void watch_photos(void)
 {
     static const char *const steps[] = {
@@ -807,6 +894,7 @@ OSStatus H2ISPCaptureDeviceCreate(CFAllocatorRef alloc, uint32_t zero, CMBaseObj
     d->dead = 0;
     *out = obj;
     watch_photos();
+    photos_without_scaler();
     if (say)
         LOG("device made with %d cameras", (int)CFArrayGetCount(list));
     return 0;

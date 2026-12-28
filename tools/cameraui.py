@@ -19,6 +19,7 @@ from tallapps import read_png, write_png  # noqa: E402
 FRAMEWORK = "System/Library/PrivateFrameworks/PhotoLibrary.framework"
 TALL = "_2only_-568h@2x.png"
 LIST = "surnia-camera-pictures.txt"     # what was made here, for the next run and --remove
+VERSION = "version-2"                   # another one: everything made here is made again
 
 
 def scaled(w, rows, nw, nh):
@@ -43,20 +44,27 @@ def scaled(w, rows, nw, nh):
 
 
 def disc(w, rows, size):
-    """A round button with the shading of an oblong one's middle column."""
+    """A round button with the shading of an oblong one's middle column, in a dark
+    ring sunk into the bar: shadow above, a light edge below."""
     h, mid, out = len(rows), w // 2, []
     solid = [y for y in range(h) if rows[y][4 * mid + 3] > 250]
     top, bottom = solid[0] + 3, solid[-1] - 3
-    c, edge = size / 2, size / 2 - 1.5
+    c, ring, face = size / 2, size / 2 - 2, size / 2 - 11
     for y in range(size):
-        t = min(max((y - 5) / (size - 11), 0), 1)
+        t = min(max((y + 0.5 - c + face) / (2 * face), 0), 1)
         s = rows[round(top + t * (bottom - top))][4 * mid:4 * mid + 3]
+        well = 30 + 50 * y / size                               # the ring: darkest above
         row = bytearray()
         for x in range(size):
-            r = ((x + 0.5 - c) ** 2 + (y + 0.5 - c) ** 2) ** 0.5
-            inside = min(max(edge - r + 0.5, 0), 1)         # the outline, smooth
-            face = min(max(edge - 3 - r + 0.5, 0), 1)       # a dark rim 3 pixels wide
-            row += bytes(round(v * face + 38 * (1 - face)) for v in s) + bytes([round(255 * inside)])
+            dx, dy = x + 0.5 - c, y + 0.5 - c
+            r = (dx * dx + dy * dy) ** 0.5
+            f = min(max(face - r + 0.5, 0), 1)                  # button
+            g = min(max(ring - r + 0.5, 0), 1)                  # ring and button
+            low = min(max(ring + 1.5 - r + 0.5, 0), 1) * (1 - g) * max(dy, 0) / c * 0.8     # light edge below
+            shine = 40 * max(0, 1 - abs(face - 1.5 - r)) * max(-dy, 0) / c                  # and on the button's top
+            a = g + low
+            row += bytes(min(255, round(((v + shine) * f + well * (g - f) + 255 * low) / a)) if a else 0 for v in s)
+            row.append(min(255, round(255 * a)))
         out.append(bytes(row))
     return size, out
 
@@ -110,12 +118,14 @@ def main():
                 os.remove(os.path.join(folder, n))
         if os.path.exists(note):
             os.remove(note)
-        print("camera pictures: %d removed" % len(ours))
+        print("camera pictures removed")
         return
+    same_version = VERSION in ours
+    ours = {n for n in ours if n.endswith(TALL)}
     made = 0
     for name, draw in make(folder):
         path = os.path.join(folder, name + TALL)
-        if os.path.exists(path):
+        if os.path.exists(path) and (name + TALL not in ours or same_version):
             continue
         w, rows = draw()
         write_png(path, w, rows)
@@ -123,7 +133,7 @@ def main():
         ours.add(name + TALL)
         made += 1
     with open(note, "w") as f:
-        f.write("\n".join(sorted(ours)) + "\n")
+        f.write("\n".join(sorted(ours) + [VERSION]) + "\n")
     print("camera pictures for the tall screen: %d made, %d in all" % (made, len(ours)))
 
 

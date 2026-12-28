@@ -37,4 +37,13 @@ struct focus { int state, pos, best, step, to, wait, off; uint32_t top, low, ref
 int focus_next(struct focus *f, uint32_t sharp, int steady, uint32_t *pos);
 /* How much fine detail the middle has, relative to the brightness (tone.mean). */
 uint32_t rear_sharpness(const uint8_t *raw, unsigned line, unsigned w, unsigned h, uint32_t mean);
+/* A picture of iOS's: 420f / 420v (two planes) or BGRA / 565 (one). */
+struct pic { uint32_t format; unsigned w, h; uint8_t *p[2]; unsigned step[2]; };
+#define PIC_420F 0x34323066u
+#define PIC_420V 0x34323076u
+#define PIC_BGRA 0x42475241u
+#define PIC_L565 0x4c353635u
+/* `x`, `y`, `w`, `h` of a 420 picture into all of another one, averaging where it gets smaller:
+ * what the 4S's scaler chip does for photos. 0, or -1 when the formats are others. */
+int pic_transfer(const struct pic *src, unsigned x, unsigned y, unsigned w, unsigned h, const struct pic *dst);
 #endif

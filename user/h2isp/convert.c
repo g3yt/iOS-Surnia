@@ -351,3 +351,79 @@ int focus_next(struct focus *f, uint32_t sharp, int steady, uint32_t *pos)
         return 0;
     }
 }
+
+/* ---- pictures of iOS's into others ---- */
+
+static uint32_t box(const uint8_t *p, unsigned step, unsigned gap, unsigned x0, unsigned x1, unsigned y0, unsigned y1)
+{
+    uint32_t s = 0;
+    for (unsigned j = y0; j < y1; j++)
+        for (unsigned i = x0; i < x1; i++)
+            s += p[j * step + i * gap];
+    uint32_t n = (x1 - x0) * (y1 - y0);
+    return (s + n / 2) / n;
+}
+
+static uint8_t clip(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
+
+int pic_transfer(const struct pic *s, unsigned x, unsigned y, unsigned w, unsigned h, const struct pic *d)
+{
+    const int planar = d->format == PIC_420F || d->format == PIC_420V;
+    if ((s->format != PIC_420F && s->format != PIC_420V) || (!planar && d->format != PIC_BGRA && d->format != PIC_L565))
+        return -1;
+    if (!w || !h || !d->w || !d->h || x + w > s->w || y + h > s->h || w > 8192 || h > 8192 || d->w > 8192 || d->h > 8192)
+        return -1;
+    const int sv = s->format == PIC_420V, dv = d->format == PIC_420V;
+    const unsigned cw = (s->w + 1) / 2, ch = (s->h + 1) / 2;
+    for (unsigned j = 0; j < d->h; j++) {
+        unsigned y0 = y + j * h / d->h, y1 = y + (j + 1) * h / d->h;
+        y1 = y1 > y0 ? y1 : y0 + 1;
+        unsigned c0 = y0 / 2, c1 = (y1 + 1) / 2;
+        c1 = c1 > ch ? ch : c1;
+        uint8_t *o = d->p[0] + j * d->step[0];
+        for (unsigned i = 0; i < d->w; i++) {
+            unsigned x0 = x + i * w / d->w, x1 = x + (i + 1) * w / d->w;
+            x1 = x1 > x0 ? x1 : x0 + 1;
+            int l = (int)box(s->p[0], s->step[0], 1, x0, x1, y0, y1);
+            l = sv ? clip(((l - 16) * 298 + 128) >> 8) : l;             /* full range from here */
+            if (planar && (j | i) & 1) {
+                o[i] = dv ? (uint8_t)(16 + (l * 219 + 127) / 255) : (uint8_t)l;
+                continue;
+            }
+            unsigned a0 = x0 / 2, a1 = (x1 + 1) / 2;
+            unsigned b1 = c1;
+            if (planar) {                                               /* one for 2 x 2 */
+                a1 = (x + (i + 2) * w / d->w + 1) / 2;
+                b1 = (y + (j + 2) * h / d->h + 1) / 2;
+                b1 = b1 > ch ? ch : b1;
+            }
+            a1 = a1 > cw ? cw : a1;
+            a1 = a1 > a0 ? a1 : a0 + 1;
+            b1 = b1 > c0 ? b1 : c0 + 1;
+            int u = (int)box(s->p[1], s->step[1], 2, a0, a1, c0, b1), v = (int)box(s->p[1] + 1, s->step[1], 2, a0, a1, c0, b1);
+            if (planar) {
+                uint8_t *q = d->p[1] + j / 2 * d->step[1] + i;
+                o[i] = dv ? (uint8_t)(16 + (l * 219 + 127) / 255) : (uint8_t)l;
+                q[0] = sv == dv ? (uint8_t)u : dv ? clip(128 + (u - 128) * 224 / 255) : clip(128 + (u - 128) * 255 / 224);
+                q[1] = sv == dv ? (uint8_t)v : dv ? clip(128 + (v - 128) * 224 / 255) : clip(128 + (v - 128) * 255 / 224);
+                continue;
+            }
+            u -= 128;
+            v -= 128;
+            if (sv)
+                u = u * 255 / 224, v = v * 255 / 224;
+            uint8_t r = clip(l + ((v * 359 + 128) >> 8)), g = clip(l - ((u * 88 + v * 183 + 128) >> 8)), b = clip(l + ((u * 454 + 128) >> 8));
+            if (d->format == PIC_BGRA) {
+                o[4 * i] = b;
+                o[4 * i + 1] = g;
+                o[4 * i + 2] = r;
+                o[4 * i + 3] = 255;
+            } else {
+                uint16_t t = (uint16_t)((r >> 3) << 11 | (g >> 2) << 5 | b >> 3);
+                o[2 * i] = (uint8_t)t;
+                o[2 * i + 1] = (uint8_t)(t >> 8);
+            }
+        }
+    }
+    return 0;
+}
