@@ -827,6 +827,10 @@ static void scenes(void)
 }
 #endif
 
+#ifdef CPUBENCH
+#include "cpubench.c"
+#endif
+
 int main(void)
 {
     for (int i = 0; fd < 0 && i < 300; i++, usleep(100000))
@@ -845,6 +849,9 @@ int main(void)
         pthread_create(&t, NULL, engine_log, fdopen(p[0], "r"));
     }
     say("GB start");
+#ifdef CPUBENCH
+    cpubench();
+#endif
 #ifdef SCENES
     setenv("SURNIA_GL", "1", 1);
     setenv("SURNIA_RIG", "1", 1);

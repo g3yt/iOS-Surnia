@@ -186,3 +186,9 @@ byte for byte the same result as the old one).
 
 Not known yet: whether the encoder finishes, and what assetsd does with the photo. `PLCreateThumbnailsWithJPEGData`
 needs the chip too, but it already has a way to say no (as for pictures too large for the chip).
+
+## Ninth run (2026-12-27, 22:32): photos are saved
+
+Rear and front: `photo taken: error 0`, IMG_0003.JPG (270 KB) and IMG_0004.JPG (129 KB) on the card, confirmed by the
+user. Shutter to saved is about a second, 0.4 s of it the rear thumbnail. Still open: lens shading, noise, photos
+larger than 1280 x 960, tap to focus.

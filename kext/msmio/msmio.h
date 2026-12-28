@@ -53,6 +53,9 @@ void rtc_start(void *provider);
 void rtc_meta_init(void);
 void rtc_meta_fini(void);
 
+/* ---- cpufast.c: 1.2 GHz while the chip is cool (boot-arg cpumax=1209) ---- */
+void cpufast_start(void);
+
 /* ---- vib.c: the vibrator (MSMVibrator) ---- */
 void vib_meta_init(void);
 void vib_meta_fini(void);

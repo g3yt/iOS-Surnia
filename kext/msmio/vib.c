@@ -159,6 +159,7 @@ static int vib_start(void *self, void *provider)
     thread_deallocate(th);
     started = 1;
     wlan_id(provider);
+    cpufast_start();
     rtc_start(provider);                        /* first: the kernel is waiting for it */
     mic_start();
     jack_start();
