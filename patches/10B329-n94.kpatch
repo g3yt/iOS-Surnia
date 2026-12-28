@@ -192,6 +192,8 @@
 # timer-base variable 0x8033d950, whose only other users were S5L timer code
 # that is patched out. Enables ID 20 (priority 0xa0), GICD and
 # GICC (PMR 0xf0), then CNTV_TVAL = 0x7fffffff and CNTV_CTL = 1 (unmasked).
+# 2026-12-27: also SGI 1, the signal between the cores (docs/PANIC-LEVEL.md). Without it
+# core 0 never got one: not stopped for snapshots, not woken for a thread.
 # gic_irq (ARM, 0x80083200; both in the zero padding of the exception-vector
 # page, 0x80083110-0x80084044), called by fleh_irq instead of the per-CPU handler
 # (cpu_data+0xc0, which only an S5L AIC driver would install): IAR; ID 20 ->
@@ -291,11 +293,11 @@
 0x80083348 00000000 21a06008
 0x8008334c 00000000 1414f880
 0x80083350 00000000 1180f44f
-0x80083354 00000000 1100f8c0
-0x80083358 00000000 60012101
-0x8008335c 00000000 5400f500
-0x80083360 00000000 606121f0
-0x80083364 00000000 60212101
+0x80083354 00000000 f8c03102
+0x80083358 00000000 f5001100
+0x8008335c 00000000 21f05400
+0x80083360 00000000 21016061
+0x80083364 00000000 60216001
 0x80083368 00000000 4100f06f
 0x8008336c 00000000 1f13ee0e
 0x80083370 00000000 ee0e2101
