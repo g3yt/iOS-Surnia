@@ -165,3 +165,24 @@ every step after the shutter ("h2isp: photo: ..."), the live source's flags and 
   SessionTransferImage (only when they hold the expected addresses) and does with `pic_transfer` (convert.c, tested on
   the Mac) what VideoToolbox refuses. No Substrate needed. Log: "photos: ... taken over", "transfer gave ...". Not yet run.
 - The bar and shutter button show; the button now has a ring (`tools/cameraui.py`, version 2).
+
+## Eighth run (2026-12-27, 22:16): the thumbnail is made, then the recorder hangs
+
+The software transfer worked for the thumbnail (420 ms), then nothing. The kernel's snapshot of mediaserverd
+(the two reports in `/private/var/logs/CrashReporter`, read through Android because only root may read them) shows
+one thread with 36 s of processor time inside `pthread_once` inside `pthread_once`:
+
+- Celestial's `_FigAspenCreateJPEGFromCVPixelBuffer` asks `_JPEGDeviceInterface_supports420f`, which runs the
+  chip set-up `__initalizeService` (33deca44) once.
+- The set-up asks `__internalCheckSupportsDCTDownScaling`, and that one, when there is no `AppleJPEGDriver`, runs
+  the same once-only set-up again. It waits for itself for ever. A 4S always has the chip, so Apple never saw it.
+- `FigAspenShouldUseHardwareDecode` (ImageIO) and `FigCreateCGImageFromJPEG` (Photos) begin with the same set-up,
+  so opening photos could hang any app in the same way.
+
+`tools/cache_patch.py ... photo` now changes three places: the inner question is not asked (33deca7a), a camera
+picture goes straight to `_softwareJPEGEncode` (33debea4), and the older change (33dec138) stays. The software
+encoder needs a second transfer, 1280 x 960 to BGRA; `pic_transfer` has a quicker way for that (3 times on the Mac,
+byte for byte the same result as the old one).
+
+Not known yet: whether the encoder finishes, and what assetsd does with the photo. `PLCreateThumbnailsWithJPEGData`
+needs the chip too, but it already has a way to say no (as for pictures too large for the chip).

@@ -149,6 +149,14 @@ int main(void)
         CHECK(q[2] > 250 && q[1] < 5 && q[0] < 5 && q[3] == 255);
         CHECK(z[0] == 180 && z[1] == 180 && z[2] == 180);
         CHECK(dy[SW * SH * 4] == 0x5a);
+        a.format = PIC_420V;                                    /* the narrow range: 16 is black, 235 white */
+        memset(sy, 235, SW * SH / 2);
+        memset(sy + SW * SH / 2, 16, SW * SH / 2);
+        CHECK(pic_transfer(&a, SW / 2, 0, SW / 2, SH, &(struct pic){ PIC_BGRA, SW / 2, SH, { dy, 0 }, { SW * 4, 0 } }) == 0);
+        CHECK(dy[4 * 3] == 255 && dy[(SH - 1) * SW * 4 + 1] == 0);
+        a.format = PIC_420F;
+        for (int k = 0; k < SW * SH; k++)
+            sy[k] = k % SW < SW / 2 ? 76 : 180;
         struct pic c = { PIC_420F, 26, 18, { dy, dc }, { 32, 32 } };
         memset(dy, 0x5a, sizeof dy);
         CHECK(pic_transfer(&a, 0, 0, SW, SH, &c) == 0);

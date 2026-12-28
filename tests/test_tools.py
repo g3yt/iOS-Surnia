@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the tools in tools/ (no device needed)."""
+import contextlib
 import io
 import os
 import struct
@@ -590,6 +591,50 @@ class CameraPictures(unittest.TestCase):
         self.assertGreater(out[20][4 * 84], out[150][4 * 84])   # lighter above
         w, out = cameraui.scaled(98, rows, 4, 192)
         self.assertEqual((w, len(out), out[0][:4], out[191][:4]), (4, 192, rows[0][:4], rows[81][:4]))
+
+
+class CachePatch(unittest.TestCase):
+    """tools/cache_patch.py on a made-up file with Apple's bytes in the right places."""
+    def setUp(self):
+        import cache_patch
+        self.t = cache_patch
+        self.f = tempfile.NamedTemporaryFile()
+        self.f.truncate(cache_patch.CACHE_SIZE)     # sparse
+        for _, _, places in cache_patch.PATCHES.values():
+            for at, apples, ours in places:
+                self.assertEqual(len(apples), len(ours))
+                self.f.seek(at)
+                self.f.write(apples)
+        self.f.flush()
+
+    def tearDown(self):
+        self.f.close()
+
+    def run_it(self, op):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.t.main(['', self.f.name, op, 'photo'])
+        return out.getvalue().split(': ', 1)[1].strip()
+
+    def test_apply_from_the_older_version_and_back(self):
+        at, _, ours = self.t.PATCHES['photo'][2][2]             # a card with only the first version's change
+        self.f.seek(at)
+        self.f.write(ours)
+        self.f.flush()
+        self.assertEqual(self.run_it('status'), 'photos need the JPEG chip (2 of 3 places)')
+        self.assertEqual(self.run_it('apply'), 'photos are encoded in software (changed)')
+        self.assertEqual(self.run_it('apply'), 'photos are encoded in software')
+        self.assertEqual(self.run_it('revert'), 'photos need the JPEG chip (changed)')
+
+    def test_one_wrong_place_writes_nothing(self):
+        at = self.t.PATCHES['photo'][2][2][0]
+        self.f.seek(at)
+        self.f.write(b'x')
+        self.f.flush()
+        self.assertRaises(SystemExit, self.run_it, 'apply')
+        first, apples, _ = self.t.PATCHES['photo'][2][0]
+        self.f.seek(first)
+        self.assertEqual(self.f.read(len(apples)), apples)
 
 
 if __name__ == "__main__":

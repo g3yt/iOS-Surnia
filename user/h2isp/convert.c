@@ -361,10 +361,38 @@ static uint32_t box(const uint8_t *p, unsigned step, unsigned gap, unsigned x0, 
         for (unsigned i = x0; i < x1; i++)
             s += p[j * step + i * gap];
     uint32_t n = (x1 - x0) * (y1 - y0);
-    return (s + n / 2) / n;
+    static const uint32_t part[16] = { 0, 65537, 32769, 21846, 16385, 13108, 10923, 9363, 8193, 7282, 6554, 5958, 5462, 5042, 4682, 4370 };
+    return n < 16 ? (s + n / 2) * part[n] >> 16 : (s + n / 2) / n;      /* the same, without a division */
 }
 
 static uint8_t clip(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
+
+/* Same size, to BGRA (a whole photo): two pixels share a colour. */
+static void whole_bgra(const struct pic *s, unsigned x, unsigned y, unsigned w, unsigned h, const struct pic *d)
+{
+    const int sv = s->format == PIC_420V;
+    uint8_t line[8192 + 2], uv[8192 + 2];                               /* the camera's memory may be slow to read by the byte */
+    for (unsigned j = 0; j < h; j++) {
+        memcpy(line, s->p[0] + (y + j) * s->step[0] + x, w);
+        if (!(j & 1))
+            memcpy(uv, s->p[1] + (y + j) / 2 * s->step[1] + x, (w + 1) & ~1u);
+        uint8_t *o = d->p[0] + j * d->step[0];
+        for (unsigned i = 0; i < w; i += 2) {
+            int u = uv[i] - 128, v = uv[i + 1] - 128;
+            if (sv)
+                u = u * 255 / 224, v = v * 255 / 224;
+            const int r = (v * 359 + 128) >> 8, g = (u * 88 + v * 183 + 128) >> 8, b = (u * 454 + 128) >> 8;
+            for (unsigned k = i; k < i + 2 && k < w; k++, o += 4) {
+                const int l = sv ? clip(((line[k] - 16) * 298 + 128) >> 8) : line[k];
+                o[0] = clip(l + b);
+                o[1] = clip(l - g);
+                o[2] = clip(l + r);
+                o[3] = 255;
+            }
+        }
+    }
+}
+
 
 int pic_transfer(const struct pic *s, unsigned x, unsigned y, unsigned w, unsigned h, const struct pic *d)
 {
@@ -375,6 +403,13 @@ int pic_transfer(const struct pic *s, unsigned x, unsigned y, unsigned w, unsign
         return -1;
     const int sv = s->format == PIC_420V, dv = d->format == PIC_420V;
     const unsigned cw = (s->w + 1) / 2, ch = (s->h + 1) / 2;
+    if (d->format == PIC_BGRA && w == d->w && h == d->h && !((x | y) & 1)) {
+        whole_bgra(s, x, y, w, h, d);
+        return 0;
+    }
+    uint16_t at[8192 + 2];                                              /* where each column starts */
+    for (unsigned i = 0; i < d->w + 2; i++)
+        at[i] = (uint16_t)(x + i * w / d->w);
     for (unsigned j = 0; j < d->h; j++) {
         unsigned y0 = y + j * h / d->h, y1 = y + (j + 1) * h / d->h;
         y1 = y1 > y0 ? y1 : y0 + 1;
@@ -382,7 +417,7 @@ int pic_transfer(const struct pic *s, unsigned x, unsigned y, unsigned w, unsign
         c1 = c1 > ch ? ch : c1;
         uint8_t *o = d->p[0] + j * d->step[0];
         for (unsigned i = 0; i < d->w; i++) {
-            unsigned x0 = x + i * w / d->w, x1 = x + (i + 1) * w / d->w;
+            unsigned x0 = at[i], x1 = at[i + 1];
             x1 = x1 > x0 ? x1 : x0 + 1;
             int l = (int)box(s->p[0], s->step[0], 1, x0, x1, y0, y1);
             l = sv ? clip(((l - 16) * 298 + 128) >> 8) : l;             /* full range from here */
@@ -393,7 +428,7 @@ int pic_transfer(const struct pic *s, unsigned x, unsigned y, unsigned w, unsign
             unsigned a0 = x0 / 2, a1 = (x1 + 1) / 2;
             unsigned b1 = c1;
             if (planar) {                                               /* one for 2 x 2 */
-                a1 = (x + (i + 2) * w / d->w + 1) / 2;
+                a1 = (at[i + 2] + 1) / 2;
                 b1 = (y + (j + 2) * h / d->h + 1) / 2;
                 b1 = b1 > ch ? ch : b1;
             }
