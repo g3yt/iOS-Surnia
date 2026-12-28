@@ -146,3 +146,12 @@ Same scene, stock Android and our driver (`CAMBENCH=2`, without iOS and card):
 
 Photos: still not saved in the fifth run; the encoder patch is on the card, no PhotoTaken came. The plug-in now logs
 every step after the shutter ("h2isp: photo: ..."), the live source's flags and each FigSignalErrorAt with its place.
+
+### Sixth run, 2026-12-27 (iOS)
+
+- The lens moves in iOS too: focus at 160, detail 7886 against 613 at the worst place.
+- After the shutter the app holds the picture and nothing is saved. The step log heard 0 of 10 steps: mediaserverd
+  loads Celestial privately, so `dlsym(RTLD_DEFAULT)` finds none of its names. The "photo taken" listener had the same
+  fault: its silence in runs 4 and 5 meant nothing. Now asked of Celestial itself (`dlopen` with RTLD_NOLOAD).
+- Black bar, no shutter button: on a tall screen PhotoLibrary wants 30 `_2only_-568h@2x.png` pictures a 4S does not
+  have. `tools/cameraui.py` (from sd_update.sh) makes them on the card from its own; `--remove` takes them away.

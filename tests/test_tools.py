@@ -578,5 +578,19 @@ class HookTests(unittest.TestCase):
             self.assertIn(w, have, "patches/10B329-n94.kpatch is out of date with patches/hooks/" + hook)
 
 
+class CameraPictures(unittest.TestCase):
+    def test_round_button_and_scaling(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+        import cameraui
+        rows = [bytes([200 - y, 200 - y, 200 - y, 255]) * 98 for y in range(82)]
+        w, out = cameraui.disc(98, rows, 168)
+        self.assertEqual((w, len(out), len(out[0])), (168, 168, 168 * 4))
+        self.assertEqual(out[0][3], 0)                      # clear corner
+        self.assertEqual(out[84][4 * 84 + 3], 255)          # solid middle
+        self.assertGreater(out[20][4 * 84], out[150][4 * 84])   # lighter above
+        w, out = cameraui.scaled(98, rows, 4, 192)
+        self.assertEqual((w, len(out), out[0][:4], out[191][:4]), (4, 192, rows[0][:4], rows[81][:4]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

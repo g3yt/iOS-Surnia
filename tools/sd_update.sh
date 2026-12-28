@@ -412,6 +412,7 @@ else
 fi
 /usr/bin/python3 -I "$HERE/tools/activate.py" "$VOL"
 /usr/bin/python3 -I "$HERE/tools/tallapps.py" "$VOL"
+/usr/bin/python3 -I "$HERE/tools/cameraui.py" "$VOL"      # the Camera app's 4-inch bar and shutter button
 /usr/bin/python3 -I "$HERE/tools/addapp.py" "$VOL" --containers
 # Crash reports the phone's system writes root-only (/private/var/logs/CrashReporter:
 # backboardd's and launchd's reports on SpringBoard and others): a readable

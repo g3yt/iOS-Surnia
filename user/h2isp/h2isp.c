@@ -536,13 +536,23 @@ static OSStatus stream_set(CMBaseObjectRef obj, CFStringRef key, CFTypeRef v)
 struct device { CFArrayRef streams; int dead; };
 
 /* What became of a photo: Celestial tells only the app, and the app tells nobody. */
+/* A name of Celestial's. mediaserverd loads that privately: RTLD_DEFAULT does not see it (the photo
+ * listener heard nothing for two runs because of that). */
+static const CFStringRef *celestial(const char *name)
+{
+    static void *lib;
+    if (!lib)
+        lib = dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY | RTLD_NOLOAD);
+    return dlsym(lib ? lib : RTLD_DEFAULT, name);
+}
+
 static void photo_result(CFTypeRef center, void *me, CFStringRef name, CFTypeRef recorder, CFDictionaryRef info)
 {
     const char *const keys[] = { "kFigRecorderNotificationInfoKey_PhotoError", "kFigRecorderNotificationInfoKey_JpegSurfaceSize",
                                  "kFigRecorderNotificationInfoKey_PreviewImageSurfaceSize" };
     int v[3] = { 0 };
     for (int i = 0; info && i < 3; i++) {
-        const CFStringRef *k = dlsym(RTLD_DEFAULT, keys[i]);
+        const CFStringRef *k = celestial(keys[i]);
         CFTypeRef n = k ? CFDictionaryGetValue(info, *k) : NULL;
         if (n && CFGetTypeID(n) == CFNumberGetTypeID())
             CFNumberGetValue(n, kCFNumberIntType, &v[i]);
@@ -637,7 +647,7 @@ static void watch_photos(void)
     static int me, once;
     CFTypeRef (*center)(void) = dlsym(RTLD_DEFAULT, "CMNotificationCenterGetDefaultLocalCenter");
     OSStatus (*add)(CFTypeRef, const void *, void *, CFStringRef, CFTypeRef, uint32_t) = dlsym(RTLD_DEFAULT, "CMNotificationCenterAddListener");
-    const CFStringRef *name = dlsym(RTLD_DEFAULT, "kFigRecorderNotification_PhotoTaken");
+    const CFStringRef *name = celestial("kFigRecorderNotification_PhotoTaken");
     if (__sync_fetch_and_add(&once, 1))
         return;
     int heard = 0;
@@ -645,7 +655,7 @@ static void watch_photos(void)
         if (name && !add(center(), &me, photo_result, *name, NULL, 0))
             heard++;
         for (unsigned i = 0; i < sizeof steps / sizeof steps[0]; i++) {
-            const CFStringRef *k = dlsym(RTLD_DEFAULT, steps[i]);
+            const CFStringRef *k = celestial(steps[i]);
             if (k && !add(center(), steps[i], photo_step, *k, NULL, 0))
                 heard++;
         }
