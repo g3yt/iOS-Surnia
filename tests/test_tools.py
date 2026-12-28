@@ -640,6 +640,15 @@ class CachePatch(unittest.TestCase):
         self.f.seek(first)
         self.assertEqual(self.f.read(len(apples)), apples)
 
+    def test_delete_answers_the_block_itself(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.t.main(['', self.f.name, 'apply', 'delete'])
+        self.assertIn('does not ask iCloud (changed)', out.getvalue())
+        self.f.seek(0x51ed0c0)
+        # Thumb: mov r0, r2; ldr r3, [r0, #12]; movs r1, #0; movs r2, #0; bx r3
+        self.assertEqual(self.f.read(10), struct.pack('<5H', 0x4610, 0x68c3, 0x2100, 0x2200, 0x4718))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

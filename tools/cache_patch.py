@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Small changes to iOS 6's shared library cache, and back.
 
-    cache_patch.py CACHE status|apply|revert [engine|photo]
+    cache_patch.py CACHE status|apply|revert [engine|photo|delete]
 
 engine (when nothing is named): OpenGLES loads surnia's GL engine (GPU plan step 4).
 CACHE is the card's /System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7
@@ -22,6 +22,13 @@ AppleJPEGDriver (a 4S's chip). Three places in Celestial:
   33dec138  a missing driver gave up; it now goes where a failed chip goes (the
             software encoder), for pictures already in the chip's format.
 
+delete: SpringBoard shows the "Delete app?" question at once. It first asks the
+iCloud documents service (Librarian's LBGetApplicationDocumentUsageInformation,
+351ed0c0) and waits for the answer without a time limit; on 2026-12-27 none came,
+and the Home Screen stood still for good. The function now answers "nothing known"
+itself: block(info = NULL, error = NULL). Lost: the warning that an app has
+documents in iCloud.
+
 Checks the cache's size and the exact bytes of every place first; anything
 unexpected stops it with nothing written.
 """
@@ -41,6 +48,9 @@ PATCHES = {
         (0x3debea4, bytes.fromhex('93f0c4eb1ba9'), bytes.fromhex('0a9d1be11ba9')),
         # mov r5, r0; movt fp, #0xe000; cmp r5, #0; beq; str.w r8, [sp, #0x1c]
         (0x3dec130, bytes.fromhex('0546cef2000b002d59d0cdf81c80'), bytes.fromhex('0546cef2000b002d48d0cdf81c80'))]),
+    'delete': ('deleting an app asks iCloud first', 'deleting an app does not ask iCloud', [
+        # push..; add r7; push.w; -> mov r0, r2; ldr r3, [r0, #0xc]; movs r1, #0; movs r2, #0; bx r3
+        (0x51ed0c0, bytes.fromhex('f0b503af2de9000dadf5'), bytes.fromhex('1046c368002100221847'))]),
 }
 
 

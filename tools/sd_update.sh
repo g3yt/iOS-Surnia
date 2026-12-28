@@ -222,6 +222,15 @@ elif [ -f "$HERE/out/H2ISP.mediacapture" ] && [ -f "$CAMSET" ]; then
     /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" apply photo
     echo "cameras: installed"
 fi
+
+# The question "Delete app?" without asking iCloud first, which could hang the
+# Home Screen for good. SURNIA_DELETE_ASKS_ICLOUD=on: as Apple made it.
+STEP="deleting apps"
+if [ "${SURNIA_DELETE_ASKS_ICLOUD:-off}" = on ]; then
+    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" revert delete
+else
+    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" apply delete
+fi
 STEP="programs"
 # surnia's GL engine (gpu/gli, GPU plan step 4), when built: installed where
 # OpenGLES looks once tools/cache_patch.py has pointed it there. It serves only
@@ -290,6 +299,18 @@ elif [ -f "$HERE/out/gli/SurniaGL" ]; then
         else
             printf 'GLDemo\nbackboardd\nMaps\n' > "$VOL/private/var/surnia-gl-allow"
         fi
+        # Installed apps (Veteris, .ipa files) get the GPU as well, unless
+        # SURNIA_APP_GPU=off. Their sandbox lets them read /Library only.
+        mkdir -p "$VOL/Library/Surnia"
+        if [ "${SURNIA_APP_GPU:-on}" = off ]; then
+            touch "$VOL/Library/Surnia/no-app-gl"
+        else
+            rm -f "$VOL/Library/Surnia/no-app-gl"
+        fi
+        if [ -f "$VOL/private/var/surnia-gl-tiled" ]; then
+            install -o 0 -g 0 -m 644 "$VOL/private/var/surnia-gl-tiled" "$VOL/Library/Surnia/gl-tiled"
+        fi
+        chmod 755 "$VOL/Library/Surnia"
         # Your own apps: every out/apps/NAME.app (tools/addipa.py unpacks an
         # .ipa there) goes on the Home Screen and gets the GPU.
         mkdir -p "$VOL/private/var/mobile/Documents"

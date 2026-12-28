@@ -119,3 +119,18 @@ sandbox refuses that file to Safari, Mail, apsd and a few more ("deny file-read-
 (signal 5). Jailbreaks patch the sandbox's evaluator; patches/hooks/sbread.s does so for the three read
 operations on /Library/ only. Checked on the real kernel code in an emulator (16 cases) and the kernel
 booted on the phone without the card; Safari itself not yet run.
+
+## Installed apps and deleting them (2026-12-27)
+
+Minecraft PE 0.14.3, installed through Veteris, ended at its start, and afterwards the Home Screen stood still when it was to be deleted.
+
+- **Start:** "Failed to create ES context", then a NULL pointer. The GL engine served only the programs named in
+  `/private/var/surnia-gl-allow`, and an installed app's sandbox cannot even read that file. The engine now serves every program
+  under `/private/var/mobile/Applications` (off: `SURNIA_APP_GPU=off`). Its log: the app's own `Library/Caches/surnia-gl.txt`.
+- **Deleting:** no crash and no kernel fault; all programs were there, both cores idle. SpringBoard (0x25698) asks the iCloud documents
+  service about the app before "Delete app?" and waits with DISPATCH_TIME_FOREVER on its main thread. The service's
+  last line, about SpringBoard's request, was at 23:58:27, and nothing came after. Why it did not answer (librariand itself or ubd, which it asks) is
+  not known. `cache_patch.py ... delete`: the function answers "nothing known" at once. Lost: the warning about
+  documents in iCloud. Back: `SURNIA_DELETE_ASKS_ICLOUD=on`.
+
+Neither was tried on the phone yet when this was written.

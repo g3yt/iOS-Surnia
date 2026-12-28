@@ -40,6 +40,10 @@
  * /private/var/surnia-gl-allow (one program name a line), get a usable
  * engine; the rest see what they saw with no GPU driver (no EAGLContext),
  * so the system keeps its software paths until GL is ready for it.
+ * Installed apps (/private/var/mobile/Applications) get it too, unless
+ * /Library/Surnia/no-app-gl exists. Their sandbox hides /private/var, so what
+ * they are to read is in /Library/Surnia, and their log is in their own folder:
+ * Library/Caches/surnia-gl.txt, new at each start.
  *
  * Not yet: IOSurface textures, zero-copy present.
  */
@@ -170,6 +174,22 @@ struct gli_pixel_format {
 _Static_assert(sizeof(struct gli_pixel_format) == 0x34, "pixel format record");
 
 static int enabled = -1;
+
+static int installed_app(void)
+{
+    static int yes = -1;
+    if (yes < 0) {
+        char path[1024];
+        uint32_t n = sizeof path;
+        const char *p = path;
+        if (_NSGetExecutablePath(path, &n))
+            p = "";
+        if (!strncmp(p, "/private/", 9))
+            p += 8;
+        yes = !strncmp(p, "/var/mobile/Applications/", 25);
+    }
+    return yes;
+}
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pipe_frontend_screen *fscreen;
 static __thread struct gli_context *current;
@@ -191,6 +211,11 @@ static void *log_writer(void *arg)
     char path[160];
     snprintf(path, sizeof path, "/private/var/surnia-gl-%s.txt", getprogname());
     FILE *file = fopen(path, "r+");
+    if (!file && installed_app() && getenv("HOME")) {
+        char own[1100];
+        snprintf(own, sizeof own, "%s/Library/Caches/surnia-gl.txt", getenv("HOME"));
+        file = fopen(own, "w");
+    }
     if (file)
         fseek(file, 0, SEEK_END);
     (void)arg;
@@ -293,7 +318,8 @@ static int is_enabled(void)
 {
     if (enabled < 0) {
         const char *e = getenv("SURNIA_GL");
-        enabled = (e && e[0] == '1') || allowed_by_name();
+        enabled = (e && e[0] == '1') || allowed_by_name() ||
+                  (installed_app() && access("/Library/Surnia/no-app-gl", F_OK));
         /* Half precision pixel shaders (Mesa patch 0007): up to 1.8 times as
          * fast in the speed test, pictures alike. Before any screen exists. */
         if (enabled && access("/private/var/surnia-gl-nofp16", F_OK))

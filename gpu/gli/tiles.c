@@ -21,6 +21,7 @@
 #include "gli_priv.h"
 
 #define FILE_ "/private/var/surnia-gl-tiled"
+#define COPY_ "/Library/Surnia/gl-tiled"     /* for sandboxed apps: tools/sd_update.sh copies it */
 #define MAX_BLOCK 32
 
 static unsigned learned;                /* pixels a block's side; 0: nothing known */
@@ -223,6 +224,8 @@ void gli_tiles_save(int on)
 void gli_tiles_load(void)
 {
     FILE *f = fopen(FILE_, "r");
+    if (!f)
+        f = fopen(COPY_, "r");
     int on = 0;
     unsigned n = 0, i = 0, times = 0;
     if (!f)
