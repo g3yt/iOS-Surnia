@@ -137,6 +137,103 @@ static void cam_run(int which, int mode, const char *tag, unsigned pictures)
     say("CB %s: stop %#x", tag, kr);
 }
 
+/* CAMBENCH=2: the scene in front of the rear camera. Its brightness at Android's settings for the
+ * same scene, detail over the lens's whole way, where the search ends, and pieces pixel by pixel. */
+static uint32_t scene_wait(uint64_t *seq, unsigned pictures, uint64_t *o)
+{
+    kern_return_t kr = 0;
+    while (pictures-- && !(kr = call(CAM_WAIT, *seq, 1500, 0, 2, o)))
+        *seq = o[1];
+    return kr;
+}
+
+/* 128 x 96 places of the Y plane, eight bits each: "CAMP<tag>:row:hex" */
+static void scene_piece(char tag, const uint8_t *y, unsigned w, unsigned x0, unsigned y0)
+{
+    static char s[300];
+    for (unsigned j = 0; j < 96; j++) {
+        char *p = s + sprintf(s, "CAMP%c:%03u:", tag, j);
+        for (unsigned i = 0; i < 128; i++)
+            p += sprintf(p, "%02x", y[(y0 + j) * w + x0 + i]);
+        say("%s", s);
+    }
+}
+
+static void cam_scene(int mode)
+{
+    static uint8_t yy[2560 * 1920], uv[2560 * 960];
+    static struct tone tone;
+    static const struct expo fixed[] = { { 2010, 32, 2025 }, { 2010, 160, 2025 }, { 2010, 320, 2025 }, { 1005, 320, 2025 }, { 4035, 160, 4050 } };
+    uint64_t o[4] = { 0 }, seq = 0;
+    kern_return_t kr = call(CAM_START, CAM_REAR, mode, 0, 2, o);
+    unsigned w = o[0], h = o[1], line = o[2], step = o[3];
+    vm_address_t at = 0;
+    vm_size_t size = 0;
+    if (kr || (kr = IOConnectMapMemory(cam, 0, mach_task_self(), &at, &size, CAM_MAP_OPTIONS))) {
+        say("CS mode %d: %#x", mode, kr);
+        return;
+    }
+    static unsigned best;
+    for (unsigned i = 0; i < (mode == CAM_HALF ? sizeof fixed / sizeof fixed[0] : 1); i++) {
+        struct expo e;
+        tone_start(&tone, mode);
+        kr = call(CAM_EXPOSE, fixed[i].lines, fixed[i].gain, fixed[i].frame, 3, o + 3);
+        kr |= scene_wait(&seq, 5, o);
+        tone.now = fixed[i];
+        tone.skip = 0;
+        rear_picture(&tone, (const uint8_t *)at + o[0] * step, line, w, h, yy, w, uv, w);
+        tone_next(&tone, &e);
+        say("CS mode %d (%ux%u): %u lines, gain %u/32: raw mean %u, mean Y %u (%#x)", mode, w, h, fixed[i].lines, fixed[i].gain, tone.mean,
+            brightness(yy, w, w, h), kr);
+    }
+    tone_start(&tone, mode);
+    call(CAM_EXPOSE, tone.now.lines, tone.now.gain, tone.now.frame, 3, o + 3);
+    static struct focus f;
+    memset(&f, 0, sizeof f);
+    int moved = 0, held = 0;
+    for (unsigned n = 0; n < (mode == CAM_HALF ? 150 : 25) && held < 6; n++) {        /* as h2isp.c does it */
+        struct expo e;
+        uint32_t pos;
+        if ((kr = scene_wait(&seq, 1, o)))
+            break;
+        const uint8_t *raw = (const uint8_t *)at + o[0] * step;
+        rear_picture(&tone, raw, line, w, h, yy, w, uv, w);
+        if (tone_next(&tone, &e))
+            call(CAM_EXPOSE, e.lines, e.gain, e.frame, 3, o + 3);
+        uint32_t d = rear_sharpness(raw, line, w, h, tone.mean);
+        if (mode == CAM_HALF && focus_next(&f, d, tone.steady > 0, &pos))
+            call(CAM_FOCUS, pos, 0, 0, 1, o + 3), moved++;
+        held = f.state == F_HOLD ? held + 1 : 0;
+    }
+    say("CS mode %d: settled at %u lines, gain %u/32, frame %u, raw mean %u, Y %u, white %u %u; search ended at %d after %d moves, state %d, "
+        "detail %u, least %u (%#x)", mode, tone.now.lines, tone.now.gain, tone.now.frame, tone.mean, brightness(yy, w, w, h), tone.wr, tone.wb,
+        f.pos, moved, f.state, f.top, f.low, kr);
+    unsigned k = w / 1280, px = 860 * k, py = 300 * k;
+    if (mode == CAM_HALF)
+        cam_show("CAMR", yy, uv, w, h);
+    if (mode == CAM_HALF)
+        scene_piece('a', yy, w, px, py);
+    uint32_t top = 0;
+    for (unsigned p = 0; mode == CAM_HALF && p <= 1000; p += p < 500 ? 25 : 100) {
+        kern_return_t mk = call(CAM_FOCUS, p, 0, 0, 1, o + 3);
+        kr = mk | scene_wait(&seq, 4, o);
+        uint32_t d[3];
+        for (int i = 0; i < 3; i++) {
+            kr |= scene_wait(&seq, 1, o);
+            d[i] = rear_sharpness((const uint8_t *)at + o[0] * step, line, w, h, tone.mean);
+        }
+        say("CS mode %d: lens %4u: detail %u %u %u (%#x)", mode, p, d[0], d[1], d[2], kr);
+        if (d[0] + d[1] + d[2] > top)
+            top = d[0] + d[1] + d[2], best = p;
+    }
+    call(CAM_FOCUS, best, 0, 0, 1, o + 3);
+    scene_wait(&seq, 6, o);
+    rear_picture(&tone, (const uint8_t *)at + o[0] * step, line, w, h, yy, w, uv, w);
+    say("CS mode %d: pieces below with the lens at %u", mode, best);
+    scene_piece(mode == CAM_HALF ? 'b' : 'd', yy, w, px, py);
+    say("CS mode %d: stop %#x", mode, call(CAM_STOP, 0, 0, 0, 0, o));
+}
+
 void *IOServiceNameMatching(const char *);
 CFTypeRef IORegistryEntryCreateCFProperty(io_object_t, CFTypeRef key, CFTypeRef, uint32_t);
 CFTypeRef CFStringCreateWithCString(CFTypeRef, const char *, uint32_t);
@@ -157,6 +254,11 @@ void cambench(void)
         return;
     kr = call(CAM_INFO, 0, 0, 0, 0, o);
     say("CB sensors %04x %04x, motor %02x (%#x)", (unsigned)o[0], (unsigned)o[1], (unsigned)o[2], kr);
+#if CAMBENCH == 2
+    cam_scene(CAM_HALF);
+    cam_scene(CAM_FULL);
+    return;
+#endif
     cam_run(CAM_FRONT, 0, "CAMF", 30);
     cam_run(CAM_REAR, CAM_HALF, "CAMR", 45);
     cam_run(CAM_REAR, CAM_FULL, "CAMS", 4);

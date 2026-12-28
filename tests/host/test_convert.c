@@ -38,7 +38,7 @@ int main(void)
     }
     printf("mean %u, lines %u gain %u, white %u %u, Y %u | %u, UV %u %u\n", t.mean, t.now.lines, t.now.gain, t.wr, t.wb,
            y[500 * W + 200], y[500 * W + 1000], uv[250 * W + 200], uv[250 * W + 201]);
-    CHECK(t.mean > 110 && t.mean < 160);
+    CHECK(t.mean > 155 && t.mean < 210);
     CHECK(abs(uv[250 * W + 200] - 128) < 4 && abs(uv[250 * W + 201] - 128) < 4);
     CHECK(y[500 * W + 1000] > y[500 * W + 200] + 40);
     for (unsigned j = 0; j < H; j += 7)         /* flat stays flat, to the borders */

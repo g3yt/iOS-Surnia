@@ -183,20 +183,57 @@ static void all_off(void)
     out(P_VANA, 0, 20);
 }
 
-/* The focus motor: 16-bit words, the position in bits 4 to 13 (DW9714 and its like). */
+/* The focus motor: ROHM's BU64245GWZ, the one this phone's Android loads (libactuator_
+ * rohm_bu64245gwz.so; the values are its). 16-bit words: bit 15 awake, bit 14 output on, bits
+ * 13 to 11 the register, bits 9 to 0 the value; register 0 is the position. A word without
+ * bit 15 is acknowledged and puts it to sleep: until 2026-12-27 it got the DW9714's words,
+ * "answered", and the lens never moved. */
+static int motor_word(uint32_t w);
 static int motor_to(uint32_t pos);
+static int motor_on(void);
+static void motor_off(void);
 static void cam_start(void);
 
 #include "camcap.c"
 #include "camsvc.c"
 
-static int motor_to(uint32_t pos)
+static int motor_word(uint32_t w)
 {
-    uint32_t w = pos << 4;
     wr(C(LOAD(0)), CMD_PARAM | (uint32_t)cs.motor << 4);
     wr(C(LOAD(0)), CMD_WRITE | 2u << 4 | (w >> 8 & 0xffu) << 8 | (w & 0xffu) << 16);
     wr(C(LOAD(0)), CMD_REPORT | 1u << 8);
     return cci_run(0, ST_REPORT0);
+}
+
+static int motor_to(uint32_t pos)
+{
+    cs.lens = pos & 0x3ffu;
+    return motor_word(0xc400u | cs.lens);
+}
+
+static int motor_on(void)
+{
+    static const uint16_t w[] = { 0x8c3b, 0x9401, 0x9c5e, 0xa4e1, 0xc45e };
+    if (!cs.motor)
+        return -1;
+    for (uint32_t i = 0; i < sizeof w / sizeof w[0]; i++)
+        if (motor_word(w[i]))
+            return -1;
+    cs.lens = 0x5e;
+    return 0;
+}
+
+/* Its supply (L17) stays on: asleep it draws nothing. Gently, or the lens clicks. */
+static void motor_off(void)
+{
+    if (!cs.motor)
+        return;
+    while (cs.lens > 60) {
+        if (motor_to(cs.lens - 60))
+            break;
+        IOSleep(8);
+    }
+    motor_word(0);
 }
 
 /* Both sensors are asked for their IDs, once; clients wait for that. */
@@ -207,13 +244,10 @@ static void ask(int cam, const char *name, uint16_t want)
         sensor_read(cam == CAM_FRONT ? FRONT_ADDR : REAR_ADDR, 0, &cs.id[cam]);
     LOG("%s: chip ID %04x, %s", name, cs.id[cam], cs.id[cam] == want ? "as expected" : "NOT the expected one");
     if (cam == CAM_REAR && cs.id[cam] == want) {
-        static const uint8_t at[] = { 0x0c, 0x0e, 0x0d, 0x0f, 0x18, 0x1c, 0x72 };
-        for (uint32_t i = 0; i < sizeof at && !cs.motor; i++) {
-            cs.motor = at[i];
-            if (motor_to(0)) {
-                cs.motor = 0;
-                cci_reset(0);
-            }
+        cs.motor = 0x0c;
+        if (motor_word(0)) {
+            cs.motor = 0;
+            cci_reset(0);
         }
         LOG("focus motor: %02x", cs.motor);
     }

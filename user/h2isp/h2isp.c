@@ -204,6 +204,8 @@ static mach_port_t cam_open(void)
     return kr ? 0 : c;
 }
 
+static void photo_tick(void);
+
 static void *stream_thread(void *arg)
 {
     struct stream *s = arg;
@@ -291,6 +293,7 @@ static void *stream_thread(void *arg)
                     focus.top, focus.low, (unsigned)tone->now.gain, motor ? "ok" : "DOES NOT ANSWER");
         }
         int rc = deliver(s, image, when, tone, still, &late);
+        photo_tick();
         CFRelease(image);
         if (++got == 1 || got == 30 || got == 100 || rc)
             LOG("camera %d: picture %u (number %u from the camera) after %u ms, brightness %u of 255, %u not taken: %d", s->cam,
@@ -547,14 +550,115 @@ static void photo_result(CFTypeRef center, void *me, CFStringRef name, CFTypeRef
     LOG("photo taken: error %d, JPEG in %d bytes, thumbnail in %d", v[0], v[1], v[2]);
 }
 
+/* Where a photo gets lost (2026-12-27: none was ever saved, no word why). For three seconds after the
+ * shutter: every step Celestial announces, the errors its frameworks count silently (FigSignalErrorAt,
+ * hooked with the card's Substrate when that is there) with their places, and the live source's own flags. */
+static volatile uint64_t photo_until;
+static volatile int photo_lines;
+static CFTypeRef photo_source;
+
+static int photo_say(void)
+{
+    return mach_absolute_time() < photo_until && __sync_fetch_and_add(&photo_lines, 1) < 120;
+}
+
+static int32_t (*fig_error)(int32_t, int, int, int, int, int, int);
+static int32_t fig_error_said(int32_t e, int a, int b, int c, int d, int f, int g)
+{
+    void *from = __builtin_return_address(0);
+    if (photo_say()) {
+        Dl_info i;
+        if (dladdr(from, &i) && i.dli_sname)
+            LOG("photo: error %d in %s + %u", (int)e, i.dli_sname, (unsigned)((uintptr_t)from - (uintptr_t)i.dli_saddr));
+        else
+            LOG("photo: error %d at %p", (int)e, from);
+    }
+    return fig_error(e, a, b, c, d, f, g);
+}
+
+/* Offsets: iOS 6.1.3's _livesource_CaptureStillImageNow. Copied by the kernel, so that a wrong one is no crash. */
+static void photo_state(const char *when)
+{
+    uint8_t b[0x2a0];
+    vm_size_t got = 0;
+    CFTypeRef o = photo_source;
+    void *st = o ? CMBaseObjectGetDerivedStorage(o) : NULL;
+    if (!st || vm_read_overwrite(mach_task_self(), (vm_address_t)st, sizeof b, (vm_address_t)b, &got))
+        return;
+    uint32_t last, queue;
+    memcpy(&last, b + 0x208, 4);
+    memcpy(&queue, b + 0x1dc, 4);
+    LOG("photo: %s: from preview %u, time machine %u %u, flash %u, asked %u, wants next %u, stream stills %u, last frame %s, %d queued", when,
+        b[0x20], b[0x5b], b[0x5d], b[0x5c], b[0x121], b[0x174], b[0x123], last ? "there" : "NONE",
+        queue ? (int)CMBufferQueueGetBufferCount((CFTypeRef)(uintptr_t)queue) : -1);
+}
+
+static void photo_step(CFTypeRef center, void *me, CFStringRef name, CFTypeRef object, CFDictionaryRef info)
+{
+    const char *n = me;
+    if (!strcmp(n, "kFigLiveSourceNotification_WillCapturePhoto")) {
+        photo_lines = 0;
+        photo_until = mach_absolute_time() + 3u * 19200000ull;
+        if (object && !photo_source)
+            photo_source = CFRetain(object);        /* until 45 pictures later */
+        photo_state("shutter");
+    }
+    if (photo_say())
+        LOG("photo: %s", n + 4);
+}
+
+/* From the camera's thread, once a picture. */
+static void photo_tick(void)
+{
+    static int left;
+    static uint64_t seen;
+    if (seen != photo_until) {
+        seen = photo_until;
+        left = 45;
+    }
+    if (left && (--left == 40 || left == 25 || !left))
+        photo_state(left == 40 ? "5 pictures later" : left ? "20 pictures later" : "45 pictures later");
+    if (seen && !left && photo_source) {
+        CFTypeRef o = photo_source;
+        photo_source = NULL;
+        CFRelease(o);
+    }
+}
+
 static void watch_photos(void)
 {
-    static int me;
+    static const char *const steps[] = {
+        "kFigLiveSourceNotification_WillCapturePhoto", "kFigLiveSourceNotification_DidCapturePhoto",
+        "kFigLiveSourceNotification_StillImageFailed", "kFigLiveSourceNotification_CaptureFailed",
+        "kFigLiveSourceNotification_PreviewFailed", "kFigRecorderNotification_WillCapturePhoto",
+        "kFigRecorderNotification_DidCapturePhoto", "kFigRecorderNotification_PhotoStillImageSampleBufferReady",
+        "kFigRecorderNotification_PhotoPreviewImageReady",
+    };
+    static int me, once;
     CFTypeRef (*center)(void) = dlsym(RTLD_DEFAULT, "CMNotificationCenterGetDefaultLocalCenter");
-    OSStatus (*add)(CFTypeRef, void *, void *, CFStringRef, CFTypeRef, uint32_t) = dlsym(RTLD_DEFAULT, "CMNotificationCenterAddListener");
+    OSStatus (*add)(CFTypeRef, const void *, void *, CFStringRef, CFTypeRef, uint32_t) = dlsym(RTLD_DEFAULT, "CMNotificationCenterAddListener");
     const CFStringRef *name = dlsym(RTLD_DEFAULT, "kFigRecorderNotification_PhotoTaken");
-    if (center && add && name && !__sync_fetch_and_add(&me, 1))
-        add(center(), &me, photo_result, *name, NULL, 0);
+    if (__sync_fetch_and_add(&once, 1))
+        return;
+    int heard = 0;
+    if (center && add) {
+        if (name && !add(center(), &me, photo_result, *name, NULL, 0))
+            heard++;
+        for (unsigned i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+            const CFStringRef *k = dlsym(RTLD_DEFAULT, steps[i]);
+            if (k && !add(center(), steps[i], photo_step, *k, NULL, 0))
+                heard++;
+        }
+    }
+    void (*hook)(void *, void *, void **) = dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (!hook) {
+        void *lib = dlopen("/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate", RTLD_LAZY);
+        hook = lib ? dlsym(lib, "MSHookFunction") : NULL;
+    }
+    void *f = dlsym(RTLD_DEFAULT, "FigSignalErrorAt");
+    if (hook && f)
+        hook(f, fig_error_said, (void **)&fig_error);
+    LOG("photo: listening for %d of %d steps, errors %s", heard, (int)(sizeof steps / sizeof steps[0]) + 1, fig_error ? "too" : "not");
 }
 
 static OSStatus device_invalidate(CMBaseObjectRef obj)

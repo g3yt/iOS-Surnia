@@ -139,7 +139,7 @@ kern_return_t IOConnectMapMemory(mach_port_t c, uint32_t type, task_port_t t, vm
 {
     *size = 4 * FBYTES;
     vm_allocate(mach_task_self(), at, *size, 1);
-    memset((void *)*at, 0x40, *size);
+    memset((void *)*at, 0x60, *size);
     mem = (void *)*at;
     return 0;
 }

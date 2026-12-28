@@ -140,7 +140,7 @@ void rear_picture(struct tone *t, const uint8_t *raw, unsigned line, unsigned w,
     static uint8_t rows[3][2560 + 64] __attribute__((aligned(16)));
     static uint8_t lum[3][2560] __attribute__((aligned(16)));       /* Y before sharpening, the last three rows */
     uint8_t *r[3] = { rows[0] + 16, rows[1] + 16, rows[2] + 16 };
-    const int k = t->now.gain <= 64 ? 2 : t->now.gain <= 128 ? 1 : 0;   /* dark: more noise than detail */
+    const int k = t->now.gain <= 64 ? 2 : t->now.gain <= 256 ? 1 : 0;   /* dark: more noise than detail */
     const unsigned less = t->now.gain <= 64 ? 1 : t->now.gain <= 128 ? 2 : 4;
     const uint8x16_t even = vreinterpretq_u8_u16(vdupq_n_u16(0x00ff));
     sample(t, raw, line, w, h);
@@ -198,7 +198,7 @@ void rear_picture(struct tone *t, const uint8_t *raw, unsigned line, unsigned w,
 }
 
 #define FLICKER 505u            /* lines in 1/120 s: lamps on 60 Hz do not flicker over whole numbers of it */
-#define TARGET  135u
+#define TARGET  180u            /* green above black, of 959; 135 was darker than Android's picture of the same room */
 
 int tone_next(struct tone *t, struct expo *e)
 {
@@ -230,7 +230,7 @@ int tone_next(struct tone *t, struct expo *e)
         }
     }
 
-    /* exposure: lines first, then gain to 4, then slower frames, then gain to 16 */
+    /* exposure: lines first, then gain to 10 (Android too stays at 1/30 s in a lit room), then slower frames, then gain to 16 */
     if (g * 100 > TARGET * 88 && g * 100 < TARGET * 114) {
         t->steady++;
         return 0;
@@ -242,7 +242,7 @@ int tone_next(struct tone *t, struct expo *e)
     uint32_t lines, gain, frame = 2025;
     if (want <= 2010u * 32) {
         lines = (uint32_t)(want / 32);
-    } else if (want <= 2010u * 128 || t->slow <= 2025) {
+    } else if (want <= 2010u * 320 || t->slow <= 2025) {
         lines = 2010;
     } else {
         frame = t->slow;
@@ -282,10 +282,12 @@ uint32_t rear_sharpness(const uint8_t *raw, unsigned line, unsigned w, unsigned 
     return s > 0x3fffffff ? 0x3fffffff : (uint32_t)s;
 }
 
-#define F_FIRST 0
-#define F_LAST  720             /* nearer than a hand's breadth is not searched */
-#define F_STEP  90
-#define F_FSTEP 30
+/* Measured on the phone, 2026-12-27: below 125 the lens lies on its stop; a scene 2 m away is
+ * sharpest at 200, half as sharp 40 steps beside it. Android's driver goes up to about 405. */
+#define F_FIRST 120
+#define F_LAST  440
+#define F_STEP  40
+#define F_FSTEP 14
 #define F_WAIT  2               /* pictures until the lens has moved and is seen */
 
 static int focus_go(struct focus *f, int pos, uint32_t *out)

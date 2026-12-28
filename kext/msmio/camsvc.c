@@ -43,6 +43,7 @@ static struct {
     uint16_t id[2];
     volatile int ready;         /* cam_thread knows the sensors */
     uint8_t motor;              /* the focus motor's 7-bit address, 0 none */
+    uint32_t lens;              /* where the motor was last sent */
 } cs = { .latest = -1, .held = -1 };
 
 static uint32_t buf_phys(uint32_t i) { return cs.phys + i * cs.step; }
@@ -145,8 +146,10 @@ static void cam_stop(void)
     wr(VFE(0x6c), 0);
     wr(VFE(0x4c), 1);
     IOSleep(40);
-    if (cs.cam == CAM_REAR)
+    if (cs.cam == CAM_REAR) {
+        motor_off();
         sensor_write8(REAR_ADDR, 0x0100, 0);
+    }
     cap_power(0);
     sensor_power(cs.cam, 0);
     STEP("off after %u pictures (%u not taken)", cs.seq, cs.dropped);
@@ -197,6 +200,8 @@ static IOReturn cam_go(void *owner, int cam, int mode)
         cam_stop();
         return kIOReturnIOError;
     }
+    if (cam == CAM_REAR && motor_on())
+        STEP("the focus motor does not answer, status %08x", last_status);
     /* The write master only counts lines: let whole frames come before the
      * router opens, or every picture is shifted. */
     IOSleep(cam == CAM_FRONT ? 300 : 100);

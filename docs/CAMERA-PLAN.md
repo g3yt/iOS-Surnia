@@ -131,3 +131,18 @@ Run: both previews show (fourth run, below).
 - Tapping to focus is not there: the presets offer no focus point, and offering one moves Celestial to its
   autofocus processor. The search starts again when the detail in view changes by a third.
 - New in the log: "focus N at P of 1023, detail ..." after each search, "photo taken: error E, JPEG in N bytes".
+
+## 2026-12-27: the lens never moved
+
+Same scene, stock Android and our driver (`CAMBENCH=2`, without iOS and card):
+
+- Exposure was right: Android took 1/30 s at ISO 500; ours at 1/30 s and gain 5 gives a mean Y of 90 (Android's
+  photo 126). A lit room does need that much. The target is 180 now (was 135), and 1/30 s is kept up to gain 10.
+- **The focus motor is a ROHM BU64245GWZ** (the library Android has loaded), not a DW9714. Same address 0x0c, other
+  words: `0xc400 | position` after 8c3b 9401 9c5e a4e1 c45e. DW9714 words are acknowledged and leave it asleep, so
+  "motor ok" said nothing. Detail over the whole way: 392 to 400 before; now 170 to 1520 with a clear top at 200.
+- The search covers 120 to 440 in steps of 40, then 14: it ended on 200, the top. Asleep again when the camera stops.
+- Seen, not done: the picture is warm in the middle, bluish and darker outside (no lens shading correction yet).
+
+Photos: still not saved in the fifth run; the encoder patch is on the card, no PhotoTaken came. The plug-in now logs
+every step after the shutter ("h2isp: photo: ..."), the live source's flags and each FigSignalErrorAt with its place.
