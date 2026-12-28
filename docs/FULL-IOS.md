@@ -128,9 +128,17 @@ Minecraft PE 0.14.3, installed through Veteris, ended at its start, and afterwar
   `/private/var/surnia-gl-allow`, and an installed app's sandbox cannot even read that file. The engine now serves every program
   under `/private/var/mobile/Applications` (off: `SURNIA_APP_GPU=off`). Its log: the app's own `Library/Caches/surnia-gl.txt`.
 - **Deleting:** no crash and no kernel fault; all programs were there, both cores idle. SpringBoard (0x25698) asks the iCloud documents
-  service about the app before "Delete app?" and waits with DISPATCH_TIME_FOREVER on its main thread. The service's
-  last line, about SpringBoard's request, was at 23:58:27, and nothing came after. Why it did not answer (librariand itself or ubd, which it asks) is
-  not known. `cache_patch.py ... delete`: the function answers "nothing known" at once. Lost: the warning about
-  documents in iCloud. Back: `SURNIA_DELETE_ASKS_ICLOUD=on`.
+  service about the app before "Delete app?" and waits with DISPATCH_TIME_FOREVER on its main thread. No answer came.
 
-Neither was tried on the phone yet when this was written.
+Second run (2026-12-28, 30 minutes, no panic, no `msmlvl`): both games got their GL contexts.
+
+- **Minecraft** loaded for 8 s and showed frames at 1136x640; when it left the screen it called
+  `beginBackgroundTaskWithName:expirationHandler:` (iOS 7) and ended. `jb/surnia_compat.c` (SurniaCompat.dylib, loaded by Substrate, acts in
+  installed apps only) adds it. It is the only unguarded thing Minecraft uses that iOS 6 lacks. What its 13 s on the screen looked like is not known.
+- **Terraria** stood in `-[NSFileManager ubiquityIdentityToken]` (Librarian, the same service) until iOS ended it after 20 s.
+- So the service answers nobody. Why is not known (librariand itself, or ubd, which it asks). `cache_patch.py ... icloud`: Librarian answers
+  every question itself, as without an iCloud account. Lost: documents in iCloud. Back: `SURNIA_ICLOUD=on`.
+- iFile (from Cydia) ended three times in its own code (`imageToTexture:` sent to a freed object): not looked into.
+- Weather's and Safari's tweaks (WeatherX, WK26) are refused their files in /private/var by the sandbox.
+
+The changes after the second run were not tried on the phone when this was written.

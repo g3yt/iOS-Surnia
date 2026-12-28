@@ -223,13 +223,21 @@ elif [ -f "$HERE/out/H2ISP.mediacapture" ] && [ -f "$CAMSET" ]; then
     echo "cameras: installed"
 fi
 
-# The question "Delete app?" without asking iCloud first, which could hang the
-# Home Screen for good. SURNIA_DELETE_ASKS_ICLOUD=on: as Apple made it.
-STEP="deleting apps"
-if [ "${SURNIA_DELETE_ASKS_ICLOUD:-off}" = on ]; then
-    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" revert delete
+# Programs that ask for iCloud documents are told at once that there are none: the
+# service never answers here, and they waited for ever. SURNIA_ICLOUD=on: as Apple made it.
+STEP="iCloud"
+if [ "${SURNIA_ICLOUD:-off}" = on ]; then
+    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" revert icloud
 else
-    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" apply delete
+    /usr/bin/python3 -I "$HERE/tools/cache_patch.py" "$DSC" apply icloud
+fi
+# What installed apps call and iOS 6 lacks (jb/surnia_compat.c); Substrate loads it.
+STEP="compatibility"
+TWEAKS="$VOL/Library/MobileSubstrate/DynamicLibraries"
+if [ -f "$HERE/out/SurniaCompat.dylib" ] && [ -d "$TWEAKS" ]; then
+    install -o 0 -g 0 -m 755 "$HERE/out/SurniaCompat.dylib" "$TWEAKS/SurniaCompat.dylib"
+    install -o 0 -g 0 -m 644 "$HERE/jb/SurniaCompat.plist" "$TWEAKS/SurniaCompat.plist"
+    cmp -s "$HERE/out/SurniaCompat.dylib" "$TWEAKS/SurniaCompat.dylib" || { echo "SurniaCompat copy did not verify" >&2; exit 1; }
 fi
 STEP="programs"
 # surnia's GL engine (gpu/gli, GPU plan step 4), when built: installed where

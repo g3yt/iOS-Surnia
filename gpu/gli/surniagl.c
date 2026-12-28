@@ -214,6 +214,9 @@ static void *log_writer(void *arg)
     if (!file && installed_app() && getenv("HOME")) {
         char own[1100];
         snprintf(own, sizeof own, "%s/Library/Caches/surnia-gl.txt", getenv("HOME"));
+        char before[1100];                      /* the start before this one: .prev */
+        snprintf(before, sizeof before, "%s.prev", own);
+        rename(own, before);
         file = fopen(own, "w");
     }
     if (file)

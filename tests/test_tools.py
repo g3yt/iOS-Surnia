@@ -640,14 +640,19 @@ class CachePatch(unittest.TestCase):
         self.f.seek(first)
         self.assertEqual(self.f.read(len(apples)), apples)
 
-    def test_delete_answers_the_block_itself(self):
+    def test_no_icloud_from_a_card_with_only_the_first_place(self):
+        self.f.seek(0x51ed0c0)
+        self.f.write(self.t.PATCHES['icloud'][2][0][2])
+        self.f.flush()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.t.main(['', self.f.name, 'apply', 'delete'])
-        self.assertIn('does not ask iCloud (changed)', out.getvalue())
+            self.t.main(['', self.f.name, 'apply', 'icloud'])
+        self.assertIn('told there is no iCloud (changed)', out.getvalue())
         self.f.seek(0x51ed0c0)
         # Thumb: mov r0, r2; ldr r3, [r0, #12]; movs r1, #0; movs r2, #0; bx r3
         self.assertEqual(self.f.read(10), struct.pack('<5H', 0x4610, 0x68c3, 0x2100, 0x2200, 0x4718))
+        self.f.seek(0x51ec960)                                  # movs r0, #0; bx lr
+        self.assertEqual(self.f.read(4), struct.pack('<2H', 0x2000, 0x4770))
 
 
 if __name__ == "__main__":

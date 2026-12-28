@@ -133,7 +133,12 @@ $(OUT)/surnia_hidd: $(OUT)/hid/surnia_hidd.o $(OUT)/hid/hidcore.o hid/libSystem.
 
 # ---- surnia_apps, surnia_codeprobe: what Cydia and tweaks need (jb/) ----
 # Built like the GPU tests below; CoreFoundation's headers are the Mac's.
-jb: $(OUT)/surnia_apps $(OUT)/surnia_codeprobe
+jb: $(OUT)/surnia_apps $(OUT)/surnia_codeprobe $(OUT)/SurniaCompat.dylib
+$(OUT)/SurniaCompat.dylib: jb/surnia_compat.c gpu/toolchain/ios6-cc Makefile
+	mkdir -p $(OUT)/jb
+	gpu/toolchain/ios6-cc -O2 -Wall -Wextra -Werror -c $< -o $(OUT)/jb/compat.o
+	gpu/toolchain/ios6-cc -dynamiclib -install_name /Library/MobileSubstrate/DynamicLibraries/SurniaCompat.dylib \
+	    $(OUT)/jb/compat.o gpu/toolchain/stubs/libobjc.tbd -o $@
 $(OUT)/surnia_apps $(OUT)/surnia_codeprobe: $(OUT)/surnia_%: jb/surnia_%.c gpu/toolchain/ios6-cc Makefile
 	mkdir -p $(OUT)/jb
 	gpu/toolchain/ios6-cc -O2 -Wall -Wextra -Werror \

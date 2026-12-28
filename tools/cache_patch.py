@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Small changes to iOS 6's shared library cache, and back.
 
-    cache_patch.py CACHE status|apply|revert [engine|photo|delete]
+    cache_patch.py CACHE status|apply|revert [engine|photo|icloud]
 
 engine (when nothing is named): OpenGLES loads surnia's GL engine (GPU plan step 4).
 CACHE is the card's /System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7
@@ -22,12 +22,16 @@ AppleJPEGDriver (a 4S's chip). Three places in Celestial:
   33dec138  a missing driver gave up; it now goes where a failed chip goes (the
             software encoder), for pictures already in the chip's format.
 
-delete: SpringBoard shows the "Delete app?" question at once. It first asks the
-iCloud documents service (Librarian's LBGetApplicationDocumentUsageInformation,
-351ed0c0) and waits for the answer without a time limit; on 2026-12-27 none came,
-and the Home Screen stood still for good. The function now answers "nothing known"
-itself: block(info = NULL, error = NULL). Lost: the warning that an app has
-documents in iCloud.
+icloud: the iCloud documents service (librariand) does not answer on this phone, and
+whoever asks waits for ever: SpringBoard before "Delete app?" (2026-12-27, the Home
+Screen stood still), Terraria at its start (2026-12-28, ended by iOS after 20 s).
+Librarian, through which all ask, now answers itself what it says without an iCloud account:
+  351ed0c0  LBGetApplicationDocumentUsageInformation: block(info = NULL, error = NULL)
+  351ec960  LBCopyUbiquityAccountToken: NULL
+  351ed468  LBRefreshUbiquityAccountToken: not changed
+  351ec774, 351ec7bc  LBGetURLForUbiquityContainerIdentifier: its own error for a
+            program without the right to a container, for every program
+Lost: documents in iCloud, which could not work anyway.
 
 Checks the cache's size and the exact bytes of every place first; anything
 unexpected stops it with nothing written.
@@ -48,9 +52,15 @@ PATCHES = {
         (0x3debea4, bytes.fromhex('93f0c4eb1ba9'), bytes.fromhex('0a9d1be11ba9')),
         # mov r5, r0; movt fp, #0xe000; cmp r5, #0; beq; str.w r8, [sp, #0x1c]
         (0x3dec130, bytes.fromhex('0546cef2000b002d59d0cdf81c80'), bytes.fromhex('0546cef2000b002d48d0cdf81c80'))]),
-    'delete': ('deleting an app asks iCloud first', 'deleting an app does not ask iCloud', [
+    'icloud': ('programs ask the iCloud service', 'programs are told there is no iCloud', [
         # push..; add r7; push.w; -> mov r0, r2; ldr r3, [r0, #0xc]; movs r1, #0; movs r2, #0; bx r3
-        (0x51ed0c0, bytes.fromhex('f0b503af2de9000dadf5'), bytes.fromhex('1046c368002100221847'))]),
+        (0x51ed0c0, bytes.fromhex('f0b503af2de9000dadf5'), bytes.fromhex('1046c368002100221847')),
+        # push {r7, lr}; mov .. -> movs r0, #0; bx lr
+        (0x51ec960, bytes.fromhex('80b50b46'), bytes.fromhex('00207047')),
+        (0x51ed468, bytes.fromhex('80b56f46'), bytes.fromhex('00207047')),
+        # cbnz r0, 351ec7d6 -> nop
+        (0x51ec774, bytes.fromhex('78bb'), bytes.fromhex('00bf')),
+        (0x51ec7bc, bytes.fromhex('58b9'), bytes.fromhex('00bf'))]),
 }
 
 
