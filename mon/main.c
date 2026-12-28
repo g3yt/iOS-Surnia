@@ -1008,13 +1008,26 @@ static void pause_page(void)
     sleep_saving(quick ? 300 : PAGE_PAUSE_MS);
 }
 
+/* Snapshots only when asked for by a file on the card: each one stops the other core, and
+ * on 2026-12-27 one of 25 every 45 s took the phone down (docs/PANIC-LEVEL.md). */
+#define SNAPS_ON "/private/var/surnia-snapshots"
+static int snaps_on(void)
+{
+    long fd = sys_open(SNAPS_ON, 0);
+    if (fd < 0)
+        return 0;
+    sys_close((int)fd);
+    return 1;
+}
+
 static void do_round(void)
 {
     round_no++;
     read_procs();
     print_procs();
     list_crashes();
-    /* Stackshots from round 1 on: run 52 took them without trouble. */
+    if (!snaps_on())
+        goto done;
     if (take_snapshot() < 0) {
         pause_page();
         goto done;
@@ -1091,7 +1104,7 @@ int mon_main(void)
             uint32_t nap = at - now < 15 ? at - now : 15;
             sleep_saving(nap * 1000);
             static uint32_t last_prof;
-            if (uptime() + 6 < at && uptime() >= last_prof + 45) {
+            if (uptime() + 6 < at && uptime() >= last_prof + 45 && snaps_on()) {
                 last_prof = uptime();
                 profile();
             }

@@ -298,7 +298,7 @@ $(OUT)/msmaudio.kext: $(OUT)/msmaudio.elf tools/mkkext.py
 # IOHIDFamily's, which has no symbol table (kext/msmio/sens.c says from where).
 IO_BASE := 0x80c42000
 IO_DIR  := kext/msmio
-IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c rtc.c mic.c jack.c cam.c ipccore.c modem.c wcnsscore.c show.c tempcore.c cpufast.c
+IO_C    := kmod.c hubcore.c hub.c sens.c vibcore.c vib.c rtc.c mic.c jack.c cam.c ipccore.c modem.c wcnsscore.c show.c tempcore.c cpufast.c lvl.c snaptest.c
 IO_OBJS := $(addprefix $(OUT)/io/,$(IO_C:.c=.o))
 IO_EXTRA := AppleEmbeddedHIDEventService_gMetaClass=0x8050ab90 AppleEmbeddedHIDEventService_vtable=0x80508660 \
             AppleEmbeddedHIDEventService_ctor=0x80501fa5 IOHIDEvent_light=0x805003f5 IOHIDEvent_prox=0x8050047d
@@ -308,7 +308,7 @@ IO_AUDIO_SYMS := mic_hook hw_ready mic_volume audio_jack gpu_ramlog slots up_phy
 $(OUT)/io:
 	mkdir -p $@
 $(OUT)/io/%.o: $(IO_DIR)/%.c $(wildcard $(IO_DIR)/*.h) $(AUDIO_DIR)/msmaudio.h $(KEXT_DIR)/kern.h $(INC)/soc.h Makefile | $(OUT)/io
-	$(CC) $(KEXT_CFLAGS) -Os -I$(IO_DIR) -c $< -o $@
+	$(CC) $(KEXT_CFLAGS) -Os $(if $(SNAPTEST),-DSNAPTEST) -I$(IO_DIR) -c $< -o $@
 # The shared-memory channels again (wcnsscore.c), for the modem's end: edge 0, host 1.
 $(OUT)/io/wcnsscore.o $(OUT)/io/modem.o: KEXT_CFLAGS += -DWCN_SMD_EDGE=0u -DWCN_SMEM_HOST=1u -I$(AUDIO_DIR) -I$(KEXT_DIR)
 $(OUT)/io/wcnsscore.o: $(AUDIO_DIR)/wcnsscore.c $(AUDIO_DIR)/wcnsscore.h $(KEXT_DIR)/rpmcore.h Makefile | $(OUT)/io
@@ -456,6 +456,7 @@ test: $(OUT)/host/test_host $(OUT)/host/test_mon $(OUT)/host/mon_render $(OUT)/h
 	$(OUT)/host/test_host $(OUT)/host
 	$(OUT)/host/test_mon
 	$(OUT)/host/mon_render
+	NOSNAPS=1 $(OUT)/host/mon_render
 	$(OUT)/host/test_fbcore
 	$(OUT)/host/test_sdcore
 	$(OUT)/host/test_aes

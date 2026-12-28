@@ -184,6 +184,7 @@ static long fake_stackshot(uint8_t *b, uint32_t size)
     return (long)off;
 }
 
+static unsigned nsnaps;
 long sys7(long num, long a0, long a1, long a2, long a3, long a4, long a5, long a6)
 {
     switch (num) {
@@ -218,6 +219,8 @@ long sys7(long num, long a0, long a1, long a2, long a3, long a4, long a5, long a
             return a1 == (0x1 | 0x8 | 0x200 | 0x400) && a2 == 0644 ? 1002 : -22;
         if (strcmp(path, "/var/mobile/Library/Logs/CrashReporter/backboardd_2013-01-01-000000_iPhone.plist") == 0)
             return 1001;
+        if (strcmp(path, "/private/var/surnia-snapshots") == 0)
+            return getenv("NOSNAPS") ? -2 : 1004;
         return -2;
     }
     case SYS_close:
@@ -300,6 +303,7 @@ long sys7(long num, long a0, long a1, long a2, long a3, long a4, long a5, long a
     case SYS_proc_info:
         return fake_proc_info(a0, a1, a2, (uint8_t *)a5, a6);
     case SYS_stack_snapshot: {
+        nsnaps++;
         long n = fake_stackshot((uint8_t *)a1, (uint32_t)a2);
         if ((int)a0 == -1)
             rounds_seen++;      /* a round's; the profiler's are of one pid */
@@ -332,7 +336,7 @@ int sys_gettimeofday(uint32_t out_[2])
     out_[0] = now_sec;
     out_[1] = 0;
     /* Stop after the fourth round's table: rounds 2 and 3 had stackshots. */
-    if (rounds_seen >= 2 && now_sec >= 1000 + 240) {
+    if ((rounds_seen >= 2 || getenv("NOSNAPS")) && now_sec >= 1000 + 240) {
         out("\n", 1);
         exit(0);
     }
@@ -351,6 +355,13 @@ static void expect(int cond, const char *what)
 
 static void check_output(void)
 {
+    if (getenv("NOSNAPS")) {                /* without the file on the card: no snapshot, the rest as ever */
+        expect(nsnaps == 0, "no snapshot unless asked for");
+        expect(strstr(outbuf, "=== mon round 2") != 0, "the table still comes");
+        expect(kreads >= 12, "the kernel log still saved");
+        return;
+    }
+    expect(nsnaps > 0, "snapshots when asked for");
     expect(strstr(outbuf, "=== surniamon (pid 77) up 0s: timebase 19200000 Hz ===") != 0, "banner");
     expect(strstr(outbuf, "=== mon round 1, up 15s: 5 processes, 1 threads running ===") != 0, "round 1 table");
     expect(strstr(outbuf, "=== mon round 2") != 0, "round 2");

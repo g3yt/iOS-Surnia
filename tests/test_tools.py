@@ -563,6 +563,10 @@ class HookTests(unittest.TestCase):
     def test_poolmap_hook_matches_kpatch(self):
         self.check("poolmap.s", "80083aa0", 4)
 
+    @unittest.skipUnless(__import__("shutil").which("arm-none-eabi-as"), "no arm-none-eabi toolchain")
+    def test_lvlfix_hook_matches_kpatch(self):
+        self.check("lvlfix.s", "80083c00", 10)
+
     def check(self, hook, base, least):
         import subprocess
         out = subprocess.run([sys.executable, "-I", os.path.join(self.ROOT, "tools", "hookasm.py"),

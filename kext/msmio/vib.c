@@ -160,6 +160,10 @@ static int vib_start(void *self, void *provider)
     started = 1;
     wlan_id(provider);
     cpufast_start();
+    lvl_start();
+#ifdef SNAPTEST
+    snaptest_start();
+#endif
     rtc_start(provider);                        /* first: the kernel is waiting for it */
     mic_start();
     jack_start();

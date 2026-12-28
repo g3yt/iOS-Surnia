@@ -986,3 +986,27 @@
 0x80083b94 00000000 800aad35
 0x80083b98 00000000 62694c2f
 0x80083b9c 00000000 79726172
+
+# --- A miscounted lock no longer stops the phone (2026-12-27) ------------------------
+# docs/PANIC-LEVEL.md. thread_invoke's branch for "this thread still has a lock counted"
+# goes to lvlfix (patches/hooks/lvlfix.s: words from tools/hookasm.py patches/hooks/lvlfix.s
+# 0x80083c00), which notes it at 0x802d1e00, puts the counter back to 0 and goes on;
+# after 64 of them the panic comes as before. kext/msmio/lvl.c writes the log line.
+0x80024950 ef26f05c b956f05f  blx get_preemption_level -> b.w lvlfix
+0x80083c00 00000000 6300f641
+0x80083c04 00000000 032df2c8
+0x80083c08 00000000 2a40681a
+0x80083c0c 00000000 ee1dd210
+0x80083c10 00000000 f8d00f90
+0x80083c14 00000000 605914d4
+0x80083c18 00000000 6c416098
+0x80083c1c 00000000 210060d9
+0x80083c20 00000000 14d4f8c0
+0x80083c24 00000000 f3bf3201
+0x80083c28 00000000 601a8f5f
+0x80083c2c 00000000 f008f8df
+0x80083c30 00000000 47984b02
+0x80083c34 00000000 f008f8df
+0x80083c38 00000000 8002497f
+0x80083c3c 00000000 800817a0
+0x80083c40 00000000 80024955
